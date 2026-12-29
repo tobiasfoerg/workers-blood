@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn wrong_options(env: Env, options: workers.KvBulkOptions) -> Option<workers.KvValue> needs { workers.Kv } fails { workers.KvError } {
+    env.products.get("tea", options)?
+}

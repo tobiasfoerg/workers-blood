@@ -6,7 +6,8 @@
 The goal is to make [Cloudflare Workers bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/)
 available through typed [Blood](https://github.com/anomalyco/blood) APIs.
 The [binding inventory](BINDINGS.md) compares coverage with workers-rs.
-Binding calls and tests belong in Blood. This project has no JavaScript adapter.
+The [public SDK](workers/README.md) exposes typed namespace methods and
+Fetch values. Binding calls and tests belong in Blood. This project has no JavaScript adapter.
 
 ## What works today
 

@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn private_name(env: Env) -> str {
+    env.products.name.clone()
+}

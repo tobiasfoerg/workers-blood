@@ -1,15 +1,31 @@
 namespace catalog
 
-priv layer Inventory: workers.Kv {
-    fn get_text(binding: workers.KvNamespace, key: str) -> Option<str> fails { workers.MissingBinding, workers.ReadFailed } {
-        if binding.name != "PRODUCTS" { fail workers.MissingBinding {} }
-        match key {
-            "tea" => .Some("Green tea")
-            "blank" => .Some("")
-            "offline" => fail workers.ReadFailed {}
-            _ => .None
+priv fn unsupported() -> workers_internal.KvResult {
+    .Rejected { name: "Unsupported", message: "Inventory only supports text reads" }
+}
+
+priv layer Inventory: workers_internal.KvHost {
+    fn unix_seconds() -> u64 { 1800000000 }
+    fn get(binding: workers_internal.KvNamespace, query: workers_internal.KvQuery) -> workers_internal.KvResult {
+        if binding.name != "PRODUCTS" { return .Unbound }
+        let .Single { key, read } = query else { return unsupported() }
+        let .Type { kind } = read else { return unsupported() }
+        if !(kind is .Text) { return unsupported() }
+        let data: workers_internal.KvData = match key {
+            "tea" => .Text { text: "Green tea" }
+            "blank" => .Text { text: "" }
+            "offline" => return .Rejected { name: "Offline", message: "Read failed" }
+            _ => .Null
         }
+        .Single { entry: workers_internal.KvEntry {
+            key: key.clone(), data, wrapped: false, metadata: .None,
+            has_cache_status: false, cache_status: .None,
+        } }
     }
+    fn get_with_metadata(_binding: workers_internal.KvNamespace, _query: workers_internal.KvQuery) -> workers_internal.KvResult { unsupported() }
+    fn put(_binding: workers_internal.KvNamespace, _key: str, _value: workers_internal.KvWrite, _expiry: workers_internal.KvExpiry, _metadata: Option<std.json.Value>) -> workers_internal.KvResult { unsupported() }
+    fn delete(_binding: workers_internal.KvNamespace, _key: str) -> workers_internal.KvResult { unsupported() }
+    fn list(_binding: workers_internal.KvNamespace, _prefix: Option<str>, _limit: Option<u32>, _cursor: Option<str>) -> workers_internal.KvResult { unsupported() }
 }
 
 priv fn lookup(path: str) -> workers.Response needs { workers.Kv } {

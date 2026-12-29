@@ -5,18 +5,12 @@ pub struct Env {
 }
 
 priv fn environment() -> Env {
-    Env { products: workers.KvNamespace { name: "PRODUCTS" } }
+    Env { products: workers.KvNamespace.named("PRODUCTS") }
 }
 
 priv enum Action {
     Respond(workers.Response),
     Read(workers.KvNamespace, str),
-}
-
-priv enum ReadResult {
-    Value(Option<str>),
-    Unbound,
-    Failed,
 }
 
 priv fn route(request: workers.Request, env: Env) -> Action {
@@ -31,26 +25,19 @@ priv fn route(request: workers.Request, env: Env) -> Action {
     .Read(env.products.clone(), key)
 }
 
-priv fn complete(result: ReadResult) -> workers.Response {
-    match result {
-        .Unbound => workers.Response { status: 500, body: "Configuration error" }
-        .Failed => workers.Response { status: 503, body: "Read failed" }
-        .Value(value) => match value {
-            .Some(text) => workers.Response { status: 200, body: text.clone() }
-            .None => workers.Response { status: 404, body: "Product not found" }
-        }
-    }
-}
-
 pub fn fetch(request: workers.Request, env: Env) -> workers.Response needs { workers.Kv } {
     match route(request, env) {
         .Respond(response) => response
         .Read(binding, key) => {
-            let value = workers.Kv.get_text(binding, key) catch {
-                workers.MissingBinding { .. } => return complete(.Unbound)
-                workers.ReadFailed { .. } => return complete(.Failed)
+            let value = binding.get_text(key) catch {
+                workers.KvError.Unbound => return workers.Response { status: 500, body: "Configuration error" }
+                workers.KvError.InvalidInput | workers.KvError.Rejected | workers.KvError.InvalidResponse =>
+                    return workers.Response { status: 503, body: "Read failed" }
             }
-            complete(.Value(value))
+            match value {
+                .Some(text) => workers.Response { status: 200, body: text.clone() }
+                .None => workers.Response { status: 404, body: "Product not found" }
+            }
         }
     }
 }

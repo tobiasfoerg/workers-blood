@@ -14,10 +14,10 @@ priv struct Context {
 @export("bindings_fetch")
 pub fn fetch(input: [u8], mut output: [u8]) -> u64 {
     let ctx = std.json.decode_bytes<Context>(input) catch {
-        std.json.Bad { .. } => return workers.write_output(400, "Invalid context", mut output)
+        std.json.Bad { .. } => return workers_internal.write_output(400, "Invalid context", mut output)
     }
     if ctx.suite == "kv" && kv_call(ctx).is_some() {
-        return workers.write_output(501, "Workers KV host unavailable", mut output)
+        return workers_internal.write_output(501, "Workers KV host unavailable", mut output)
     }
-    workers.write_output(404, "Unknown case", mut output)
+    workers_internal.write_output(404, "Unknown case", mut output)
 }

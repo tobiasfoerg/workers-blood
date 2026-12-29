@@ -33,16 +33,21 @@ test "empty text and absent keys are different" {
 
 test "binding configuration and read failures are different" {
     provide { Inventory } {
-        let env = Env { products: workers.KvNamespace { name: "OTHER" } }
+        let env = Env { products: workers.KvNamespace.named("OTHER") }
         let request = workers.Request { method: "GET", path: "/products/tea" }
-        assert fetch(request, env).status == 500
-        assert lookup("/products/offline").status == 503
+        let unbound = fetch(request, env)
+        assert unbound.status == 500 && unbound.body == "Configuration error"
+        let offline = lookup("/products/offline")
+        assert offline.status == 503 && offline.body == "Read failed"
+        // Validation precedes namespace lookup, even for an unbound name.
+        let invalid = fetch(workers.Request { method: "GET", path: "/products/.." }, env)
+        assert invalid.status == 503 && invalid.body == "Read failed"
     }
 }
 
 test "routing rejects invalid requests before consulting a missing binding" {
     provide { Inventory } {
-        let env = Env { products: workers.KvNamespace { name: "OTHER" } }
+        let env = Env { products: workers.KvNamespace.named("OTHER") }
         assert fetch(workers.Request { method: "POST", path: "/products/tea" }, env).status == 405
         assert fetch(workers.Request { method: "GET", path: "/products/" }, env).status == 404
         assert fetch(workers.Request { method: "GET", path: "/other/tea" }, env).status == 404

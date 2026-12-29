@@ -1,11 +1,28 @@
 namespace bindings
 
-// Native test double only. It accepts a single exact request per method
-// and never persists data. Any unexpected invocation fails the test.
-priv layer Probe: workers.KvHost {
-    fn get(binding: workers.KvNamespace, query: workers.KvQuery) -> workers.KvResult {
+// Native test double only. Unexpected requests fail the test.
+priv layer Probe: workers_internal.KvHost {
+    fn unix_seconds() -> u64 { 1800000000 }
+    fn get(binding: workers_internal.KvNamespace, query: workers_internal.KvQuery) -> workers_internal.KvResult {
         assert binding.name == "SUBJECT"
+        if query is .Many { keys, read } {
+            assert keys.len() == 1 && keys[0] == "blank"
+            let .Options { kind, cache_ttl } = read else { assert false; return .Unbound }
+            assert kind is .Some(.Text) && cache_ttl.is_none()
+            return .Many { entries: [row("blank", .Text { text: "" }, false, false, .None)] }
+        }
         let .Single { key, read } = query else { assert false; return .Unbound }
+        if read is .Type { kind } {
+            assert kind is .Text
+            return match key {
+                "text" => .Single { entry: row(key, .Text { text: "probe" }, false, false, .None) }
+                "wrong-kind" => .Done
+                "wrong-format" => .Single { entry: row(key, .Buffer { bytes: [] }, false, false, .None) }
+                "wrong-key" => .Single { entry: row("other", .Null, false, false, .None) }
+                "wrapped" => .Single { entry: row(key, .Null, true, true, .None) }
+                _ => { assert false; .Unbound }
+            }
+        }
         assert key == "external"
         let .Options { kind, cache_ttl } = read else { assert false; return .Unbound }
         assert kind is .Some(.Text)
@@ -13,9 +30,28 @@ priv layer Probe: workers.KvHost {
         .Single { entry: row("external", .Text { text: "probe" }, false, false, .None) }
     }
 
-    fn get_with_metadata(binding: workers.KvNamespace, query: workers.KvQuery) -> workers.KvResult {
+    fn get_with_metadata(binding: workers_internal.KvNamespace, query: workers_internal.KvQuery) -> workers_internal.KvResult {
         assert binding.name == "SUBJECT"
+        if query is .Single { key, read } {
+            let .Type { kind } = read else { assert false; return .Unbound }
+            assert kind is .Text
+            if key == "contradiction" {
+                let entry = row(key, .Null, true, false, .None)
+                entry.cache_status = .Some("HIT")
+                return .Single { entry }
+            }
+            assert key == "external"
+            return .Single { entry: row(key, .Text { text: "probe" }, true, true, meta(context("meta-text"))) }
+        }
         let .Many { keys, read } = query else { assert false; return .Unbound }
+        if keys.len() == 3 && keys[0] == "blank" {
+            assert keys[1] == "missing" && keys[2] == "wrapped"
+            return .Many { entries: [
+                row("blank", .Text { text: "" }, false, false, .None),
+                row("missing", .Null, false, false, .None),
+                row("wrapped", .Null, true, true, .None),
+            ] }
+        }
         assert keys.len() == 3 && keys[0] == "nested" && keys[1] == "missing" && keys[2] == "null"
         let .Options { kind, cache_ttl } = read else { assert false; return .Unbound }
         assert kind is .Some(.Json)
@@ -28,7 +64,7 @@ priv layer Probe: workers.KvHost {
         ] }
     }
 
-    fn put(binding: workers.KvNamespace, key: str, value: workers.KvWrite, expiry: workers.KvExpiry, metadata: Option<std.json.Value>) -> workers.KvResult {
+    fn put(binding: workers_internal.KvNamespace, key: str, value: workers_internal.KvWrite, expiry: workers_internal.KvExpiry, metadata: Option<std.json.Value>) -> workers_internal.KvResult {
         assert binding.name == "SUBJECT" && key == "written"
         let .Text { text } = value else { assert false; return .Unbound }
         assert text == "first:native-run"
@@ -37,21 +73,90 @@ priv layer Probe: workers.KvHost {
         .Done
     }
 
-    fn delete(binding: workers.KvNamespace, key: str) -> workers.KvResult {
-        assert binding.name == "SUBJECT" && key == "written"
+    fn delete(binding: workers_internal.KvNamespace, key: str) -> workers_internal.KvResult {
+        assert binding.name == "SUBJECT"
+        if key == "remove" { return .Done }
+        assert key == "written"
         .Rejected { name: "Probe", message: "delete refused" }
     }
 
-    fn list(binding: workers.KvNamespace, prefix: Option<str>, limit: Option<u32>, cursor: Option<str>) -> workers.KvResult {
+    fn list(binding: workers_internal.KvNamespace, prefix: Option<str>, limit: Option<u32>, cursor: Option<str>) -> workers_internal.KvResult {
         assert binding.name == "SUBJECT"
-        assert prefix == .Some("page/") && limit == .Some(2) && cursor == .Some("opaque")
-        .Page { page: workers.KvPage {
+        assert prefix == .Some("page/") && limit == .Some(2)
+        if cursor.is_none() || cursor == .Some("bad-cache") {
+            return .Page { page: workers_internal.KvPage {
+                keys: [], list_complete: false, cursor: .Some("opaque"), has_cache_status: false,
+                cache_status: if cursor.is_none() { .None } else { .Some("HIT") },
+            } }
+        }
+        assert cursor == .Some("opaque")
+        .Page { page: workers_internal.KvPage {
             keys: [
-                workers.KvKey { name: "page/z", expiration: .None, metadata: .None },
-                workers.KvKey { name: "page/é", expiration: .None, metadata: .None },
+                workers_internal.KvKey { name: "page/z", expiration: .None, metadata: .None },
+                workers_internal.KvKey { name: "page/é", expiration: .None, metadata: .None },
             ],
             list_complete: true, cursor: .None, has_cache_status: true, cache_status: .None,
         } }
+    }
+}
+
+test "typed text reads reject invalid keys before dispatch and malformed replies after dispatch" {
+    provide { Probe } {
+        let binding = workers.KvNamespace.named("SUBJECT")
+        assert binding.get_text("text")? == .Some("probe")
+        for key in ["", ".", ".."] {
+            let result = try binding.get_text(key)
+            assert result is .Err(.InvalidInput)
+        }
+        for key in ["wrong-kind", "wrong-format", "wrong-key", "wrapped"] {
+            let result = try binding.get_text(key)
+            assert result is .Err(.InvalidResponse)
+        }
+    }
+}
+
+test "bulk metadata distinguishes bare null, wrapped null and empty text" {
+    provide { Probe } {
+        let binding = workers.KvNamespace.named("SUBJECT")
+        let rows = binding.get_many_with_metadata(["blank", "missing", "wrapped"], workers.KvBulkOptions { format: .Text, cache_ttl: .None })?
+        assert rows.get("missing")?.is_none()
+        let .Some(wrapped) = rows.get("wrapped")? else { assert false; return }
+        assert wrapped.value.is_none() && wrapped.metadata.is_none() && wrapped.cache_status.is_none()
+        let .Some(blank) = rows.get("blank")? else { assert false; return }
+        let .Some(.Text(text)) = blank.value else { assert false; return }
+        assert text.is_empty()
+        let bad = try binding.get_with_metadata("contradiction", workers.KvReadOptions { format: .Text, cache_ttl: .None })
+        assert bad is .Err(.InvalidResponse)
+    }
+}
+
+test "public namespace methods use the same validated provider contract" {
+    provide { Probe } {
+        let binding = workers.KvNamespace.named("SUBJECT")
+        let item = binding.get("external", workers.KvReadOptions { format: .Text, cache_ttl: .Some(30) })?
+        let .Some(.Text(text)) = item else { assert false; return }
+        assert text == "probe"
+        let record = binding.get_with_metadata("external", workers.KvReadOptions { format: .Text, cache_ttl: .None })?
+        assert std.json.encode(record.metadata) == std.json.encode(meta(context("meta-text")))
+        let blank = binding.get_many(["blank"], workers.KvBulkOptions { format: .Text, cache_ttl: .None })?
+        let .Some(.Text(empty)) = blank.get("blank")? else { assert false; return }
+        assert empty.is_empty()
+        let rows = binding.get_many_with_metadata(["nested", "missing", "null"], workers.KvBulkOptions { format: .Json, cache_ttl: .Some(60) })?
+        let .Some(nested_record) = rows.get("nested")? else { assert false; return }
+        assert nested_record.value is .Some(.Json(_))
+        assert rows.get("missing")?.is_none()
+        binding.put("written", .Text("first:native-run"), workers.KvPutOptions { expiry: .Never, metadata: meta(context("put")) })?
+        let invalid = try binding.put("written", .Text("x"), workers.KvPutOptions { expiry: .At(1800000059), metadata: .None })
+        assert invalid is .Err(.InvalidInput)
+        binding.delete("remove")?
+        let rejected = try binding.delete("written")
+        assert rejected is .Err(.Rejected)
+        let first = binding.list(workers.KvListOptions { prefix: .Some("page/"), limit: .Some(2), cursor: .None })?
+        assert first.keys.is_empty() && first.cursor == .Some("opaque") && first.cache_status.is_none()
+        let page = binding.list(workers.KvListOptions { prefix: .Some("page/"), limit: .Some(2), cursor: first.cursor })?
+        assert page.cursor.is_none() && page.keys.len() == 2 && page.keys[1].name == "page/é"
+        let bad = try binding.list(workers.KvListOptions { prefix: .Some("page/"), limit: .Some(2), cursor: .Some("bad-cache") })
+        assert bad is .Err(.InvalidResponse)
     }
 }
 

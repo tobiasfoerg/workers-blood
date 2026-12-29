@@ -1,18 +1,149 @@
 namespace workers
 
-/// A binding name scoped to the current provider, never a remote namespace ID.
-@derive(std.Json)
-pub struct KvNamespace {
-    pub name: str,
+/// Authority required by KV methods. The application never supplies a clock or dispatcher.
+pub bundle Kv = { workers_internal.KvHost }
+
+pub struct KvNamespace { priv name: str }
+
+/// Name a binding. The provider checks its availability on use.
+pub fn KvNamespace.named(name: str) -> KvNamespace {
+    KvNamespace { name: name.clone() }
+}
+
+@derive(Copy, Eq)
+pub enum KvError { InvalidInput, Unbound, Rejected, InvalidResponse }
+
+priv fn send(binding: KvNamespace, move operation: workers_internal.KvOperation) -> workers_internal.KvResult needs { Kv } fails { KvError } {
+    let call = workers_internal.KvCall {
+        binding: workers_internal.KvNamespace { name: binding.name.clone() },
+        operation,
+    }
+    let now = match call.operation {
+        .Put { expiry: .At { .. }, .. } => workers_internal.KvHost.unix_seconds()
+        _ => 0
+    }
+    let reply = call.execute(now) catch { _ => fail .InvalidInput }
+    match reply {
+        .Unbound => fail .Unbound
+        .Rejected { .. } => fail .Rejected
+        _ => reply
+    }
 }
 
 @derive(Copy)
-pub struct MissingBinding {}
+pub enum KvFormat { Text, Json, Bytes, BufferedStream }
 
 @derive(Copy)
-pub struct ReadFailed {}
+pub enum KvBulkFormat { Text, Json }
+
+@derive(Copy)
+pub struct KvReadOptions { pub format: KvFormat, pub cache_ttl: Option<u64> }
+
+@derive(Copy)
+pub struct KvBulkOptions { pub format: KvBulkFormat, pub cache_ttl: Option<u64> }
+
+pub enum KvValue { Text(str), Json(std.json.Value), Bytes(Vec<u8>), BufferedStream(Vec<u8>) }
+
+pub struct KvRecord {
+    pub value: Option<KvValue>,
+    pub metadata: Option<std.json.Value>,
+    pub cache_status: Option<str>,
+}
+
+priv fn decode(entry: workers_internal.KvEntry, format: KvFormat, metadata: bool, bulk: bool) -> KvRecord fails { KvError } {
+    if !entry.has_cache_status && entry.cache_status.is_some() { fail .InvalidResponse }
+    if !entry.wrapped && (entry.metadata.is_some() || entry.has_cache_status || entry.cache_status.is_some()) {
+        fail .InvalidResponse
+    }
+    if entry.wrapped != metadata {
+        // Historical bulk metadata reads could return bare null or empty text.
+        if !bulk || !metadata { fail .InvalidResponse }
+        match entry.data {
+            .Null => ()
+            .Text { text } if text.is_empty() => ()
+            _ => fail .InvalidResponse
+        }
+    }
+    let value: Option<KvValue> = match entry.data {
+        .Null => .None
+        .Text { text } if format is .Text => .Some(.Text(text.clone()))
+        .Json { value } if format is .Json => .Some(.Json(value.clone()))
+        .Buffer { bytes } if format is .Bytes => .Some(.Bytes(bytes.clone()))
+        .Stream { bytes } if format is .BufferedStream => .Some(.BufferedStream(bytes.clone()))
+        _ => fail .InvalidResponse
+    }
+    KvRecord { value, metadata: entry.metadata.clone(), cache_status: entry.cache_status.clone() }
+}
+
+priv fn single(binding: KvNamespace, key: str, options: KvReadOptions, metadata: bool) -> KvRecord needs { Kv } fails { KvError } {
+    let kind: workers_internal.KvFormat = match options.format {
+        .Text => .Text
+        .Json => .Json
+        .Bytes => .Buffer
+        .BufferedStream => .Stream
+    }
+    let read: workers_internal.KvRead = match options.cache_ttl {
+        .None => .Type { kind }
+        .Some(_) => .Options { kind: .Some(kind), cache_ttl: options.cache_ttl }
+    }
+    let result = send(binding, .Get { key: key.clone(), read, metadata })?
+    let .Single { entry } = result else { fail .InvalidResponse }
+    if entry.key != key { fail .InvalidResponse }
+    decode(entry, options.format, metadata, false)?
+}
+
+pub fn KvNamespace.get(binding: KvNamespace, key: str, options: KvReadOptions) -> Option<KvValue> needs { Kv } fails { KvError } {
+    single(binding, key, options, false)?.value
+}
 
 /// Only an absent key returns None. Empty text is a successful Some("").
-pub service Kv {
-    fn get_text(binding: KvNamespace, key: str) -> Option<str> from {} fails { MissingBinding, ReadFailed };
+pub fn KvNamespace.get_text(binding: KvNamespace, key: str) -> Option<str> needs { Kv } fails { KvError } {
+    match binding.get(key, KvReadOptions { format: .Text, cache_ttl: .None })? {
+        .Some(.Text(text)) => .Some(text.clone())
+        .None => .None
+        _ => fail .InvalidResponse
+    }
+}
+
+pub fn KvNamespace.get_with_metadata(binding: KvNamespace, key: str, options: KvReadOptions) -> KvRecord needs { Kv } fails { KvError } {
+    single(binding, key, options, true)?
+}
+
+priv fn many(binding: KvNamespace, keys: Vec<str>, options: KvBulkOptions, metadata: bool) -> Map<str, Option<KvRecord>> needs { Kv } fails { KvError } {
+    let kind: workers_internal.KvBulkFormat = match options.format { .Text => .Text, .Json => .Json }
+    let format: KvFormat = match options.format { .Text => .Text, .Json => .Json }
+    let read: workers_internal.KvBulkRead = .Options { kind: .Some(kind), cache_ttl: options.cache_ttl }
+    let result = send(binding, .Many { keys: keys.clone(), read, metadata })?
+    let .Many { entries } = result else { fail .InvalidResponse }
+    let records: Map<str, Option<KvRecord>> = Map.new()
+    for entry in entries {
+        if !keys.contains(entry.key) || records.contains(entry.key) { fail .InvalidResponse }
+        let record = decode(entry, format, metadata, true)?
+        if !entry.wrapped && record.value.is_none() {
+            records.insert(entry.key.clone(), .None)
+        } else {
+            records.insert(entry.key.clone(), .Some(record))
+        }
+    }
+    for key in keys {
+        if !records.contains(key) { fail .InvalidResponse }
+    }
+    records
+}
+
+pub fn KvNamespace.get_many_with_metadata(binding: KvNamespace, keys: Vec<str>, options: KvBulkOptions) -> Map<str, Option<KvRecord>> needs { Kv } fails { KvError } {
+    many(binding, keys, options, true)?
+}
+
+pub fn KvNamespace.get_many(binding: KvNamespace, keys: Vec<str>, options: KvBulkOptions) -> Map<str, Option<KvValue>> needs { Kv } fails { KvError } {
+    let records = many(binding, keys, options, false)?
+    let values: Map<str, Option<KvValue>> = Map.new()
+    for key in keys {
+        let .Some(record) = records.remove(key) else { continue }
+        match record {
+            .Some(item) => values.insert(key.clone(), item.value.clone())
+            .None => values.insert(key.clone(), .None)
+        }
+    }
+    values
 }

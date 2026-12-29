@@ -6,12 +6,19 @@ describes why the default integration command fails closed.
 
 ## Current evidence
 
-The [SDK](../../workers/kv_host.blood) models a typed call and result.
-[`KvCall.execute`](../../workers/kv_dispatch.blood) validates inputs before
+The [SDK](../../workers/README.md) translates namespace methods into
+[internal operations](../../internal/kv_host.blood).
+[`KvCall.execute`](../../internal/kv_dispatch.blood) validates inputs before
 dispatching through one of five Blood service methods. The native
 [dispatch probe](src/dispatch_tests.blood) asserts exact arguments and
 returns controlled results. It has no storage. [Case tests](src/kv_tests.blood)
 exercise selection, input validation and independent result comparisons.
+
+The [catalog](../../examples/catalog/) and dispatch probe both use
+[`KvNamespace.get_text`](../../workers/kv.blood) through `KvCall.execute`.
+Only a matching, unwrapped single text or null reply is accepted. Tests
+cover empty text, missing keys, invalid input, unbound namespaces, provider
+errors and replies with the wrong operation, key, format or wrapper.
 
 | Public method | Native evidence | Missing runtime evidence |
 |---|---|---|
@@ -19,7 +26,7 @@ exercise selection, input validation and independent result comparisons.
 | `getWithMetadata` | Single and bulk request construction, bulk JSON dispatch, rejection of stale text and altered nested metadata | Host nullability, cache status and persisted metadata |
 | [put](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) | Text dispatch, typed buffer/view/stream inputs, metadata and time validation | Writes, overwrite, TTL and absolute expiration |
 | [delete](https://developers.cloudflare.com/kv/api/delete-key-value-pairs/) | Key forwarding and propagation of a provider rejection | Removal and idempotence |
-| [list](https://developers.cloudflare.com/kv/api/list-keys/) | Prefix, cursor, limit, returned page and [empty incomplete page](../../workers/kv_host_tests.blood) | Actual ordering and pagination |
+| [list](https://developers.cloudflare.com/kv/api/list-keys/) | Prefix, cursor, limit, returned page and [empty incomplete page](../../internal/kv_host_tests.blood) | Actual ordering and pagination |
 
 The [cases](src/kv_cases.blood) and [read variants](src/kv_reads.blood)
 preserve expected outcomes for a future direct provider. Constructing a

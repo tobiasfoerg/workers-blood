@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn raw_call() -> workers_internal.KvCall {
+    workers_internal.KvCall { binding: workers_internal.KvNamespace { name: "PRODUCTS" }, operation: .Delete { key: "tea" } }
+}

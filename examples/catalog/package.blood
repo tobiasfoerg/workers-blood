@@ -4,5 +4,5 @@ Package {
     entry: "catalog.main"
     caps: [.Stdio]
     ffi: Ffi { symbols: ["catalog_fetch"] }
-    deps: [Dep { name: "workers", caps: [] }]
+    deps: [Dep { name: "workers", caps: [] }, Dep { name: "workers_internal", caps: [] }]
 }

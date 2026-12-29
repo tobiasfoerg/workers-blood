@@ -8,7 +8,7 @@ pub fn wasm_fetch(method: [u8], path: [u8], mut output: [u8]) -> u64 {
         path: std.text.from_utf8_slice(path) ?? "",
     }
     match route(request, environment()) {
-        .Respond(response) => workers.write_output(response.status, response.body, mut output)
-        .Read(_, _) => workers.write_output(501, "Workers KV host unavailable", mut output)
+        .Respond(response) => workers_internal.write_output(response.status, response.body, mut output)
+        .Read(_, _) => workers_internal.write_output(501, "Workers KV host unavailable", mut output)
     }
 }

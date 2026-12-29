@@ -1,4 +1,4 @@
-namespace workers
+namespace workers_internal
 
 /// Upper 32 bits: HTTP status. Lower 32: required UTF-8 bytes.
 pub fn write_output(status: u16, text: str, mut output: [u8]) -> u64 {

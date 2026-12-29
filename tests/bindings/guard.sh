@@ -18,3 +18,22 @@ else
   code=$?
   [ "$code" = 1 ] || exit "$code"
 fi
+
+# Blood defaults to public. Require explicit visibility and separate attribute
+# lines. Emit violations into the diff so a pipeline cannot mask a refusal.
+find workers -name '*.blood' -exec awk '
+  {
+    sub(/\/\/.*/, "")
+    if ($0 ~ /^[[:space:]]*$/) next
+    decl = "(^|[[:space:];})])(fn|struct|enum|service|layer|bundle|trait|type|const)([[:space:]]|$)"
+    if ($0 ~ /^(pub|priv) [a-z]+ [A-Za-z_][A-Za-z0-9_.]*/) {
+      name = $3
+      sub(/[^A-Za-z0-9_.].*/, "", name)
+      if ($1 == "pub") print $2, name
+      sub(/^(pub|priv) [a-z]+ /, "")
+    }
+    if ($0 ~ decl || $0 ~ /(^|[[:space:]])(pub|priv)[[:space:]]*$/)
+      print "noncanonical SDK declaration at " FILENAME ":" FNR
+  }
+' {} + |
+  LC_ALL=C sort | diff -u checks/public-sdk.txt -

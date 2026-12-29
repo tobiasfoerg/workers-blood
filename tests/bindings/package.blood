@@ -2,6 +2,6 @@ Package {
     name: "bindings"
     src: "src"
     caps: []
-    deps: [Dep { name: "workers", caps: [] }]
+    deps: [Dep { name: "workers", caps: [] }, Dep { name: "workers_internal", caps: [] }]
     ffi: Ffi { symbols: ["bindings_fetch"] }
 }

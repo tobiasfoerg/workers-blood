@@ -1,4 +1,4 @@
-namespace workers
+namespace workers_internal
 
 /// Single and multi-key formats are distinct even when calling the same method.
 pub enum KvQuery {
@@ -8,6 +8,7 @@ pub enum KvQuery {
 
 /// Provider contract. No workerd implementation is available for this ABI.
 pub service KvHost {
+    fn unix_seconds() -> u64 from {};
     fn get(binding: KvNamespace, query: KvQuery) -> KvResult from {};
     fn get_with_metadata(binding: KvNamespace, query: KvQuery) -> KvResult from {};
     fn put(binding: KvNamespace, key: str, value: KvWrite, expiry: KvExpiry, metadata: Option<std.json.Value>) -> KvResult from {};

@@ -75,8 +75,8 @@ and refresh the Rust revision when updating the comparison.
 | Operation | Typed API | Native evidence | Local workerd | Hosted |
 |---|---|---|---|---|
 | [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/fetch.blood), [handler](examples/catalog/src/handler.blood) | [Routing and fixture](examples/catalog/src/main_tests.blood) | Blocked | No |
-| KV single-key text read | [Service](workers/kv.blood) | [Synthetic inventory](examples/catalog/src/main_tests.blood) | Blocked | No |
-| KV get / getWithMetadata (single and multi), put, delete, list | [Operations and results](workers/kv_host.blood) | [Validation and dispatch](tests/bindings/KV.md) | Blocked | No |
+| KV single-key text read | [KvNamespace.get_text](workers/kv.blood) via [KvCall.execute](internal/kv_dispatch.blood) | [Synthetic inventory](examples/catalog/src/main_tests.blood) | Blocked | No |
+| KV get / getWithMetadata (single and multi), put, delete, list | [Public SDK](workers/README.md) | [Validation and dispatch](tests/bindings/KV.md) | Blocked | No |
 
 Both freestanding Wasm modules compile. Neither has a direct Workers host.
 The [historical JavaScript-assisted checks](tests/bindings/KV.md#historical-results)

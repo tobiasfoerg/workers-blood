@@ -1,4 +1,4 @@
-namespace workers
+namespace workers_internal
 
 test "list_complete determines pagination even when a page is empty" {
     let page = KvPage {

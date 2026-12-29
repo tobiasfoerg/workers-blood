@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn raw_host() -> u64 needs { workers.Kv } {
+    workers_internal.KvHost.unix_seconds()
+}

@@ -1,0 +1,16 @@
+namespace catalog
+
+// Compiled beside the actual application handler, with only the SDK declared.
+pub fn use_sdk(env: Env) needs { workers.Kv } fails { workers.KvError } {
+    let kv = env.products
+    let options = workers.KvReadOptions { format: .Text, cache_ttl: .None }
+    let bulk = workers.KvBulkOptions { format: .Json, cache_ttl: .Some(60) }
+    let _text: Option<str> = kv.get_text("tea")?
+    let _value: Option<workers.KvValue> = kv.get("tea", options)?
+    let _record: workers.KvRecord = kv.get_with_metadata("tea", options)?
+    let _items: Map<str, Option<workers.KvValue>> = kv.get_many(["tea"], bulk)?
+    let _records: Map<str, Option<workers.KvRecord>> = kv.get_many_with_metadata(["tea"], bulk)?
+    kv.put("tea", .Text("Green tea"), workers.KvPutOptions { expiry: .Never, metadata: .None })?
+    let _page: workers.KvPage = kv.list(workers.KvListOptions { prefix: .None, limit: .None, cursor: .None })?
+    kv.delete("tea")?
+}

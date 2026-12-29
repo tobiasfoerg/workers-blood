@@ -1,4 +1,7 @@
-namespace workers
+namespace workers_internal
+
+@derive(std.Json)
+pub struct KvNamespace { pub name: str }
 
 /// One operation scoped to a named namespace.
 @derive(std.Json)

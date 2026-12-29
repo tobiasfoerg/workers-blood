@@ -13,7 +13,10 @@ blood run catalog.main
 The [handler](src/handler.blood) uses the nonempty suffix of `/products/`
 as a key without URL decoding. Its `Env.products` field requires a
 `workers.KvNamespace`. The [native fixture](src/main.blood) supplies
-`PRODUCTS` through `workers.Kv`.
+`PRODUCTS` through the internal `KvHost` layer. The handler calls
+[`get_text`](../../workers/kv.blood) on that namespace. The helper validates and dispatches
+through the same [`KvCall.execute`](../../internal/kv_dispatch.blood) as the
+shared tests. Invalid keys fail before the fixture receives a request (503).
 
 | GET path | Synthetic outcome | Application response |
 |---|---|---|
@@ -23,16 +26,9 @@ as a key without URL decoding. Its `Env.products` field requires a
 | `/products/offline` | Injected read failure | 503 `Read failed` |
 
 The [tests](src/main_tests.blood) also check method and route errors and
-a correctly typed but unknown binding (500). To verify the compile-time
-error, in a disposable copy of the workspace run:
-
-```sh
-blood check
-cp checks/wrong_binding.blood.invalid examples/catalog/src/wrong_binding.blood
-blood check
-```
-
-The second check must refuse `str` where `workers.KvNamespace` is expected.
+a correctly typed but unknown binding (500). The shared offline runner
+compiles this handler with only the [public SDK](../../workers/README.md)
+and checks that a `str` cannot replace `workers.KvNamespace`.
 
 ## Wasm
 

@@ -4,7 +4,7 @@ priv fn context(name: str) -> Context {
     Context { suite: "kv", name: name.clone(), token: "native-run", now: 1800000000, cursor: "opaque" }
 }
 
-priv fn call_for(name: str) -> workers.KvCall fails { NotFound } {
+priv fn call_for(name: str) -> workers_internal.KvCall fails { NotFound } {
     let .Some(call) = kv_call(context(name)) else { fail NotFound {} }
     call
 }
@@ -54,7 +54,7 @@ test "valid operation inputs including exact key, metadata and bulk boundaries" 
     assert kv_call(context("unknown")).is_none()
 }
 
-priv fn refuses(name: str, reason: workers.KvInvalid) -> bool fails { NotFound } {
+priv fn refuses(name: str, reason: workers_internal.KvInvalid) -> bool fails { NotFound } {
     let call = call_for(name)?
     call.validate(1800000000) catch { error => return error == reason }
     false
@@ -72,12 +72,12 @@ test "invalid inputs are rejected with specific Blood errors before any host cal
 test "an independently constructed reply must match both the value and nested metadata" {
     let ctx = context("meta-default")
     let raw = "{\"run\":\"native-run\",\"nested\":{\"ok\":true}}"
-    let entry = workers.KvEntry {
+    let entry = workers_internal.KvEntry {
         key: "external", data: .Text { text: "café:native-run" }, wrapped: true,
         metadata: .Some(std.json.decode<std.json.Value>(raw)?),
         has_cache_status: true, cache_status: .None,
     }
-    let result: workers.KvResult = .Single { entry }
+    let result: workers_internal.KvResult = .Single { entry }
     let encoded = std.json.encode(result)
     assert kv_verify(ctx, encoded).is_some()
     assert kv_verify(ctx, encoded.replace("café", "stale")).is_none()
@@ -86,7 +86,7 @@ test "an independently constructed reply must match both the value and nested me
 }
 
 test "case checking distinguishes missing values and present empty text" {
-    let result: workers.KvResult = .Single {
+    let result: workers_internal.KvResult = .Single {
         entry: row("blank", .Text { text: "" }, false, false, .None),
     }
     let encoded = std.json.encode(result)

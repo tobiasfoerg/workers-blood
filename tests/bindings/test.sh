@@ -49,6 +49,39 @@ case "$(isolated "$blood" --version)" in
   *) echo 'Expected installed Blood 0.0.26' >&2; exit 1 ;;
 esac
 (
+  # Compile the actual handler without the native adapter's internal dependency.
+  cd "$state"
+  mkdir -p consumer/catalog consumer/workers consumer/internal
+  cd consumer
+  cp "$root"/workers/*.blood workers/
+  cp "$root"/internal/*.blood internal/
+  cp "$root/checks/consumer.workspace" workspace.blood
+  cp "$root/checks/consumer.package" catalog/package.blood
+  cp "$root/examples/catalog/src/handler.blood" catalog/
+  cp "$root/checks/consumer.blood.valid" catalog/use.blood
+  isolated "$blood" check
+
+  refuse() {
+    cp "$root/checks/$1.blood.invalid" catalog/refuse.blood
+    status=0
+    isolated "$blood" check >diagnostic 2>&1 || status=$?
+    if [ "$status" != 1 ] || ! grep -F "rejected $2" diagnostic | grep -Fq 'at catalog/refuse.blood:4:'; then
+      cat diagnostic >&2
+      fail "Expected $1 to be refused at the SDK reference: $2"
+    fi
+  }
+  refuse raw_call 'undeclared_dep: `workers_internal.KvCall`'
+  refuse raw_host 'undeclared_dep: `workers_internal.KvHost`'
+  refuse raw_result 'undeclared_dep: `workers_internal.KvResult`'
+  refuse raw_wasm 'undeclared_dep: `workers_internal.write_output`'
+  refuse private_send 'unbound_name: workers.send is not bound'
+  refuse private_name 'sealed_field_read: `name` is private'
+  refuse wrong_binding 'type_mismatch: expected `workers.KvNamespace`, found `str`'
+  refuse wrong_key 'type_mismatch: expected `str`, found `u64`'
+  refuse wrong_options 'type_mismatch: expected another type, found `workers.KvBulkOptions`'
+  echo 'SDK-only consumer compiled; all nine invalid references refused as expected.'
+)
+(
   cd "$root"
   isolated "$blood" test --engine native
   isolated "$blood" build catalog.main -o "$state/catalog"

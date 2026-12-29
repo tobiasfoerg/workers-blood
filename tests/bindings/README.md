@@ -16,6 +16,17 @@ shared test Worker to freestanding Wasm. Temporary HOME, caches and binaries
 are removed on exit. The compiler runs offline under macOS `sandbox-exec`
 with networking denied. The command needs no account, Node or Wrangler.
 
+The runner also compiles the catalog handler and [consumer example](../../checks/consumer.blood.valid)
+in a disposable copy with only `workers` declared as a direct dependency.
+It checks each invalid reference separately, matching the diagnostic and
+source location for raw calls, provider access, results, Wasm helpers,
+private dispatch, handle storage and wrong binding, key or option types.
+The guard also compares top-level declarations in SDK source against the
+[reviewed names](../../checks/public-sdk.txt) to detect reintroduced provider
+types or Wasm helpers. Use explicit `pub` or `priv` at the start of SDK
+declarations and put attributes on separate lines. The guard checks this
+source convention; it is not a Blood parser. See the [public API](../../workers/README.md).
+
 The runner uses `BLOOD_CC` or `clang` on `PATH`. Before isolating HOME it
 checks the linker in order:
 
