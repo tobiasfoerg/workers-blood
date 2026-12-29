@@ -1,6 +1,7 @@
 namespace workers
 
 /// A binding name scoped to the current provider, never a remote namespace ID.
+@derive(std.Json)
 pub struct KvNamespace {
     pub name: str,
 }

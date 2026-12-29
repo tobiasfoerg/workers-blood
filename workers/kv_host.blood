@@ -1,0 +1,112 @@
+namespace workers
+
+/// One asynchronous operation. Encode at the Wasm boundary; resume with KvResult.
+@derive(std.Json)
+pub struct KvCall {
+    pub binding: KvNamespace,
+    pub operation: KvOperation,
+}
+
+@derive(std.Json)
+pub enum KvOperation {
+    Get { key: str, read: KvRead, metadata: bool },
+    Many { keys: Vec<str>, read: KvBulkRead, metadata: bool },
+    Put { key: str, value: KvWrite, expiry: KvExpiry, metadata: Option<std.json.Value> },
+    Delete { key: str },
+    List { prefix: Option<str>, limit: Option<u32>, cursor: Option<str> },
+}
+
+@derive(Copy, std.Json)
+pub enum KvFormat { Text, Json, Buffer, Stream }
+
+@derive(Copy, std.Json)
+pub enum KvBulkFormat { Text, Json }
+
+@derive(Copy, std.Json)
+pub enum KvRead {
+    Default,
+    Type { kind: KvFormat },
+    Options { kind: Option<KvFormat>, cache_ttl: Option<u64> },
+}
+
+@derive(Copy, std.Json)
+pub enum KvBulkRead {
+    Default,
+    Type { kind: KvBulkFormat },
+    Options { kind: Option<KvBulkFormat>, cache_ttl: Option<u64> },
+}
+
+@derive(Copy, std.Json)
+pub enum KvExpiry {
+    Never,
+    At { seconds: u64 },
+    After { seconds: u64 },
+}
+
+/// View offsets are bytes; stream transfers are buffered at the Wasm boundary.
+@derive(std.Json)
+pub enum KvWrite {
+    Text { text: str },
+    Buffer { bytes: Vec<u8> },
+    View { bytes: Vec<u8>, offset: u32, length: u32 },
+    Stream { bytes: Vec<u8> },
+}
+
+@derive(std.Json)
+pub enum KvData {
+    Null,
+    Text { text: str },
+    Json { value: std.json.Value },
+    Buffer { bytes: Vec<u8> },
+    Stream { bytes: Vec<u8> },
+}
+
+/// Bulk entries can be bare nulls even for getWithMetadata. Preserve that
+/// distinction as well as a missing cacheStatus property versus explicit null.
+@derive(std.Json)
+pub struct KvEntry {
+    pub key: str,
+    pub data: KvData,
+    pub wrapped: bool,
+    pub metadata: Option<std.json.Value>,
+    pub has_cache_status: bool,
+    pub cache_status: Option<str>,
+}
+
+@derive(std.Json)
+pub struct KvKey {
+    pub name: str,
+    pub expiration: Option<u64>,
+    pub metadata: Option<std.json.Value>,
+}
+
+@derive(std.Json)
+pub struct KvPage {
+    pub keys: Vec<KvKey>,
+    pub list_complete: bool,
+    pub cursor: Option<str>,
+    pub has_cache_status: bool,
+    pub cache_status: Option<str>,
+}
+
+@derive(Copy)
+pub struct InvalidCursor {}
+
+/// Empty pages can still have a continuation. A missing cursor on an
+/// incomplete page is a protocol error, never a successful end of scan.
+pub fn KvPage.next_cursor(page: KvPage) -> Option<str> fails { InvalidCursor } {
+    if page.list_complete { return .None }
+    let .Some(cursor) = page.cursor else { fail InvalidCursor {} }
+    if cursor.is_empty() { fail InvalidCursor {} }
+    .Some(cursor.clone())
+}
+
+@derive(std.Json)
+pub enum KvResult {
+    Single { entry: KvEntry },
+    Many { entries: Vec<KvEntry> },
+    Page { page: KvPage },
+    Done,
+    Unbound,
+    Rejected { name: str, message: str },
+}

@@ -1,0 +1,14 @@
+namespace workers
+
+test "list_complete determines pagination even when a page is empty" {
+    let page = KvPage {
+        keys: [], list_complete: false, cursor: .Some("opaque"),
+        has_cache_status: true, cache_status: .None,
+    }
+    assert page.next_cursor()? == .Some("opaque")
+    page.cursor = .None
+    let invalid = try page.next_cursor()
+    assert invalid.is_err()
+    page.list_complete = true
+    assert page.next_cursor()?.is_none()
+}

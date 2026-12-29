@@ -1,20 +1,5 @@
 namespace catalog
 
-// Only a read instruction needs JSON. Responses cross as raw UTF-8.
-@derive(std.Json)
-priv struct Read {
-    pub binding: str,
-    pub key: str,
-}
-
-// Upper 32 bits: HTTP status, or zero for a read. Lower 32: required bytes.
-priv fn write(status: u16, text: str, mut output: [u8]) -> u64 {
-    if output.len() >= text.len() {
-        for i in 0..text.len() { output[i] = text.byte(i) }
-    }
-    (status.to_u64() << 32) | text.len()
-}
-
 @export("catalog_start")
 pub fn start(method: [u8], path: [u8], mut output: [u8]) -> u64 {
     let request = workers.Request {
@@ -22,22 +7,34 @@ pub fn start(method: [u8], path: [u8], mut output: [u8]) -> u64 {
         path: std.text.from_utf8_slice(path) ?? "",
     }
     match route(request, environment()) {
-        .Respond(response) => write(response.status, response.body, mut output)
+        .Respond(response) => workers.write_output(response.status, response.body, mut output)
         .Read(binding, key) => {
-            let read = Read { binding: binding.name, key }
-            write(0, std.json.encode(read), mut output)
+            let call = workers.KvCall {
+                binding,
+                operation: .Get { key, read: .Default, metadata: false },
+            }
+            workers.write_output(0, std.json.encode(call), mut output)
         }
     }
 }
 
-@export("catalog_finish")
-pub fn finish(kind: u32, bytes: [u8], mut output: [u8]) -> u64 {
-    let result: ReadResult = match kind {
-        0 => .Value(.Some(std.text.from_utf8_slice(bytes) ?? ""))
-        1 => .Value(.None)
-        2 => .Unbound
+priv fn outcome(result: workers.KvResult) -> ReadResult {
+    match result {
+        .Single { entry } => match entry.data {
+            .Text { text } => .Value(.Some(text.clone()))
+            .Null => .Value(.None)
+            _ => .Failed
+        }
+        .Unbound => .Unbound
         _ => .Failed
     }
-    let response = complete(result)
-    write(response.status, response.body, mut output)
+}
+
+@export("catalog_finish")
+pub fn finish(bytes: [u8], mut output: [u8]) -> u64 {
+    let result = std.json.decode_bytes<workers.KvResult>(bytes) catch {
+        std.json.Bad { .. } => return workers.write_output(500, "Invalid host reply", mut output)
+    }
+    let response = complete(outcome(result))
+    workers.write_output(response.status, response.body, mut output)
 }
