@@ -9,29 +9,15 @@ priv struct Context {
     priv cursor: str,
 }
 
-@export("bindings_step")
-pub fn step(input: [u8], result: [u8], mut output: [u8]) -> u64 {
+// A freestanding Wasm function, not a workerd entry point. Resolve only
+// compiled cases. No caller-supplied operation and no simulated host reply.
+@export("bindings_fetch")
+pub fn fetch(input: [u8], mut output: [u8]) -> u64 {
     let ctx = std.json.decode_bytes<Context>(input) catch {
         std.json.Bad { .. } => return workers.write_output(400, "Invalid context", mut output)
     }
-    if result.len() > 0 { return verify(ctx, result, mut output) }
-    let command: Option<str> = match ctx.suite {
-        "kv" => kv_plan(ctx)
-        _ => .None
+    if ctx.suite == "kv" && kv_call(ctx).is_some() {
+        return workers.write_output(501, "Workers KV host unavailable", mut output)
     }
-    match command {
-        .Some(text) => workers.write_output(0, text, mut output)
-        .None => workers.write_output(404, "Unknown case", mut output)
-    }
-}
-
-priv fn verify(ctx: Context, result: [u8], mut output: [u8]) -> u64 {
-    let verdict: Option<str> = match ctx.suite {
-        "kv" => kv_verify(ctx, result)
-        _ => .None
-    }
-    match verdict {
-        .Some(text) => workers.write_output(200, text, mut output)
-        .None => workers.write_output(422, std.text.from_utf8_slice(result) ?? "Invalid reply", mut output)
-    }
+    workers.write_output(404, "Unknown case", mut output)
 }

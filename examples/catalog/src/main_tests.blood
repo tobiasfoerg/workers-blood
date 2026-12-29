@@ -1,5 +1,17 @@
 namespace catalog
 
+test "native export keeps route errors distinct from unavailable runtime KV" {
+    let output: [u8; 64] = [0; 64]
+    let blocked = "Workers KV host unavailable"
+    let result = wasm_fetch("GET", "/products/tea", mut output)
+    assert result >> 32 == 501 && (result & 0xffffffff) == blocked.len()
+    assert std.text.from_utf8_slice(output[0..blocked.len()])? == blocked
+    let method = wasm_fetch("POST", "/products/tea", mut output)
+    assert method >> 32 == 405 && (method & 0xffffffff) == "GET only".len()
+    let route = wasm_fetch("GET", "/other", mut output)
+    assert route >> 32 == 404 && (route & 0xffffffff) == "Unknown route".len()
+}
+
 test "a text read uses the requested key" {
     provide { Inventory } {
         let response = lookup("/products/tea")

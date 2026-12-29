@@ -1,40 +1,14 @@
 namespace catalog
 
-@export("catalog_start")
-pub fn start(method: [u8], path: [u8], mut output: [u8]) -> u64 {
+// This freestanding export has no access to the Workers environment.
+@export("catalog_fetch")
+pub fn wasm_fetch(method: [u8], path: [u8], mut output: [u8]) -> u64 {
     let request = workers.Request {
         method: std.text.from_utf8_slice(method) ?? "",
         path: std.text.from_utf8_slice(path) ?? "",
     }
     match route(request, environment()) {
         .Respond(response) => workers.write_output(response.status, response.body, mut output)
-        .Read(binding, key) => {
-            let call = workers.KvCall {
-                binding,
-                operation: .Get { key, read: .Default, metadata: false },
-            }
-            workers.write_output(0, std.json.encode(call), mut output)
-        }
+        .Read(_, _) => workers.write_output(501, "Workers KV host unavailable", mut output)
     }
-}
-
-priv fn outcome(result: workers.KvResult) -> ReadResult {
-    match result {
-        .Single { entry } => match entry.data {
-            .Text { text } => .Value(.Some(text.clone()))
-            .Null => .Value(.None)
-            _ => .Failed
-        }
-        .Unbound => .Unbound
-        _ => .Failed
-    }
-}
-
-@export("catalog_finish")
-pub fn finish(bytes: [u8], mut output: [u8]) -> u64 {
-    let result = std.json.decode_bytes<workers.KvResult>(bytes) catch {
-        std.json.Bad { .. } => return workers.write_output(500, "Invalid host reply", mut output)
-    }
-    let response = complete(outcome(result))
-    workers.write_output(response.status, response.body, mut output)
 }

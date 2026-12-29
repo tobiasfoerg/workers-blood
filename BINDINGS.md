@@ -30,7 +30,7 @@ other crates and operation-level parity are outside that comparison.
 | Hyperdrive | `hyperdrive` | Planned |
 | Images | — | Planned |
 | [K2 producer](https://developers.cloudflare.com/k2/features/produce/) (`k2`, [public beta](https://developers.cloudflare.com/k2/)) | — | Planned |
-| [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | [Five local methods](tests/bindings/KV.md); buffered streams |
+| [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | [Typed operations and native contract tests](tests/bindings/KV.md); runtime blocked |
 | Media Transformations | — | Planned |
 | mTLS | — | Planned |
 | OIDC tokens | — | Planned |
@@ -72,8 +72,12 @@ Planned means no Blood API. When adding an operation, link its declaration
 and tests here and record each milestone separately. Recheck the public sources
 and refresh the Rust revision when updating the comparison.
 
-| Operation | Typed API | Native fixture | Compiled Wasm in local workerd | Hosted |
+| Operation | Typed API | Native evidence | Local workerd | Hosted |
 |---|---|---|---|---|
-| [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/fetch.blood), [example handler](examples/catalog/src/handler.blood) | [Passed](examples/catalog/src/main_tests.blood) | [HTTP checks passed](examples/catalog/test.sh) | No |
-| KV single-key text read | [Service](workers/kv.blood) | [Passed](examples/catalog/src/main_tests.blood) | [Catalog HTTP tests](examples/catalog/test.sh) | No |
-| KV get / getWithMetadata (single and multi), put, delete, list | [Operations and results](workers/kv_host.blood) | [Pagination helper only](workers/kv_host_tests.blood) | [Integration suite and local limits](tests/bindings/KV.md) | No |
+| [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/fetch.blood), [handler](examples/catalog/src/handler.blood) | [Routing and fixture](examples/catalog/src/main_tests.blood) | Blocked | No |
+| KV single-key text read | [Service](workers/kv.blood) | [Synthetic inventory](examples/catalog/src/main_tests.blood) | Blocked | No |
+| KV get / getWithMetadata (single and multi), put, delete, list | [Operations and results](workers/kv_host.blood) | [Validation and dispatch](tests/bindings/KV.md) | Blocked | No |
+
+Both freestanding Wasm modules compile. Neither has a direct Workers host.
+The [historical JavaScript-assisted checks](tests/bindings/KV.md#historical-results)
+do not apply to the current Blood-only implementation.

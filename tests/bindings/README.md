@@ -1,46 +1,59 @@
-# Local binding integration tests
+# Shared binding tests
 
-> **Experimental · unstable · incomplete · not production-ready. Never deploy this Worker.**
+> **Experimental · unstable · incomplete · not production-ready.**
+> KV is the only suite. Runtime coverage is blocked.
 
-One project compiles one Worker for all implemented suites. Today that means
-[Workers KV](KV.md). The [catalog](../../examples/catalog/) remains a separate
-application example.
+From the repository root on macOS, with Blood 0.0.26, a Wasm-capable
+Clang and `wasm-ld` installed:
 
-From the repository root on macOS, with Blood 0.0.26, a Wasm-capable Clang,
-`wasm-ld`, Node 24 and the catalog's pinned local dependencies already installed:
+```sh
+sh tests/bindings/test.sh --offline
+```
+
+This checks the [source policy](../../AGENTS.md), runs the workspace native
+tests, builds and runs the catalog fixture, and compiles the catalog and the
+shared test Worker to freestanding Wasm. Temporary HOME, caches and binaries
+are removed on exit. The compiler runs offline under macOS `sandbox-exec`
+with networking denied. The command needs no account, Node or Wrangler.
+
+The runner uses `BLOOD_CC` or `clang` on `PATH`. Before isolating HOME it
+checks the linker in order:
+
+1. `BLOOD_WASM_LD`, if supplied.
+2. `wasm-ld` on `PATH`.
+3. On Apple Silicon macOS only, the existing stable linker at
+   `$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/wasm-ld`.
+
+Invalid overrides stop the run. The runner does not invoke Rust tooling
+to discover or install a linker.
+
+## Runtime boundary
 
 ```sh
 sh tests/bindings/test.sh
 ```
 
-Set `BLOOD_CC` and `BLOOD_WASM_LD` to absolute executable paths if the tools
-aren't on `PATH`. See the [catalog prerequisites](../../examples/catalog/README.md).
-The command does not install dependencies. Keep loopback port 8797 free.
+This default command requires live integration. After the offline checks
+it exits **2** with `BLOCKED`. It never starts Wrangler or contacts KV.
 
-The script runs the native tests, builds current Blood sources for
-`wasm32-unknown-unknown`, then launches Wrangler against a disposable copy.
-It isolates HOME, caches, logs and local data, strips credentials from the
-environment, disables telemetry, redirects registry checks to loopback and
-requires the macOS sandbox. `--local` and `remote = false` keep KV local.
-No preexisting namespace, Worker or account is required. Each invocation
-starts fresh; normal exit or interruption removes the scratch directory.
-The expiry check needs just over a minute of wall time including other work.
+- Blood 0.0.26 supports [freestanding Wasm exports and imports](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/ffi.md#webassembly).
+- Pinned workerd [describes bindings as JavaScript objects](https://github.com/cloudflare/workerd/blob/cc4d914a8962e383aae1397dc9090a998377b47e/src/workerd/server/workerd.capnp#L24-L30)
+  and [loads Wasm as a module](https://github.com/cloudflare/workerd/blob/cc4d914a8962e383aae1397dc9090a998377b47e/src/workerd/server/workerd.capnp#L288-L290).
+  Its [KV methods](https://github.com/cloudflare/workerd/blob/cc4d914a8962e383aae1397dc9090a998377b47e/src/workerd/api/kv.h#L135-L157)
+  use the JavaScript interface and promises.
+- We have no direct Wasm import contract for these capabilities. Neither
+  the [Workers Wasm guide](https://developers.cloudflare.com/workers/runtime-apis/webassembly/)
+  nor the tested toolchain establishes one. The project does not use a
+  JavaScript call bridge, CLI substitute or REST fallback.
 
-The HTTP entry accepts only loopback POSTs with a per-run marker supplied
-by the local runner. Clients select compiled case names. They cannot supply
-an arbitrary binding, operation, key or value. Blood chooses the inputs and
-checks typed replies. The Worker uses the same [Wasm bridge](../../workers/host.js)
-and [KV adapter](../../workers/kv.js) as the catalog. The Node runner manages
-processes, time, loopback requests and independent CLI observations.
+The [test export](src/worker.blood) accepts a compiled case name and
+context. It returns 400 for malformed input, 404 for unknown cases and
+501 when the host is required. Native tests invoke the export directly.
+Compilation alone does not demonstrate Wasm execution in workerd.
 
-## Adding a suite
+## Suite structure
 
-1. Add the real SDK types and host transport for the binding being tested.
-2. Define its cases under `src/` and register planning and verification in
-   [worker.blood](src/worker.blood). Use the existing `bindings_step` export.
-3. Configure only local resources in [wrangler.toml](wrangler.toml) and
-   register the transport in [worker.js](worker.js).
-4. Add a suite module alongside [kv.mjs](kv.mjs) and register it in
-   [runner.mjs](runner.mjs). Reuse `serve` and `command`, choose a unique
-   state directory, and document evidence and limitations. The default
-   command runs every registered suite; exceptions fail the run.
+Keep one [Blood workspace member](package.blood), one `bindings_fetch`
+export and one runner. Add binding-specific cases and native tests under
+`src/`, register the suite in [worker.blood](src/worker.blood) and record
+the evidence separately from runtime claims. See the [KV ledger](KV.md).

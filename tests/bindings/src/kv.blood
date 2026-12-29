@@ -13,14 +13,14 @@ priv struct Case {
     priv want: Expect,
 }
 
-priv fn kv_plan(ctx: Context) -> Option<str> {
+priv fn kv_call(ctx: Context) -> Option<workers.KvCall> {
     let .Some(item) = scenario(ctx) else { return .None }
     let name = if ctx.name == "unbound" { "ABSENT" } else { "SUBJECT" }
     let call = workers.KvCall {
         binding: workers.KvNamespace { name },
         operation: item.op,
     }
-    .Some(std.json.encode(call))
+    .Some(call)
 }
 
 priv fn kv_verify(ctx: Context, bytes: [u8]) -> Option<str> {

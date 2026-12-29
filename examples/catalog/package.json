@@ -4,11 +4,8 @@
   "license": "MIT",
   "packageManager": "pnpm@10.34.7",
   "scripts": {
-    "build": "cd ../.. && blood build catalog.start --target wasm32-unknown-unknown --emit cdylib -o examples/catalog/catalog.wasm",
-    "seed": "sh local.sh seed",
-    "dev": "sh local.sh dev",
-    "dev:unbound": "sh local.sh unbound",
-    "test": "sh test.sh"
+    "build": "mkdir -p out && cd ../.. && blood build catalog.main -o examples/catalog/out/catalog",
+    "test": "cd ../.. && blood test --engine native"
   },
   "devDependencies": {
     "wrangler": "4.73.0"

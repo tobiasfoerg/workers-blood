@@ -1,76 +1,62 @@
 # Workers KV coverage ledger
 
-Scope: the five ordinary runtime methods on a namespace. Cross-check
-[Cloudflare's public types](https://github.com/cloudflare/workerd/blob/432f5e92f0a057d2868a68558ea3238f8a93c84b/types/generated-snapshot/index.d.ts),
-[pinned workerd declarations](https://github.com/cloudflare/workerd/blob/v1.20260312.1/src/workerd/api/kv.h)
-and [implementation](https://github.com/cloudflare/workerd/blob/v1.20260312.1/src/workerd/api/kv.c++).
-The runner pins Wrangler 4.73.0, Miniflare 4.20260312.0 and workerd 1.20260312.1.
-Revisit the assertions when changing any of them.
+**Current scope: native Blood contract tests and freestanding Wasm builds.**
+There is no live `KvHost` implementation. The [runtime explanation](README.md#runtime-boundary)
+describes why the default integration command fails closed.
 
-The Rust column references
-[`KvStore`](https://github.com/cloudflare/workers-rs/blob/9ccf53969bf3a1724705e8a6f0a879a18440f9a9/worker/src/kv/mod.rs)
-and its [builders](https://github.com/cloudflare/workers-rs/blob/9ccf53969bf3a1724705e8a6f0a879a18440f9a9/worker/src/kv/builder.rs).
-The Blood [operation and result types](../../workers/kv_host.blood) use
-separate single and bulk formats. A bulk stream or buffer is not representable.
+## Current evidence
 
-| Runtime API | Rust reference | Local cases |
+The [SDK](../../workers/kv_host.blood) models a typed call and result.
+[`KvCall.execute`](../../workers/kv_dispatch.blood) validates inputs before
+dispatching through one of five Blood service methods. The native
+[dispatch probe](src/dispatch_tests.blood) asserts exact arguments and
+returns controlled results. It has no storage. [Case tests](src/kv_tests.blood)
+exercise selection, input validation and independent result comparisons.
+
+| Public method | Native evidence | Missing runtime evidence |
 |---|---|---|
-| [get / getWithMetadata](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `get`, text/json/bytes/stream and `_with_metadata`, `cache_ttl` | Default, cache-only, each type as string and options object; missing vs empty, literal JSON null, nested JSON, UTF-8, malformed JSON, binary, stream, metadata and nullable `cacheStatus`. |
-| Same methods with key arrays | `get_bulk`, text/json with and without metadata | Default, cache-only, type and options forms, Map entries including missing, empty and JSON null, 0/100/101 keys, invalid JSON. |
-| [put](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) | `put`, `put_bytes`, `put_stream`, `metadata`, `expiration`, `expiration_ttl` | String including empty, ArrayBuffer, offset Uint8Array view with sentinel bytes, ReadableStream, nested metadata, overwrite clearing metadata, TTL and absolute expiration. |
-| [delete](https://developers.cloudflare.com/kv/api/delete-key-value-pairs/) | `delete` | Remove an existing key, repeat after absence, verify persisted absence. |
-| [list](https://developers.cloudflare.com/kv/api/list-keys/) | `list`, `prefix`, `limit`, `cursor` | Default and filtered, no matches, limits 0/1/2/1000/1001, cursor round trip, UTF-8 byte order, `list_complete`, expiration, metadata, `cacheStatus`. A native test checks the empty incomplete page case separately. |
+| [get](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | Single and bulk request construction, default/type/options forms, text dispatch, key count and cache TTL validation | Actual reads, maps, parsing and cache effects |
+| `getWithMetadata` | Single and bulk request construction, bulk JSON dispatch, rejection of stale text and altered nested metadata | Host nullability, cache status and persisted metadata |
+| [put](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) | Text dispatch, typed buffer/view/stream inputs, metadata and time validation | Writes, overwrite, TTL and absolute expiration |
+| [delete](https://developers.cloudflare.com/kv/api/delete-key-value-pairs/) | Key forwarding and propagation of a provider rejection | Removal and idempotence |
+| [list](https://developers.cloudflare.com/kv/api/list-keys/) | Prefix, cursor, limit, returned page and [empty incomplete page](../../workers/kv_host_tests.blood) | Actual ordering and pagination |
 
-## Evidence and bounds
+The [cases](src/kv_cases.blood) and [read variants](src/kv_reads.blood)
+preserve expected outcomes for a future direct provider. Constructing a
+case does not establish that the real operation works.
 
-Local run on macOS ARM64 with Blood 0.0.26: **107 HTTP checks passed**,
-including repeated reads and 12 concurrent requests. This counts requests,
-not independent API methods. The same run passed five native tests. In a
-disposable copy, changing only `external`'s seeded `metadata.nested.ok` from
-`true` to `false` caused `kv/meta-default` to return 422 and the runner to
-exit 1.
+Native boundaries include 512/513 UTF-8 key bytes, empty and reserved keys,
+1024/1025 bytes of serialized metadata, 0/100/101 bulk keys, 29/30 seconds
+of cache TTL, 59/60 seconds of relative expiry, absolute expiry and list
+limits. The validator rejects zero list limit. Streams use buffered byte
+values. No streaming backpressure, 25 MiB payload, aggregate bulk response
+size, production cache, consistency, quota or rate-limit tests are claimed.
 
-The [suite](kv.mjs) seeds local KV with a per-run value and nested metadata via
-Wrangler CLI, independently of the Worker. [Blood cases](src/kv_cases.blood)
-and [overload checks](src/kv_reads.blood) inspect results across real HTTP.
-The runner stops workerd before reading writes through CLI `key get` and
-`key list`, restarts against persisted state, and checks a fresh store with
-the same binding ID. Concurrent reads use independent Wasm instances.
+## Reference scope
 
-[Limits](https://developers.cloudflare.com/kv/platform/limits/) exercised:
-512/513 UTF-8 key bytes, empty and reserved keys, 1024/1025 serialized
-metadata bytes, minimum `cacheTtl` 30 vs 29 seconds, `expirationTtl` 60 vs
-59 seconds, future and too-soon absolute timestamps. The Worker checks
-specific exception classes and messages. Real expiration uses one deadline
-shared with other work; Wrangler dev exposes no virtual clock here.
+Compare the [pinned workerd declarations](https://github.com/cloudflare/workerd/blob/cc4d914a8962e383aae1397dc9090a998377b47e/src/workerd/api/kv.h)
+and [public type snapshot](https://github.com/cloudflare/workerd/blob/432f5e92f0a057d2868a68558ea3238f8a93c84b/types/generated-snapshot/index.d.ts#L2133-L2295)
+with [workers-rs `KvStore`](https://github.com/cloudflare/workers-rs/blob/9ccf53969bf3a1724705e8a6f0a879a18440f9a9/worker/src/kv/mod.rs)
+and [builders](https://github.com/cloudflare/workers-rs/blob/9ccf53969bf3a1724705e8a6f0a879a18440f9a9/worker/src/kv/builder.rs).
+Blood currently uses string keys, separate single/bulk formats, dynamic
+JSON values and tagged results. It does not expose a JavaScript Promise,
+typed key restrictions, generic result inference or a live readable stream.
 
-### Observed local behavior
+Outside the ordinary runtime binding: [KV Instant private beta](https://developers.cloudflare.com/kv/platform/limits/#workers-kv-instant),
+REST/CLI bulk writes and deletes, namespace administration and workerd's
+experimental test-only `deleteBulk`.
 
-- Single `getWithMetadata` returned an envelope even on a miss, with
-  `value`, `metadata` and `cacheStatus` all null. Stored empty text and
-  parsed JSON null retained their metadata in single reads.
-- Bulk maps included missing keys with a bare null. With metadata requested,
-  this Miniflare returned an envelope for the populated text and nested
-  object, but bare `""` for the empty value and bare null for JSON null.
-  Those bare values lose their metadata. The wrapped bulk entries lacked a
-  `cacheStatus` property. The SDK preserves these distinctions in `KvEntry`;
-  bulk JSON null alone cannot distinguish a stored null from a miss.
-- `list` and single metadata reads reported a present, null `cacheStatus`.
-  A zero list limit behaved like an omitted limit; 1001 was rejected. The
-  pinned workerd implementation only forwards positive limits. Use 1–1000.
-- Local KV exposed both expiration timestamps before expiry. After the
-  deadline, both keys were missing from reads and lists. No assertion
-  depends on observing the exact second of deletion.
+## Historical results
 
-These are checks against this pinned local runtime. A change to a return
-shape or a rejection requires review before changing the expected results.
+Revision `e3a1771` used a JavaScript adapter with Wrangler 4.73.0,
+Miniflare 4.20260312.0 and workerd 1.20260312.1. Its 107 HTTP checks,
+CLI cross-checks, persistence and real expiry observations, and the 23
+catalog HTTP checks **do not verify the current implementation**. That
+adapter and the corresponding HTTP tests have been removed.
 
-Streams are consumed and buffered at the Wasm boundary. The suite does not
-test backpressure, 25 MiB values or aggregate bulk response limits, maximum
-safe integer TTLs, production cache hits or negative caching, edge replication,
-rate limits (including same-key writes), quotas or billing. The tests make
-fast consecutive writes only to disposable local storage.
-
-Outside this binding: [KV Instant private beta](https://developers.cloudflare.com/kv/platform/limits/#workers-kv-instant),
-REST/CLI bulk writes and deletes, namespace administration and the temporary
-`deleteBulk` enabled only by `workerdExperimental`. No hosted checks.
+In that local runtime, single metadata misses had null value, metadata
+and cache status. Bulk metadata responses included bare null for missing
+or JSON-null values and a bare empty string for empty text. Wrapped bulk
+entries lacked `cacheStatus`. List and single metadata responses had a
+present, null `cacheStatus`. Zero list limit behaved like an omitted limit.
+These observations are historical and do not establish edge behavior.

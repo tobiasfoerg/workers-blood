@@ -1,0 +1,98 @@
+namespace bindings
+
+// Native test double only. It accepts a single exact request per method
+// and never persists data. Any unexpected invocation fails the test.
+priv layer Probe: workers.KvHost {
+    fn get(binding: workers.KvNamespace, query: workers.KvQuery) -> workers.KvResult {
+        assert binding.name == "SUBJECT"
+        let .Single { key, read } = query else { assert false; return .Unbound }
+        assert key == "external"
+        let .Options { kind, cache_ttl } = read else { assert false; return .Unbound }
+        assert kind is .Some(.Text)
+        assert cache_ttl == .Some(30)
+        .Single { entry: row("external", .Text { text: "probe" }, false, false, .None) }
+    }
+
+    fn get_with_metadata(binding: workers.KvNamespace, query: workers.KvQuery) -> workers.KvResult {
+        assert binding.name == "SUBJECT"
+        let .Many { keys, read } = query else { assert false; return .Unbound }
+        assert keys.len() == 3 && keys[0] == "nested" && keys[1] == "missing" && keys[2] == "null"
+        let .Options { kind, cache_ttl } = read else { assert false; return .Unbound }
+        assert kind is .Some(.Json)
+        assert cache_ttl == .Some(60)
+        let ctx = context("manyMeta-jsonOptions")
+        .Many { entries: [
+            row("nested", nested(ctx), true, false, meta(ctx)),
+            row("missing", .Null, false, false, .None),
+            row("null", .Null, false, false, .None),
+        ] }
+    }
+
+    fn put(binding: workers.KvNamespace, key: str, value: workers.KvWrite, expiry: workers.KvExpiry, metadata: Option<std.json.Value>) -> workers.KvResult {
+        assert binding.name == "SUBJECT" && key == "written"
+        let .Text { text } = value else { assert false; return .Unbound }
+        assert text == "first:native-run"
+        assert expiry is .Never
+        assert std.json.encode(metadata) == "{\"run\":\"native-run\",\"nested\":{\"ok\":true}}"
+        .Done
+    }
+
+    fn delete(binding: workers.KvNamespace, key: str) -> workers.KvResult {
+        assert binding.name == "SUBJECT" && key == "written"
+        .Rejected { name: "Probe", message: "delete refused" }
+    }
+
+    fn list(binding: workers.KvNamespace, prefix: Option<str>, limit: Option<u32>, cursor: Option<str>) -> workers.KvResult {
+        assert binding.name == "SUBJECT"
+        assert prefix == .Some("page/") && limit == .Some(2) && cursor == .Some("opaque")
+        .Page { page: workers.KvPage {
+            keys: [
+                workers.KvKey { name: "page/z", expiration: .None, metadata: .None },
+                workers.KvKey { name: "page/é", expiration: .None, metadata: .None },
+            ],
+            list_complete: true, cursor: .None, has_cache_status: true, cache_status: .None,
+        } }
+    }
+}
+
+test "execute dispatches all five methods and preserves success and rejection results" {
+    provide { Probe } {
+        let result = call_for("get-textOptions")?.execute(1800000000)?
+        let .Single { entry } = result else { assert false; return }
+        assert entry.key == "external" && !entry.wrapped
+        let .Text { text } = entry.data else { assert false; return }
+        assert text == "probe"
+        for name in ["manyMeta-jsonOptions", "put", "next"] {
+            let reply = call_for(name)?.execute(1800000000)?
+            assert kv_verify(context(name), std.json.encode(reply)).is_some()
+        }
+        let deleted = call_for("delete")?.execute(1800000000)?
+        let .Rejected { name, message } = deleted else { assert false; return }
+        assert name == "Probe" && message == "delete refused"
+    }
+}
+
+test "execute rejects invalid input before the provider can observe it" {
+    provide { Probe } {
+        for name in ["key513", "shortCache", "shortManyCache", "meta1025", "dot", "limit1001"] {
+            let call = call_for(name)?
+            let result = try call.execute(1800000000)
+            assert result.is_err()
+        }
+    }
+}
+
+test "native binding export reports unavailable host, malformed input and unknown case" {
+    let output: [u8; 64] = [0; 64]
+    let blocked = "Workers KV host unavailable"
+    let result = fetch(std.json.encode(context("get-default")), mut output)
+    assert result >> 32 == 501
+    assert (result & 0xffffffff) == blocked.len()
+    assert std.text.from_utf8_slice(output[0..blocked.len()])? == blocked
+    let unknown = fetch(std.json.encode(context("unknown")), mut output)
+    assert unknown >> 32 == 404 && (unknown & 0xffffffff) == "Unknown case".len()
+    let small: [u8; 1] = [7]
+    let invalid = fetch("?", mut small)
+    assert invalid >> 32 == 400 && (invalid & 0xffffffff) == "Invalid context".len()
+    assert small[0] == 7
+}

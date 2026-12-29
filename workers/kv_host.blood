@@ -1,6 +1,6 @@
 namespace workers
 
-/// One asynchronous operation. Encode at the Wasm boundary; resume with KvResult.
+/// One operation scoped to a named namespace.
 @derive(std.Json)
 pub struct KvCall {
     pub binding: KvNamespace,
@@ -43,7 +43,7 @@ pub enum KvExpiry {
     After { seconds: u64 },
 }
 
-/// View offsets are bytes; stream transfers are buffered at the Wasm boundary.
+/// View offsets are bytes. Stream cases model buffered bytes only.
 @derive(std.Json)
 pub enum KvWrite {
     Text { text: str },
