@@ -1,0 +1,7 @@
+Package {
+    name: "bindings"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "workers", caps: [] }]
+    ffi: Ffi { symbols: ["bindings_step"] }
+}

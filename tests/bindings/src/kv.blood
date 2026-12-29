@@ -1,0 +1,140 @@
+namespace bindings
+
+priv enum Expect {
+    Exact(workers.KvResult),
+    Reject(str),
+    FirstPage,
+    Expirations,
+    Inventory,
+}
+
+priv struct Case {
+    priv op: workers.KvOperation,
+    priv want: Expect,
+}
+
+priv fn kv_plan(ctx: Context) -> Option<str> {
+    let .Some(item) = scenario(ctx) else { return .None }
+    let name = if ctx.name == "unbound" { "ABSENT" } else { "SUBJECT" }
+    let call = workers.KvCall {
+        binding: workers.KvNamespace { name },
+        operation: item.op,
+    }
+    .Some(std.json.encode(call))
+}
+
+priv fn kv_verify(ctx: Context, bytes: [u8]) -> Option<str> {
+    let .Some(item) = scenario(ctx) else { return .None }
+    let result = std.json.decode_bytes<workers.KvResult>(bytes) catch {
+        std.json.Bad { .. } => return .None
+    }
+    let ok = match item.want {
+        .Exact(expected) => std.json.encode(result) == std.json.encode(expected)
+        .Reject(reason) => match result {
+            .Rejected { name, message } => {
+                let expected_name = match ctx.name {
+                    "emptyKey" | "dot" | "dotdot" => "TypeError"
+                    "badJson" => "SyntaxError"
+                    _ => "Error"
+                }
+                name == expected_name && message.contains(reason)
+            }
+            _ => false
+        }
+        .FirstPage => {
+            let .Page { page } = result else { return .None }
+            if page.list_complete || !page.has_cache_status || page.cache_status.is_some() { return .None }
+            if page.keys.len() != 1 || page.keys[0].name != "page/a" { return .None }
+            let .Some(cursor) = (page.next_cursor() ?? .None) else { return .None }
+            return .Some(cursor)
+        }
+        .Expirations => match result {
+            .Page { page } => expirations(page, ctx.now)
+            _ => false
+        }
+        .Inventory => match result {
+            .Page { page } => inventory(page, ctx)
+            _ => false
+        }
+    }
+    if ok { .Some("${ctx.name}:${ctx.token}") } else { .None }
+}
+
+priv fn expirations(page: workers.KvPage, now: u64) -> bool {
+    if !page.list_complete || page.keys.len() != 2 { return false }
+    if page.keys[0].name != "expire/at" || page.keys[1].name != "expire/ttl" { return false }
+    for key in page.keys {
+        let .Some(at) = key.expiration else { return false }
+        if at <= now || at > now + 70 { return false }
+    }
+    true
+}
+
+priv fn inventory(page: workers.KvPage, ctx: Context) -> bool {
+    if !page.list_complete || page.cursor.is_some() || !page.has_cache_status || page.cache_status.is_some() {
+        return false
+    }
+    for key in page.keys {
+        if key.name == "external" {
+            return std.json.encode(key.metadata) == std.json.encode(meta(ctx))
+        }
+    }
+    false
+}
+
+priv fn meta(ctx: Context) -> Option<std.json.Value> {
+    .Some(std.json.decode<std.json.Value>("{\"run\":\"${ctx.token}\",\"nested\":{\"ok\":true}}") ?? .Null)
+}
+
+priv fn nested(ctx: Context) -> workers.KvData {
+    let json = "{\"data\":[1,{\"id\":\"${ctx.token}\"}],\"ok\":false}"
+    .Json { value: std.json.decode<std.json.Value>(json) ?? .Null }
+}
+
+priv fn row(key: str, data: workers.KvData, wrapped: bool, cache: bool, metadata: Option<std.json.Value>) -> workers.KvEntry {
+    workers.KvEntry {
+        key: key.clone(), data: data.clone(), wrapped, has_cache_status: cache,
+        cache_status: .None, metadata: metadata.clone(),
+    }
+}
+
+priv fn single(key: str, read: workers.KvRead, with_meta: bool, data: workers.KvData, metadata: Option<std.json.Value>) -> Case {
+    let entry = row(key, data, with_meta, with_meta, metadata)
+    Case {
+        op: .Get { key: key.clone(), read, metadata: with_meta },
+        want: .Exact(.Single { entry }),
+    }
+}
+
+priv fn text(key: str, value: str) -> Case {
+    single(key, .Default, false, .Text { text: value.clone() }, .None)
+}
+
+priv fn missing(key: str) -> Case {
+    single(key, .Default, false, .Null, .None)
+}
+
+priv fn put(key: str, value: workers.KvWrite, expiry: workers.KvExpiry, metadata: Option<std.json.Value>) -> Case {
+    Case {
+        op: .Put { key: key.clone(), value: value.clone(), expiry, metadata: metadata.clone() },
+        want: .Exact(.Done),
+    }
+}
+
+priv fn reject(op: workers.KvOperation, reason: str) -> Case {
+    Case { op: op.clone(), want: .Reject(reason.clone()) }
+}
+
+priv fn page(prefix: str, limit: u32, cursor: Option<str>, names: Vec<str>) -> Case {
+    let keys: Vec<workers.KvKey> = []
+    for name in names {
+        keys.push(workers.KvKey { name: name.clone(), expiration: .None, metadata: .None })
+    }
+    let result = workers.KvPage {
+        keys, list_complete: true, cursor: .None, has_cache_status: true, cache_status: .None,
+    }
+    Case {
+        op: .List { prefix: .Some(prefix.clone()), limit: .Some(limit), cursor: cursor.clone() },
+        want: .Exact(.Page { page: result }),
+    }
+}

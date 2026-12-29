@@ -30,7 +30,7 @@ other crates and operation-level parity are outside that comparison.
 | Hyperdrive | `hyperdrive` | Planned |
 | Images | — | Planned |
 | [K2 producer](https://developers.cloudflare.com/k2/features/produce/) (`k2`, [public beta](https://developers.cloudflare.com/k2/)) | — | Planned |
-| [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | Single text read, native and local workerd |
+| [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | [Five local methods](tests/bindings/KV.md); buffered streams |
 | Media Transformations | — | Planned |
 | mTLS | — | Planned |
 | OIDC tokens | — | Planned |
@@ -75,4 +75,5 @@ and refresh the Rust revision when updating the comparison.
 | Operation | Typed API | Native fixture | Compiled Wasm in local workerd | Hosted |
 |---|---|---|---|---|
 | [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/fetch.blood), [example handler](examples/catalog/src/handler.blood) | [Passed](examples/catalog/src/main_tests.blood) | [HTTP checks passed](examples/catalog/test.sh) | No |
-| KV single-key text read | [Service](workers/kv.blood) | [Passed](examples/catalog/src/main_tests.blood) | [Example-specific adapter](examples/catalog/src/wasm.blood) [passed](examples/catalog/test.sh) | No |
+| KV single-key text read | [Service](workers/kv.blood) | [Passed](examples/catalog/src/main_tests.blood) | [Catalog HTTP tests](examples/catalog/test.sh) | No |
+| KV get / getWithMetadata (single and multi), put, delete, list | [Operations and results](workers/kv_host.blood) | [Pagination helper only](workers/kv_host_tests.blood) | [Integration suite and local limits](tests/bindings/KV.md) | No |

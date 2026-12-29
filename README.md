@@ -1,7 +1,7 @@
 # workers-blood
 
 > **Experimental · unstable · incomplete · not production-ready.**
-> One local Fetch/KV example runs in workerd. No hosted verification or deployment support.
+> Local workerd verification only. No hosted verification or deployment support.
 
 The goal is to make every [Cloudflare Workers binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/)
 available through a typed [Blood](https://github.com/anomalyco/blood) API.
@@ -30,13 +30,26 @@ Follow the [catalog instructions](examples/catalog/) to compile Blood to
 WebAssembly, seed local `PRODUCTS` KV and test through loopback HTTP on macOS.
 The [Worker entry point](examples/catalog/worker.js) handles Fetch objects,
 Wasm memory and the asynchronous KV call. Blood selects the binding and key
-and decides every application response. The adapter covers one text read
-per request. It does not implement the full Fetch or KV APIs.
+and decides every application response. The catalog reads one key per request.
+
+## Binding integration tests
+
+With the [local prerequisites](tests/bindings/) installed, run:
+
+```sh
+sh tests/bindings/test.sh
+```
+
+One test Worker covers all implemented suites. The first is [Workers KV](tests/bindings/KV.md).
+The command builds fresh Wasm, starts Wrangler, exercises local KV through
+HTTP and checks persisted changes independently through the CLI. The catalog
+and test Worker use the same [typed operations](workers/kv_host.blood) and
+[host adapter](workers/kv.js). Stream transfers currently buffer their contents.
 
 ## Roadmap
 
-1. Generalize the example's two-step read into a reusable Blood interface and
-   test multiple asynchronous reads per request.
+1. Support multiple asynchronous operations per request and incremental
+   stream consumption.
 2. Expand the [binding inventory](BINDINGS.md) one operation at a time,
    including schema-typed Pipelines writes. Track declarations,
    native fixture tests, runtime integration and hosted verification separately.

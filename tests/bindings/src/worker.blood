@@ -1,0 +1,37 @@
+namespace bindings
+
+@derive(std.Json)
+priv struct Context {
+    priv suite: str,
+    priv name: str,
+    priv token: str,
+    priv now: u64,
+    priv cursor: str,
+}
+
+@export("bindings_step")
+pub fn step(input: [u8], result: [u8], mut output: [u8]) -> u64 {
+    let ctx = std.json.decode_bytes<Context>(input) catch {
+        std.json.Bad { .. } => return workers.write_output(400, "Invalid context", mut output)
+    }
+    if result.len() > 0 { return verify(ctx, result, mut output) }
+    let command: Option<str> = match ctx.suite {
+        "kv" => kv_plan(ctx)
+        _ => .None
+    }
+    match command {
+        .Some(text) => workers.write_output(0, text, mut output)
+        .None => workers.write_output(404, "Unknown case", mut output)
+    }
+}
+
+priv fn verify(ctx: Context, result: [u8], mut output: [u8]) -> u64 {
+    let verdict: Option<str> = match ctx.suite {
+        "kv" => kv_verify(ctx, result)
+        _ => .None
+    }
+    match verdict {
+        .Some(text) => workers.write_output(200, text, mut output)
+        .None => workers.write_output(422, std.text.from_utf8_slice(result) ?? "Invalid reply", mut output)
+    }
+}

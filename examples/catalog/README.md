@@ -55,9 +55,11 @@ data, remove `.wrangler/catalog` while stopped and seed again.
 [Workers exposes Fetch and Wasm through the host](https://developers.cloudflare.com/workers/runtime-apis/webassembly/javascript/).
 The [entry point](worker.js) creates one Wasm instance per request. It calls
 [`catalog_start`](src/wasm.blood) with UTF-8 method and pathname. Blood returns
-an HTTP response or a zero status with a JSON read instruction. The host
-awaits `env[binding].get(key)` and sends the outcome (text, null, unbound or
-rejection) to `catalog_finish`. No pointers or mutable state cross requests.
+an HTTP response or a zero status with a JSON read instruction. The shared
+[KV adapter](../../workers/kv.js) awaits the namespace's `get(key)` and
+sends a typed `KvResult` to `catalog_finish`. No pointers or mutable state
+cross requests. The [binding tests](../../tests/bindings/) exercise the
+other KV operations with this adapter.
 This tests one buffered local read. Large production payloads, distributed
 consistency, performance and hosted execution are unverified.
 
