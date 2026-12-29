@@ -1,0 +1,43 @@
+namespace catalog
+
+// Only a read instruction needs JSON. Responses cross as raw UTF-8.
+@derive(std.Json)
+priv struct Read {
+    pub binding: str,
+    pub key: str,
+}
+
+// Upper 32 bits: HTTP status, or zero for a read. Lower 32: required bytes.
+priv fn write(status: u16, text: str, mut output: [u8]) -> u64 {
+    if output.len() >= text.len() {
+        for i in 0..text.len() { output[i] = text.byte(i) }
+    }
+    (status.to_u64() << 32) | text.len()
+}
+
+@export("catalog_start")
+pub fn start(method: [u8], path: [u8], mut output: [u8]) -> u64 {
+    let request = workers.Request {
+        method: std.text.from_utf8_slice(method) ?? "",
+        path: std.text.from_utf8_slice(path) ?? "",
+    }
+    match route(request, environment()) {
+        .Respond(response) => write(response.status, response.body, mut output)
+        .Read(binding, key) => {
+            let read = Read { binding: binding.name, key }
+            write(0, std.json.encode(read), mut output)
+        }
+    }
+}
+
+@export("catalog_finish")
+pub fn finish(kind: u32, bytes: [u8], mut output: [u8]) -> u64 {
+    let result: ReadResult = match kind {
+        0 => .Value(.Some(std.text.from_utf8_slice(bytes) ?? ""))
+        1 => .Value(.None)
+        2 => .Unbound
+        _ => .Failed
+    }
+    let response = complete(result)
+    write(response.status, response.body, mut output)
+}

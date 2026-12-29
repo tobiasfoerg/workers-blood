@@ -13,7 +13,7 @@ priv layer Inventory: workers.Kv {
 }
 
 priv fn lookup(path: str) -> workers.Response needs { workers.Kv } {
-    let env = Env { products: workers.KvNamespace { name: "PRODUCTS" } }
+    let env = environment()
     fetch(workers.Request { method: "GET", path: path.clone() }, env)
 }
 

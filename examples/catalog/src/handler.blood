@@ -1,0 +1,56 @@
+namespace catalog
+
+pub struct Env {
+    pub products: workers.KvNamespace,
+}
+
+priv fn environment() -> Env {
+    Env { products: workers.KvNamespace { name: "PRODUCTS" } }
+}
+
+priv enum Action {
+    Respond(workers.Response),
+    Read(workers.KvNamespace, str),
+}
+
+priv enum ReadResult {
+    Value(Option<str>),
+    Unbound,
+    Failed,
+}
+
+priv fn route(request: workers.Request, env: Env) -> Action {
+    if request.method != "GET" {
+        return .Respond(workers.Response { status: 405, body: "GET only" })
+    }
+    let prefix = "/products/"
+    if !request.path.starts_with(prefix) || request.path.len() == prefix.len() {
+        return .Respond(workers.Response { status: 404, body: "Unknown route" })
+    }
+    let key = request.path[prefix.len()..request.path.len()].clone()
+    .Read(env.products.clone(), key)
+}
+
+priv fn complete(result: ReadResult) -> workers.Response {
+    match result {
+        .Unbound => workers.Response { status: 500, body: "Configuration error" }
+        .Failed => workers.Response { status: 503, body: "Read failed" }
+        .Value(value) => match value {
+            .Some(text) => workers.Response { status: 200, body: text.clone() }
+            .None => workers.Response { status: 404, body: "Product not found" }
+        }
+    }
+}
+
+pub fn fetch(request: workers.Request, env: Env) -> workers.Response needs { workers.Kv } {
+    match route(request, env) {
+        .Respond(response) => response
+        .Read(binding, key) => {
+            let value = workers.Kv.get_text(binding, key) catch {
+                workers.MissingBinding { .. } => return complete(.Unbound)
+                workers.ReadFailed { .. } => return complete(.Failed)
+            }
+            complete(.Value(value))
+        }
+    }
+}

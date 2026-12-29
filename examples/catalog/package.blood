@@ -1,6 +1,8 @@
 Package {
     name: "catalog"
+    src: "src"
     entry: "catalog.main"
     caps: [.Stdio]
+    ffi: Ffi { symbols: ["catalog_start", "catalog_finish"] }
     deps: [Dep { name: "workers", caps: [] }]
 }
