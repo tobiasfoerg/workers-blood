@@ -1,7 +1,9 @@
 # Binding inventory
 
 Scope: Cloudflare's [runtime binding index](https://developers.cloudflare.com/workers/runtime-apis/bindings/),
-plus email and Flagship from [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/#bindings).
+plus [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/#bindings)
+and product-specific documentation. The roadmap includes restricted previews;
+availability varies by account.
 The Rust column records dedicated methods in
 [`worker::Env` at 9ccf539](https://github.com/cloudflare/workers-rs/blob/9ccf53969bf3a1724705e8a6f0a879a18440f9a9/worker/src/env.rs).
 `—` means no dedicated accessor found there. Generic access, feature gates,
@@ -10,9 +12,11 @@ other crates and operation-level parity are outside that comparison.
 | Family | workers-rs Env | Blood |
 |---|---|---|
 | Workers AI | `ai` | Planned |
+| [Agent Memory](https://developers.cloudflare.com/agent-memory/api/workers-api/) (`agent_memory`, [private beta](https://developers.cloudflare.com/agent-memory/)) | — | Planned |
 | AI Search (namespace, instance) | — | Planned |
 | Analytics Engine | `analytics_engine` | Planned |
 | Analytics SQL | — | Planned |
+| [Artifacts](https://developers.cloudflare.com/artifacts/api/workers-binding/) (`artifacts`) | — | Planned |
 | Static assets | `assets` | Planned |
 | Browser Run | — | Planned |
 | D1 | `d1` | Planned |
@@ -25,10 +29,12 @@ other crates and operation-level parity are outside that comparison.
 | Flagship | — | Planned |
 | Hyperdrive | `hyperdrive` | Planned |
 | Images | — | Planned |
+| [K2 producer](https://developers.cloudflare.com/k2/features/produce/) (`k2`, [public beta](https://developers.cloudflare.com/k2/)) | — | Planned |
 | [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | Local text read only |
 | Media Transformations | — | Planned |
 | mTLS | — | Planned |
 | OIDC tokens | — | Planned |
+| [Basin Pipelines](https://developers.cloudflare.com/basin-pipelines/streams/writing-to-streams/) (`pipelines`, schema-typed `stream.send(events)`) | — | Planned |
 | Queues | `queue` | Planned |
 | R2 | `bucket` | Planned |
 | Rate Limiting | `rate_limiter` | Planned |
@@ -38,12 +44,32 @@ other crates and operation-level parity are outside that comparison.
 | Stream (video) | — | Planned |
 | Vectorize | — | Planned |
 | Version metadata | — | Planned |
+| [VPC Service](https://developers.cloudflare.com/workers-vpc/api/) (`vpc_services`, beta) | — | Planned |
+| [VPC Network](https://developers.cloudflare.com/workers-vpc/api/) (`vpc_networks`, beta) | — | Planned |
 | Workflows | — | Planned |
+
+## Configuration candidates
+
+Cross-check [workers-sdk environment.ts at caea5dc](https://github.com/cloudflare/workers-sdk/blob/caea5dc4a70d190546f15e0365df70dbe43340b2/packages/workers-utils/src/config/environment.ts)
+when refreshing the index. The following entries have names in configuration.
+Public runtime contracts remain unconfirmed in this inventory. None has a
+dedicated `Env` accessor in the Rust snapshot or a Blood implementation.
+
+| Configuration | Evidence and scope |
+|---|---|
+| `realtimekit` | App binding with `app_id`; confirm callable operations before adding types. |
+| `otlp` | Trace export binding; confirm availability and payload contract. |
+| `logfwdr.bindings` | Named log destinations; configuration only here. |
+
+Excluded: `unsafe.bindings` passes arbitrary metadata through, `unsafe_hello_world`
+is an explanatory example, and `first_party_worker` is internal. Queue consumers,
+tail consumers and connection handlers describe event delivery. Only the queue
+producer is counted as a named Queue binding.
 
 ## Evidence
 
 Planned means no Blood API. When adding an operation, link its declaration
-and tests here and record each milestone separately. Recheck both indexes
+and tests here and record each milestone separately. Recheck the public sources
 and refresh the Rust revision when updating the comparison.
 
 | Operation | Typed API | Native fixture | Compiled Workers host | Hosted |
