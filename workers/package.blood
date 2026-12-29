@@ -1,5 +1,5 @@
 Package {
     name: "workers"
     caps: []
-    deps: [Dep { name: "workers_internal", caps: [] }]
+    src: "src"
 }

@@ -1,0 +1,17 @@
+namespace bindings
+
+test "list_complete determines pagination even when a page is empty" {
+    let page = KvPage {
+        keys: [], list_complete: false, cursor: .Some("opaque"),
+        has_cache_status: true, cache_status: .None,
+    }
+    assert next_cursor(page)? == .Some("opaque")
+    page.cursor = .None
+    let invalid = try next_cursor(page)
+    assert invalid.is_err()
+    page.list_complete = true
+    assert next_cursor(page)?.is_none()
+    page.has_cache_status = false
+    page.cache_status = .Some("HIT")
+    assert kv_verify(context("none"), std.json.encode(KvResult.Page { page })).is_none()
+}

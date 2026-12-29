@@ -11,7 +11,7 @@ if [ -n "$files" ]; then
   exit 1
 fi
 if git grep -nEI --untracked '(node|bun|deno)[[:space:]]+(-[ep]|--eval|--print|eval)|<script[^>]*>|WebAssembly[.](instantiate|Instance)|env[.][A-Z_]+[.][a-zA-Z]+\(' \
-    -- '*.sh' '*.blood' '*.json' '*.html' '*.toml' ':!tests/bindings/guard.sh'; then
+    -- '*.sh' '*.blood' '*.json' '*.html' '*.toml' 'checks/*' ':!tests/bindings/guard.sh'; then
   echo 'Possible embedded JavaScript host code; review AGENTS.md' >&2
   exit 1
 else
@@ -25,6 +25,16 @@ find workers -name '*.blood' -exec awk '
   {
     sub(/\/\/.*/, "")
     if ($0 ~ /^[[:space:]]*$/) next
+    if (FNR == 1 || $0 == "}") service = ""
+    if (/^pub service (Kv|R2) \{$/) service = $3
+    if (service != "" && /^    fn [a-z_]+\([^;]+;$/) {
+      name = $2
+      sub(/\(.*/, "", name)
+      if (index($0, "(binding: " service "Binding,") == 0)
+        print "unsealed layer operation at " FILENAME ":" FNR
+      print "method " service "." name
+      next
+    }
     decl = "(^|[[:space:];})])(fn|struct|enum|service|layer|bundle|trait|type|const)([[:space:]]|$)"
     if ($0 ~ /^(pub|priv) [a-z]+ [A-Za-z_][A-Za-z0-9_.]*/) {
       name = $3

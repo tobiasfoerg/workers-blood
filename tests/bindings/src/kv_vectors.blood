@@ -1,17 +1,20 @@
-namespace workers_internal
+namespace bindings
+
+// Private test vectors retain the original overload and reply shapes.
+// No executable provider or SDK declarations live here.
 
 @derive(std.Json)
-pub struct KvNamespace { pub name: str }
+priv struct KvNamespace { priv name: str }
 
 /// One operation scoped to a named namespace.
 @derive(std.Json)
-pub struct KvCall {
-    pub binding: KvNamespace,
-    pub operation: KvOperation,
+priv struct KvCase {
+    priv binding: KvNamespace,
+    priv operation: KvOperation,
 }
 
 @derive(std.Json)
-pub enum KvOperation {
+priv enum KvOperation {
     Get { key: str, read: KvRead, metadata: bool },
     Many { keys: Vec<str>, read: KvBulkRead, metadata: bool },
     Put { key: str, value: KvWrite, expiry: KvExpiry, metadata: Option<std.json.Value> },
@@ -20,27 +23,27 @@ pub enum KvOperation {
 }
 
 @derive(Copy, std.Json)
-pub enum KvFormat { Text, Json, Buffer, Stream }
+priv enum KvFormat { Text, Json, Buffer, Stream }
 
 @derive(Copy, std.Json)
-pub enum KvBulkFormat { Text, Json }
+priv enum KvBulkFormat { Text, Json }
 
 @derive(Copy, std.Json)
-pub enum KvRead {
+priv enum KvRead {
     Default,
     Type { kind: KvFormat },
     Options { kind: Option<KvFormat>, cache_ttl: Option<u64> },
 }
 
 @derive(Copy, std.Json)
-pub enum KvBulkRead {
+priv enum KvBulkRead {
     Default,
     Type { kind: KvBulkFormat },
     Options { kind: Option<KvBulkFormat>, cache_ttl: Option<u64> },
 }
 
 @derive(Copy, std.Json)
-pub enum KvExpiry {
+priv enum KvExpiry {
     Never,
     At { seconds: u64 },
     After { seconds: u64 },
@@ -48,7 +51,7 @@ pub enum KvExpiry {
 
 /// View offsets are bytes. Stream cases model buffered bytes only.
 @derive(std.Json)
-pub enum KvWrite {
+priv enum KvWrite {
     Text { text: str },
     Buffer { bytes: Vec<u8> },
     View { bytes: Vec<u8>, offset: u32, length: u32 },
@@ -56,7 +59,7 @@ pub enum KvWrite {
 }
 
 @derive(std.Json)
-pub enum KvData {
+priv enum KvData {
     Null,
     Text { text: str },
     Json { value: std.json.Value },
@@ -67,37 +70,37 @@ pub enum KvData {
 /// Bulk entries can be bare nulls even for getWithMetadata. Preserve that
 /// distinction as well as a missing cacheStatus property versus explicit null.
 @derive(std.Json)
-pub struct KvEntry {
-    pub key: str,
-    pub data: KvData,
-    pub wrapped: bool,
-    pub metadata: Option<std.json.Value>,
-    pub has_cache_status: bool,
-    pub cache_status: Option<str>,
+priv struct KvEntry {
+    priv key: str,
+    priv data: KvData,
+    priv wrapped: bool,
+    priv metadata: Option<std.json.Value>,
+    priv has_cache_status: bool,
+    priv cache_status: Option<str>,
 }
 
 @derive(std.Json)
-pub struct KvKey {
-    pub name: str,
-    pub expiration: Option<u64>,
-    pub metadata: Option<std.json.Value>,
+priv struct KvKey {
+    priv name: str,
+    priv expiration: Option<u64>,
+    priv metadata: Option<std.json.Value>,
 }
 
 @derive(std.Json)
-pub struct KvPage {
-    pub keys: Vec<KvKey>,
-    pub list_complete: bool,
-    pub cursor: Option<str>,
-    pub has_cache_status: bool,
-    pub cache_status: Option<str>,
+priv struct KvPage {
+    priv keys: Vec<KvKey>,
+    priv list_complete: bool,
+    priv cursor: Option<str>,
+    priv has_cache_status: bool,
+    priv cache_status: Option<str>,
 }
 
 @derive(Copy)
-pub struct InvalidCursor {}
+priv struct InvalidCursor {}
 
 /// Empty pages can still have a continuation. A missing cursor on an
 /// incomplete page is a protocol error, never a successful end of scan.
-pub fn KvPage.next_cursor(page: KvPage) -> Option<str> fails { InvalidCursor } {
+priv fn next_cursor(page: KvPage) -> Option<str> fails { InvalidCursor } {
     if page.list_complete { return .None }
     let .Some(cursor) = page.cursor else { fail InvalidCursor {} }
     if cursor.is_empty() { fail InvalidCursor {} }
@@ -105,7 +108,7 @@ pub fn KvPage.next_cursor(page: KvPage) -> Option<str> fails { InvalidCursor } {
 }
 
 @derive(std.Json)
-pub enum KvResult {
+priv enum KvResult {
     Single { entry: KvEntry },
     Many { entries: Vec<KvEntry> },
     Page { page: KvPage },

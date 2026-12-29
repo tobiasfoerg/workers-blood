@@ -36,7 +36,7 @@ other crates and operation-level parity are outside that comparison.
 | OIDC tokens | — | Planned |
 | [Basin Pipelines](https://developers.cloudflare.com/basin-pipelines/streams/writing-to-streams/) (`pipelines`, schema-typed `stream.send(events)`) | — | Planned |
 | Queues | `queue` | Planned |
-| R2 | `bucket` | Planned |
+| [R2](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) | `bucket` | [Typed operations and native contract tests](tests/bindings/R2.md); runtime blocked |
 | Rate Limiting | `rate_limiter` | Planned |
 | Secrets | `secret` | Planned |
 | Secrets Store | `secret_store` | Planned |
@@ -74,9 +74,10 @@ and refresh the Rust revision when updating the comparison.
 
 | Operation | Typed API | Native evidence | Local workerd | Hosted |
 |---|---|---|---|---|
-| [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/fetch.blood), [handler](examples/catalog/src/handler.blood) | [Routing and fixture](examples/catalog/src/main_tests.blood) | Blocked | No |
-| KV single-key text read | [KvNamespace.get_text](workers/kv.blood) via [KvCall.execute](internal/kv_dispatch.blood) | [Synthetic inventory](examples/catalog/src/main_tests.blood) | Blocked | No |
+| [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/src/fetch.blood), [handler](examples/catalog/src/handler.blood) | [Routing and fixture](examples/catalog/src/main_tests.blood) | Blocked | No |
+| KV single-key text read | [KvNamespace.get_text](workers/src/kv/read.blood) via [private dispatch](workers/src/kv/dispatch.blood) | [Synthetic inventory](examples/catalog/src/main_tests.blood) | Blocked | No |
 | KV get / getWithMetadata (single and multi), put, delete, list | [Public SDK](workers/README.md) | [Validation and dispatch](tests/bindings/KV.md) | Blocked | No |
+| R2 head, get, put, delete, list and multipart uploads | [Bucket and upload handles](workers/README.md#r2-buckets) | [Native contracts](tests/bindings/R2.md) | Blocked | No |
 
 Both freestanding Wasm modules compile. Neither has a direct Workers host.
 The [historical JavaScript-assisted checks](tests/bindings/KV.md#historical-results)

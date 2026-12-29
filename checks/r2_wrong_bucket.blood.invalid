@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn r2_wrong_bucket(env: Env) -> workers.R2Bucket {
+    env.products.clone()
+}

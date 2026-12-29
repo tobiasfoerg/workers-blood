@@ -1,0 +1,31 @@
+namespace workers
+
+/// A named binding, resolved by the supplied KV layer on use.
+@derive(Eq)
+pub struct KvNamespace { priv name: str }
+
+pub fn KvNamespace.named(name: str) -> KvNamespace {
+    KvNamespace { name: name.clone() }
+}
+
+@derive(Copy, Eq)
+pub enum KvError { InvalidInput, Unbound, Rejected, InvalidResponse }
+
+/// Only the SDK can construct this layer argument. Applications hold a
+/// KvNamespace instead; they must enter through its checked methods.
+pub struct KvBinding { priv handle: KvNamespace }
+
+pub fn KvBinding.matches(binding: KvBinding, name: str) -> bool {
+    binding.handle.name == name
+}
+
+/// Typed layer boundary. No operation codes, wire records or provider clock.
+pub service Kv {
+    fn get(binding: KvBinding, key: str, options: KvReadOptions) -> Option<KvValue> from {} fails { KvError };
+    fn get_with_metadata(binding: KvBinding, key: str, options: KvReadOptions) -> KvRecord from {} fails { KvError };
+    fn get_many(binding: KvBinding, keys: Vec<str>, options: KvBulkOptions) -> Map<str, Option<KvValue>> from {} fails { KvError };
+    fn get_many_with_metadata(binding: KvBinding, keys: Vec<str>, options: KvBulkOptions) -> Map<str, Option<KvRecord>> from {} fails { KvError };
+    fn put(binding: KvBinding, key: str, value: KvWrite, options: KvPutOptions) fails { KvError };
+    fn delete(binding: KvBinding, key: str) fails { KvError };
+    fn list(binding: KvBinding, options: KvListOptions) -> KvPage from {} fails { KvError };
+}

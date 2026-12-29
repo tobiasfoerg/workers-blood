@@ -1,5 +1,5 @@
 namespace catalog
 
-pub fn raw_result() -> workers_internal.KvResult {
-    workers_internal.KvResult.Done
+pub fn raw_result() {
+    let _ = workers.KvResult.Done
 }

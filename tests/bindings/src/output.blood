@@ -1,7 +1,7 @@
-namespace workers_internal
+namespace bindings
 
 /// Upper 32 bits: HTTP status. Lower 32: required UTF-8 bytes.
-pub fn write_output(status: u16, text: str, mut output: [u8]) -> u64 {
+priv fn write_output(status: u16, text: str, mut output: [u8]) -> u64 {
     if output.len() >= text.len() {
         for i in 0..text.len() { output[i] = text.byte(i) }
     }

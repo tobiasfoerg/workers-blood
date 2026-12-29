@@ -1,4 +1,0 @@
-Package {
-    name: "workers_internal"
-    caps: []
-}

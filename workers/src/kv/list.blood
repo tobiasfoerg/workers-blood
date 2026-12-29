@@ -1,0 +1,17 @@
+namespace workers
+
+pub struct KvListOptions { pub prefix: Option<str>, pub limit: Option<u32>, pub cursor: Option<str> }
+pub struct KvKey { pub name: str, pub expiration: Option<u64>, pub metadata: Option<std.json.Value> }
+pub struct KvPage { pub keys: Vec<KvKey>, pub list_complete: bool, pub cursor: Option<str>, pub cache_status: Option<str> }
+
+pub fn KvNamespace.list(binding: KvNamespace, options: KvListOptions) -> KvPage needs { Kv } fails { KvError } {
+    let result = execute(binding, .List(options.clone()), 0)?
+    let .Page(page) = result else { fail .InvalidResponse }
+    let output = page.clone()
+    if output.list_complete { output.cursor = .None }
+    else {
+        let .Some(token) = output.cursor else { fail .InvalidResponse }
+        if token.is_empty() { fail .InvalidResponse }
+    }
+    output
+}

@@ -1,31 +1,23 @@
 namespace catalog
 
-priv fn unsupported() -> workers_internal.KvResult {
-    .Rejected { name: "Unsupported", message: "Inventory only supports text reads" }
-}
-
-priv layer Inventory: workers_internal.KvHost {
-    fn unix_seconds() -> u64 { 1800000000 }
-    fn get(binding: workers_internal.KvNamespace, query: workers_internal.KvQuery) -> workers_internal.KvResult {
-        if binding.name != "PRODUCTS" { return .Unbound }
-        let .Single { key, read } = query else { return unsupported() }
-        let .Type { kind } = read else { return unsupported() }
-        if !(kind is .Text) { return unsupported() }
-        let data: workers_internal.KvData = match key {
-            "tea" => .Text { text: "Green tea" }
-            "blank" => .Text { text: "" }
-            "offline" => return .Rejected { name: "Offline", message: "Read failed" }
-            _ => .Null
+priv layer Inventory: workers.Kv {
+    fn get(binding: workers.KvBinding, key: str, options: workers.KvReadOptions) -> Option<workers.KvValue> fails { workers.KvError } {
+        if !binding.matches("PRODUCTS") { fail .Unbound }
+        if !(options.format is .Text) { fail .Rejected }
+        match key {
+            "tea" => .Some(.Text("Green tea"))
+            "blank" => .Some(.Text(""))
+            "offline" => fail .Rejected
+            _ => .None
         }
-        .Single { entry: workers_internal.KvEntry {
-            key: key.clone(), data, wrapped: false, metadata: .None,
-            has_cache_status: false, cache_status: .None,
-        } }
     }
-    fn get_with_metadata(_binding: workers_internal.KvNamespace, _query: workers_internal.KvQuery) -> workers_internal.KvResult { unsupported() }
-    fn put(_binding: workers_internal.KvNamespace, _key: str, _value: workers_internal.KvWrite, _expiry: workers_internal.KvExpiry, _metadata: Option<std.json.Value>) -> workers_internal.KvResult { unsupported() }
-    fn delete(_binding: workers_internal.KvNamespace, _key: str) -> workers_internal.KvResult { unsupported() }
-    fn list(_binding: workers_internal.KvNamespace, _prefix: Option<str>, _limit: Option<u32>, _cursor: Option<str>) -> workers_internal.KvResult { unsupported() }
+    // The sample inventory only implements single text reads.
+    fn get_with_metadata(_binding: workers.KvBinding, _key: str, _options: workers.KvReadOptions) -> workers.KvRecord fails { workers.KvError } { fail .Rejected }
+    fn get_many(_binding: workers.KvBinding, _keys: Vec<str>, _options: workers.KvBulkOptions) -> Map<str, Option<workers.KvValue>> fails { workers.KvError } { fail .Rejected }
+    fn get_many_with_metadata(_binding: workers.KvBinding, _keys: Vec<str>, _options: workers.KvBulkOptions) -> Map<str, Option<workers.KvRecord>> fails { workers.KvError } { fail .Rejected }
+    fn put(_binding: workers.KvBinding, _key: str, _value: workers.KvWrite, _options: workers.KvPutOptions) fails { workers.KvError } { fail .Rejected }
+    fn delete(_binding: workers.KvBinding, _key: str) fails { workers.KvError } { fail .Rejected }
+    fn list(_binding: workers.KvBinding, _options: workers.KvListOptions) -> workers.KvPage fails { workers.KvError } { fail .Rejected }
 }
 
 priv fn lookup(path: str) -> workers.Response needs { workers.Kv } {

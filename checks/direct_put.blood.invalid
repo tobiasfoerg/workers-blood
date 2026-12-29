@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn direct_put(env: Env) needs { workers.Kv } fails { workers.KvError } {
+    workers.Kv.put(env.products, ".", .Text("x"), workers.KvPutOptions { expiry: .After(1), metadata: .None })?
+}

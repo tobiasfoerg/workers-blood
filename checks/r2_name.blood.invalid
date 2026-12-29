@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn r2_name(bucket: workers.R2Bucket) -> str {
+    bucket.name.clone()
+}

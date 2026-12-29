@@ -1,10 +1,10 @@
 namespace bindings
 
 priv fn context(name: str) -> Context {
-    Context { suite: "kv", name: name.clone(), token: "native-run", now: 1800000000, cursor: "opaque" }
+    Context { suite: "kv", name: name.clone(), token: "native-run", now: 0, cursor: "opaque" }
 }
 
-priv fn call_for(name: str) -> workers_internal.KvCall fails { NotFound } {
+priv fn call_for(name: str) -> KvCase fails { NotFound } {
     let .Some(call) = kv_call(context(name)) else { fail NotFound {} }
     call
 }
@@ -20,7 +20,7 @@ test "all read overload cases select a typed query and the intended metadata fla
                 assert kv_call(context(name)).is_none()
             } else {
                 let call = call_for(name)?
-                call.validate(1800000000)?
+                assert reaches_provider(call)
                 assert call.binding.name == "SUBJECT"
                 match call.operation {
                     .Many { keys, metadata: flag, .. } => {
@@ -48,45 +48,41 @@ test "valid operation inputs including exact key, metadata and bulk boundaries" 
         "key512", "read512", "meta1024", "read1024",
     ] {
         let call = call_for(name)?
-        call.validate(1800000000)?
+        assert reaches_provider(call)
     }
     assert call_for("unbound")?.binding.name == "ABSENT"
     assert kv_call(context("unknown")).is_none()
 }
 
-priv fn refuses(name: str, reason: workers_internal.KvInvalid) -> bool fails { NotFound } {
-    let call = call_for(name)?
-    call.validate(1800000000) catch { error => return error == reason }
-    false
-}
-
-test "invalid inputs are rejected with specific Blood errors before any host call" {
-    for name in ["key513", "emptyKey", "dot", "dotdot"] { assert refuses(name, .Key)? }
-    for name in ["shortCache", "shortManyCache"] { assert refuses(name, .CacheTtl)? }
-    for name in ["zero", "tooMany"] { assert refuses(name, .KeyCount)? }
-    for name in ["shortAt", "shortTtl"] { assert refuses(name, .Expiry)? }
-    for name in ["limit1001", "limitZero"] { assert refuses(name, .Limit)? }
-    assert refuses("meta1025", .Metadata)?
+test "invalid inputs fail validation before the typed provider" {
+    for name in ["key513", "emptyKey", "dot", "dotdot", "shortCache", "shortManyCache",
+                 "zero", "tooMany", "shortAt", "shortTtl", "limit1001", "limitZero", "meta1025"] {
+        assert !reaches_provider(call_for(name)?)
+    }
 }
 
 test "an independently constructed reply must match both the value and nested metadata" {
     let ctx = context("meta-default")
     let raw = "{\"run\":\"native-run\",\"nested\":{\"ok\":true}}"
-    let entry = workers_internal.KvEntry {
+    let entry = KvEntry {
         key: "external", data: .Text { text: "café:native-run" }, wrapped: true,
         metadata: .Some(std.json.decode<std.json.Value>(raw)?),
         has_cache_status: true, cache_status: .None,
     }
-    let result: workers_internal.KvResult = .Single { entry }
+    let result: KvResult = .Single { entry: entry.clone() }
     let encoded = std.json.encode(result)
     assert kv_verify(ctx, encoded).is_some()
     assert kv_verify(ctx, encoded.replace("café", "stale")).is_none()
     assert kv_verify(ctx, encoded.replace("\"ok\":true", "\"ok\":false")).is_none()
     assert kv_verify(ctx, encoded.replace("external", "wrong")).is_none()
+    assert kv_verify(ctx, std.json.encode(KvResult.Done)).is_none()
+    entry.has_cache_status = false
+    entry.cache_status = .Some("HIT")
+    assert kv_verify(ctx, std.json.encode(KvResult.Single { entry })).is_none()
 }
 
 test "case checking distinguishes missing values and present empty text" {
-    let result: workers_internal.KvResult = .Single {
+    let result: KvResult = .Single {
         entry: row("blank", .Text { text: "" }, false, false, .None),
     }
     let encoded = std.json.encode(result)

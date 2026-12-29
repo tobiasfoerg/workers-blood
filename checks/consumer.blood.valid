@@ -1,7 +1,7 @@
 namespace catalog
 
-// Compiled beside the actual application handler, with only the SDK declared.
-pub fn use_sdk(env: Env) needs { workers.Kv } fails { workers.KvError } {
+// Compiled beside the whole catalog, with only the SDK declared.
+pub fn use_sdk(env: Env) needs { workers.Kv, std.sys.Clock } fails { workers.KvError } {
     let kv = env.products
     let options = workers.KvReadOptions { format: .Text, cache_ttl: .None }
     let bulk = workers.KvBulkOptions { format: .Json, cache_ttl: .Some(60) }
@@ -13,4 +13,18 @@ pub fn use_sdk(env: Env) needs { workers.Kv } fails { workers.KvError } {
     kv.put("tea", .Text("Green tea"), workers.KvPutOptions { expiry: .Never, metadata: .None })?
     let _page: workers.KvPage = kv.list(workers.KvListOptions { prefix: .None, limit: .None, cursor: .None })?
     kv.delete("tea")?
+}
+
+pub fn use_bucket(bucket: workers.R2Bucket) needs { workers.R2 } fails { workers.R2Error } {
+    let _info: Option<workers.R2Object> = bucket.head("item")?
+    let _read: workers.R2GetResult = bucket.get("item", workers.R2GetOptions { range: .Some(.Suffix(3)) })?
+    let _write: workers.R2PutResult = bucket.put("item", .Text("abc"), workers.R2PutOptions {})?
+    let _page: workers.R2Page = bucket.list(workers.R2ListOptions { delimiter: .Some("/") })?
+    bucket.delete("item")?
+    bucket.delete_many(["one", "two"])?
+    let upload = bucket.create_multipart_upload("item", workers.R2MultipartOptions {})?
+    let part = upload.upload_part(1, .Bytes([0, 1]))?
+    let _object: workers.R2Object = upload.complete([part])?
+    let resumed = bucket.resume_multipart_upload("other", "other-upload")
+    resumed.abort()?
 }

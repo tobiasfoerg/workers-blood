@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn direct_get(env: Env) -> Option<workers.KvValue> needs { workers.Kv } fails { workers.KvError } {
+    workers.Kv.get(env.products, ".", workers.KvReadOptions { format: .Text, cache_ttl: .None })?
+}

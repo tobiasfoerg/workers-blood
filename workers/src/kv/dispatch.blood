@@ -1,0 +1,88 @@
+namespace workers
+
+priv enum KvCall {
+    Get { key: str, options: KvReadOptions, metadata: bool },
+    Many { keys: Vec<str>, options: KvBulkOptions, metadata: bool },
+    Put { key: str, value: KvWrite, options: KvPutOptions },
+    Delete { key: str },
+    List(KvListOptions),
+}
+
+priv enum KvResult {
+    Value(Option<KvValue>), Record(KvRecord),
+    Values(Map<str, Option<KvValue>>), Records(Map<str, Option<KvRecord>>),
+    Page(KvPage), Done,
+}
+
+priv fn check_key(key: str) fails { KvError } {
+    if key.is_empty() || key == "." || key == ".." || key.len() > 512 { fail .InvalidInput }
+}
+
+priv fn check_cache(seconds: Option<u64>) fails { KvError } {
+    if seconds is .Some(n) {
+        if n < 30 || n > 9007199254740991 { fail .InvalidInput }
+    }
+}
+
+priv fn check_put(value: KvWrite, options: KvPutOptions, now: u64) fails { KvError } {
+    let size = match value {
+        .Text(text) => text.len()
+        .Bytes(bytes) | .BufferedStream(bytes) => bytes.len()
+        .View { bytes, offset, length } => {
+            if offset.to_u64() + length.to_u64() > bytes.len() { fail .InvalidInput }
+            length.to_u64()
+        }
+    }
+    if size > 25 * 1024 * 1024 { fail .InvalidInput }
+    if options.metadata is .Some(info) {
+        if std.json.encode(info).len() > 1024 { fail .InvalidInput }
+    }
+    match options.expiry {
+        .Never => ()
+        .At(seconds) => {
+            if seconds <= now || seconds - now < 60 { fail .InvalidInput }
+        }
+        .After(seconds) => {
+            if seconds < 60 { fail .InvalidInput }
+        }
+    }
+}
+
+priv fn execute(handle: KvNamespace, move call: KvCall, now: u64) -> KvResult needs { Kv } fails { KvError } {
+    let binding = KvBinding { handle: handle.clone() }
+    match call {
+        .Get { key, options, metadata } => {
+            check_key(key)?
+            check_cache(options.cache_ttl)?
+            if metadata { .Record(Kv.get_with_metadata(binding, key, options)?) }
+            else { .Value(Kv.get(binding, key, options)?) }
+        }
+        .Many { keys, options, metadata } => {
+            if keys.is_empty() || keys.len() > 100 { fail .InvalidInput }
+            for key in keys { check_key(key)? }
+            check_cache(options.cache_ttl)?
+            if metadata { .Records(Kv.get_many_with_metadata(binding, keys, options)?) }
+            else { .Values(Kv.get_many(binding, keys, options)?) }
+        }
+        .Put { key, value, options } => {
+            check_key(key)?
+            check_put(value, options, now)?
+            Kv.put(binding, key, value, options)?
+            .Done
+        }
+        .Delete { key } => {
+            check_key(key)?
+            Kv.delete(binding, key)?
+            .Done
+        }
+        .List(options) => {
+            if options.limit is .Some(n) {
+                if n == 0 || n > 1000 { fail .InvalidInput }
+            }
+            if options.cursor is .Some(token) {
+                if token.is_empty() { fail .InvalidInput }
+            }
+            .Page(Kv.list(binding, options)?)
+        }
+    }
+}

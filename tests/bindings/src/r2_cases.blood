@@ -1,0 +1,55 @@
+namespace bindings
+
+// Inputs shared by the freestanding case resolver and the native SDK tests.
+priv enum R2Case {
+    Head(str),
+    Get(str, workers.R2GetOptions),
+    Put(str, workers.R2Data, workers.R2PutOptions),
+    Delete(Vec<str>),
+    List(workers.R2ListOptions),
+    Create(str, workers.R2MultipartOptions),
+    Resume(str, str),
+    Part(u32, workers.R2Data),
+    Complete, Abort,
+}
+
+priv fn r2_case(name: str) -> Option<R2Case> {
+    let c: R2Case = match name {
+        "head" => .Head("docs/item")
+        "get" => .Get("docs/item", workers.R2GetOptions {
+            range: .Some(.From { offset: 3, length: .Some(8) }),
+            only_if: .Some(workers.R2Conditional {
+                etag_matches: .Some("v1"), uploaded_before_ms: .Some(1800000000123),
+                uploaded_after_ms: .Some(1700000000321), seconds_granularity: true,
+            }),
+        })
+        "put" => {
+            let custom: Map<str, str> = Map.new()
+            custom.insert("source", "café")
+            .Put("docs/item", .Text("café"), workers.R2PutOptions {
+                only_if: .Some(workers.R2Conditional { etag_does_not_match: .Some("old") }),
+                http_metadata: .Some(workers.R2HttpMetadata {
+                    content_type: .Some("text/plain"), content_language: .Some("fr"),
+                    content_encoding: .Some("identity"), content_disposition: .Some("inline"),
+                    cache_control: .Some("private"), cache_expiry_ms: .Some(1800000000123),
+                }),
+                storage_class: .Some(.InfrequentAccess), custom_metadata: .Some(custom),
+                checksum: .Some(.Md5([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15])),
+            })
+        }
+        "delete" => .Delete(["docs/a", "docs/b"])
+        "list" => .List(workers.R2ListOptions {
+            prefix: .Some("docs/"), delimiter: .Some("/"), limit: .Some(2),
+            start_after: .Some("docs/a"), include: .Some(.Both),
+        })
+        "create" => .Create("docs/large", workers.R2MultipartOptions {
+            storage_class: .Some(.Standard), http_metadata: .Some(workers.R2HttpMetadata { content_type: .Some("application/octet-stream") }),
+        })
+        "resume" => .Resume("docs/large", "upload-7")
+        "part" => .Part(2, .Bytes([0, 255, 7]))
+        "complete" => .Complete
+        "abort" => .Abort
+        _ => return .None
+    }
+    .Some(c)
+}

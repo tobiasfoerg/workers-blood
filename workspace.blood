@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["internal", "workers", "examples/catalog", "tests/bindings"]
+    members: ["workers", "examples/catalog", "tests/bindings"]
 }

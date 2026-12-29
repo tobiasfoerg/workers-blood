@@ -1,5 +1,12 @@
 namespace catalog
 
+priv fn write_output(status: u16, text: str, mut output: [u8]) -> u64 {
+    if output.len() >= text.len() {
+        for i in 0..text.len() { output[i] = text.byte(i) }
+    }
+    (status.to_u64() << 32) | text.len()
+}
+
 // This freestanding export has no access to the Workers environment.
 @export("catalog_fetch")
 pub fn wasm_fetch(method: [u8], path: [u8], mut output: [u8]) -> u64 {
@@ -8,7 +15,7 @@ pub fn wasm_fetch(method: [u8], path: [u8], mut output: [u8]) -> u64 {
         path: std.text.from_utf8_slice(path) ?? "",
     }
     match route(request, environment()) {
-        .Respond(response) => workers_internal.write_output(response.status, response.body, mut output)
-        .Read(_, _) => workers_internal.write_output(501, "Workers KV host unavailable", mut output)
+        .Respond(response) => write_output(response.status, response.body, mut output)
+        .Read(_, _) => write_output(501, "Workers KV host unavailable", mut output)
     }
 }

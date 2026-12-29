@@ -1,0 +1,88 @@
+namespace workers
+
+@derive(Copy)
+pub enum KvFormat { Text, Json, Bytes, BufferedStream }
+
+@derive(Copy)
+pub enum KvBulkFormat { Text, Json }
+
+@derive(Copy)
+pub struct KvReadOptions { pub format: KvFormat, pub cache_ttl: Option<u64> }
+
+@derive(Copy)
+pub struct KvBulkOptions { pub format: KvBulkFormat, pub cache_ttl: Option<u64> }
+
+pub enum KvValue { Text(str), Json(std.json.Value), Bytes(Vec<u8>), BufferedStream(Vec<u8>) }
+
+pub struct KvRecord {
+    pub value: Option<KvValue>,
+    pub metadata: Option<std.json.Value>,
+    pub cache_status: Option<str>,
+}
+
+priv fn check_format(value: Option<KvValue>, format: KvFormat) fails { KvError } {
+    let .Some(data) = value else { return }
+    let valid = match data {
+        .Text(_) => format is .Text
+        .Json(_) => format is .Json
+        .Bytes(_) => format is .Bytes
+        .BufferedStream(_) => format is .BufferedStream
+    }
+    if !valid { fail .InvalidResponse }
+}
+
+pub fn KvNamespace.get(binding: KvNamespace, key: str, options: KvReadOptions) -> Option<KvValue> needs { Kv } fails { KvError } {
+    let result = execute(binding, .Get { key: key.clone(), options, metadata: false }, 0)?
+    let .Value(value) = result else { fail .InvalidResponse }
+    check_format(value, options.format)?
+    value.clone()
+}
+
+/// Only an absent key returns None. Empty text is a successful Some("").
+pub fn KvNamespace.get_text(binding: KvNamespace, key: str) -> Option<str> needs { Kv } fails { KvError } {
+    match binding.get(key, KvReadOptions { format: .Text, cache_ttl: .None })? {
+        .Some(.Text(text)) => .Some(text.clone())
+        .None => .None
+        _ => fail .InvalidResponse
+    }
+}
+
+pub fn KvNamespace.get_with_metadata(binding: KvNamespace, key: str, options: KvReadOptions) -> KvRecord needs { Kv } fails { KvError } {
+    let result = execute(binding, .Get { key: key.clone(), options, metadata: true }, 0)?
+    let .Record(record) = result else { fail .InvalidResponse }
+    check_format(record.value, options.format)?
+    record.clone()
+}
+
+priv fn check_keys<V>(keys: Vec<str>, rows: Map<str, V>) fails { KvError } {
+    for key in keys {
+        if !rows.contains(key) { fail .InvalidResponse }
+    }
+    for key in rows.keys_view() {
+        if !keys.contains(key) { fail .InvalidResponse }
+    }
+}
+
+priv fn bulk_format(options: KvBulkOptions) -> KvFormat {
+    match options.format { .Text => .Text, .Json => .Json }
+}
+
+pub fn KvNamespace.get_many_with_metadata(binding: KvNamespace, keys: Vec<str>, options: KvBulkOptions) -> Map<str, Option<KvRecord>> needs { Kv } fails { KvError } {
+    let result = execute(binding, .Many { keys: keys.clone(), options, metadata: true }, 0)?
+    let .Records(rows) = result else { fail .InvalidResponse }
+    check_keys(keys, rows)?
+    for key in keys {
+        if rows.get_view(key) is .Some(.Some(record)) { check_format(record.value, bulk_format(options))? }
+    }
+    rows.clone()
+}
+
+pub fn KvNamespace.get_many(binding: KvNamespace, keys: Vec<str>, options: KvBulkOptions) -> Map<str, Option<KvValue>> needs { Kv } fails { KvError } {
+    let result = execute(binding, .Many { keys: keys.clone(), options, metadata: false }, 0)?
+    let .Values(rows) = result else { fail .InvalidResponse }
+    check_keys(keys, rows)?
+    for key in keys {
+        if rows.get_view(key) is .Some(value) { check_format(value, bulk_format(options))? }
+    }
+    rows.clone()
+}

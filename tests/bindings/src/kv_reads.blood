@@ -1,7 +1,7 @@
 namespace bindings
 
 priv fn read_case(ctx: Context, mode: str, metadata: bool) -> Option<Case> {
-    let read: workers_internal.KvRead = match mode {
+    let read: KvRead = match mode {
         "default" => .Default
         "cache" => .Options { kind: .None, cache_ttl: .Some(30) }
         "text" => .Type { kind: .Text }
@@ -28,7 +28,7 @@ priv fn read_case(ctx: Context, mode: str, metadata: bool) -> Option<Case> {
 }
 
 priv fn many_case(ctx: Context, mode: str, metadata: bool) -> Option<Case> {
-    let read: workers_internal.KvBulkRead = match mode {
+    let read: KvBulkRead = match mode {
         "default" => .Default
         "cache" => .Options { kind: .None, cache_ttl: .Some(30) }
         "text" => .Type { kind: .Text }
@@ -40,11 +40,11 @@ priv fn many_case(ctx: Context, mode: str, metadata: bool) -> Option<Case> {
     let info: Option<std.json.Value> = if metadata { meta(ctx) } else { .None }
     let json = mode.starts_with("json")
     let key = if json { "nested" } else { "external" }
-    let value: workers_internal.KvData = if json { nested(ctx) } else { .Text { text: "café:${ctx.token}" } }
+    let value: KvData = if json { nested(ctx) } else { .Text { text: "café:${ctx.token}" } }
     let other = if json { "null" } else { "blank" }
-    let empty: workers_internal.KvData = if json { .Null } else { .Text { text: "" } }
+    let empty: KvData = if json { .Null } else { .Text { text: "" } }
     // Pinned Miniflare wraps only truthy bulk results, even with metadata.
-    let entries: Vec<workers_internal.KvEntry> = [
+    let entries: Vec<KvEntry> = [
         row(key, value, metadata, false, info),
         row("missing", .Null, false, false, .None),
         row(other, empty, false, false, .None),
@@ -57,12 +57,12 @@ priv fn many_case(ctx: Context, mode: str, metadata: bool) -> Option<Case> {
 
 priv fn count_case(n: u64) -> Case {
     let keys: Vec<str> = []
-    let entries: Vec<workers_internal.KvEntry> = []
+    let entries: Vec<KvEntry> = []
     for i in 0..n {
         keys.push("absent/$i")
         entries.push(row("absent/$i", .Null, false, false, .None))
     }
-    let op: workers_internal.KvOperation = .Many { keys, read: .Default, metadata: false }
+    let op: KvOperation = .Many { keys, read: .Default, metadata: false }
     if n == 0 { return reject(op, "minimum of 1 key") }
     if n > 100 { return reject(op, "maximum of 100 keys") }
     Case { op, want: .Exact(.Many { entries }) }

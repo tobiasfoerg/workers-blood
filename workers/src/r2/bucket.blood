@@ -1,0 +1,50 @@
+namespace workers
+
+pub struct R2Bucket { priv name: str }
+pub struct R2Binding { priv bucket: R2Bucket }
+
+pub fn R2Bucket.named(name: str) -> R2Bucket { R2Bucket { name: name.clone() } }
+pub fn R2Binding.matches(binding: R2Binding, name: str) -> bool { binding.bucket.name == name }
+
+pub enum R2Error {
+    InvalidInput, InvalidResponse, Unbound,
+    Provider { code: Option<u32>, message: str },
+}
+
+/// Only checked SDK methods construct R2Binding. Resume is a local operation.
+pub service R2 {
+    fn head(binding: R2Binding, key: str) -> Option<R2Object> from {} fails { R2Error };
+    fn get(binding: R2Binding, key: str, options: R2GetOptions) -> R2GetResult from {} fails { R2Error };
+    fn put(binding: R2Binding, key: str, body: R2Data, options: R2PutOptions) -> R2PutResult from {} fails { R2Error };
+    fn delete(binding: R2Binding, keys: Vec<str>) fails { R2Error };
+    fn list(binding: R2Binding, options: R2ListOptions) -> R2Page from {} fails { R2Error };
+    fn create_multipart_upload(binding: R2Binding, key: str, options: R2MultipartOptions) -> str from {} fails { R2Error };
+    fn upload_part(binding: R2Binding, upload: R2MultipartUpload, number: u32, body: R2Data) -> R2UploadedPart from {} fails { R2Error };
+    fn complete(binding: R2Binding, upload: R2MultipartUpload, parts: Vec<R2UploadedPart>) -> R2Object from {} fails { R2Error };
+    fn abort(binding: R2Binding, upload: R2MultipartUpload) fails { R2Error };
+}
+
+priv fn r2_binding(bucket: R2Bucket) -> R2Binding { R2Binding { bucket: bucket.clone() } }
+
+priv fn r2_key(key: str) fails { R2Error } {
+    if key.is_empty() || key.len() > 1024 { fail .InvalidInput }
+}
+
+pub fn R2Bucket.head(bucket: R2Bucket, key: str) -> Option<R2Object> needs { R2 } fails { R2Error } {
+    r2_key(key)?
+    let result = R2.head(r2_binding(bucket), key)?
+    if result is .Some(obj) {
+        if obj.key != key { fail .InvalidResponse }
+    }
+    result
+}
+
+pub fn R2Bucket.delete(bucket: R2Bucket, key: str) needs { R2 } fails { R2Error } {
+    bucket.delete_many([key.clone()])?
+}
+
+pub fn R2Bucket.delete_many(bucket: R2Bucket, keys: Vec<str>) needs { R2 } fails { R2Error } {
+    if keys.is_empty() || keys.len() > 1000 { fail .InvalidInput }
+    for key in keys { r2_key(key)? }
+    R2.delete(r2_binding(bucket), keys)?
+}

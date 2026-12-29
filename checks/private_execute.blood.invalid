@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn private_execute(env: Env) needs { workers.Kv } fails { workers.KvError } {
+    let _ = workers.execute(env.products, .Delete { key: "tea" }, 0)?
+}

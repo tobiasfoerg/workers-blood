@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn r2_direct(bucket: workers.R2Bucket) needs { workers.R2 } fails { workers.R2Error } {
+    workers.R2.delete(bucket, [])?
+}
