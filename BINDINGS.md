@@ -25,7 +25,7 @@ other crates and operation-level parity are outside that comparison.
 | Flagship | — | Planned |
 | Hyperdrive | `hyperdrive` | Planned |
 | Images | — | Planned |
-| [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | Planned |
+| [Workers KV](https://developers.cloudflare.com/kv/api/read-key-value-pairs/) | `kv` | Local text read only |
 | Media Transformations | — | Planned |
 | mTLS | — | Planned |
 | OIDC tokens | — | Planned |
@@ -35,7 +35,7 @@ other crates and operation-level parity are outside that comparison.
 | Secrets | `secret` | Planned |
 | Secrets Store | `secret_store` | Planned |
 | Service bindings | `service` | Planned |
-| Stream | — | Planned |
+| Stream (video) | — | Planned |
 | Vectorize | — | Planned |
 | Version metadata | — | Planned |
 | Workflows | — | Planned |
@@ -48,5 +48,5 @@ and refresh the Rust revision when updating the comparison.
 
 | Operation | Typed API | Native fixture | Compiled Workers host | Hosted |
 |---|---|---|---|---|
-| [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (entry point) | No | No | No | No |
-| KV single-key text read | No | No | No | No |
+| [Fetch handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/fetch/) (method/path → status/text) | [Values](workers/fetch.blood), [example handler](examples/catalog/handler.blood) | [Passed](examples/catalog/main_tests.blood) | No | No |
+| KV single-key text read | [Service](workers/kv.blood) | [Passed](examples/catalog/main_tests.blood) | No | No |

@@ -1,0 +1,6 @@
+Package {
+    name: "catalog"
+    entry: "catalog.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "workers", caps: [] }]
+}

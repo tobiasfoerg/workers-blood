@@ -1,0 +1,38 @@
+namespace catalog
+
+test "a text read uses the requested key" {
+    provide { Inventory } {
+        let response = lookup("/products/tea")
+        assert response.status == 200
+        assert response.body == "Green tea"
+    }
+}
+
+test "empty text and absent keys are different" {
+    provide { Inventory } {
+        let blank = lookup("/products/blank")
+        assert blank.status == 200
+        assert blank.body == ""
+        let missing = lookup("/products/missing")
+        assert missing.status == 404
+        assert missing.body == "Product not found"
+    }
+}
+
+test "binding configuration and read failures are different" {
+    provide { Inventory } {
+        let env = Env { products: workers.KvNamespace { name: "OTHER" } }
+        let request = workers.Request { method: "GET", path: "/products/tea" }
+        assert fetch(request, env).status == 500
+        assert lookup("/products/offline").status == 503
+    }
+}
+
+test "routing rejects invalid requests before consulting a missing binding" {
+    provide { Inventory } {
+        let env = Env { products: workers.KvNamespace { name: "OTHER" } }
+        assert fetch(workers.Request { method: "POST", path: "/products/tea" }, env).status == 405
+        assert fetch(workers.Request { method: "GET", path: "/products/" }, env).status == 404
+        assert fetch(workers.Request { method: "GET", path: "/other/tea" }, env).status == 404
+    }
+}

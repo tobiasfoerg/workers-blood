@@ -1,0 +1,24 @@
+namespace catalog
+
+pub struct Env {
+    pub products: workers.KvNamespace,
+}
+
+pub fn fetch(request: workers.Request, env: Env) -> workers.Response needs { workers.Kv } {
+    if request.method != "GET" {
+        return workers.Response { status: 405, body: "GET only" }
+    }
+    let prefix = "/products/"
+    if !request.path.starts_with(prefix) || request.path.len() == prefix.len() {
+        return workers.Response { status: 404, body: "Unknown route" }
+    }
+    let key = request.path[prefix.len()..request.path.len()].clone()
+    let value = workers.Kv.get_text(env.products, key) catch {
+        workers.MissingBinding { .. } => return workers.Response { status: 500, body: "Configuration error" }
+        workers.ReadFailed { .. } => return workers.Response { status: 503, body: "Read failed" }
+    }
+    match value {
+        .Some(text) => workers.Response { status: 200, body: text }
+        .None => workers.Response { status: 404, body: "Product not found" }
+    }
+}

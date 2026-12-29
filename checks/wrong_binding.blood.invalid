@@ -1,0 +1,5 @@
+namespace catalog
+
+pub fn wrong_binding() -> Env {
+    Env { products: "PRODUCTS" }
+}

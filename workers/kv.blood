@@ -1,0 +1,17 @@
+namespace workers
+
+/// A binding name scoped to the current provider, never a remote namespace ID.
+pub struct KvNamespace {
+    pub name: str,
+}
+
+@derive(Copy)
+pub struct MissingBinding {}
+
+@derive(Copy)
+pub struct ReadFailed {}
+
+/// Only an absent key returns None. Empty text is a successful Some("").
+pub service Kv {
+    fn get_text(binding: KvNamespace, key: str) -> Option<str> from {} fails { MissingBinding, ReadFailed };
+}

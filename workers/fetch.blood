@@ -1,0 +1,13 @@
+namespace workers
+
+/// A pre-parsed path without the query string. The caller supplies the method verbatim.
+pub struct Request {
+    pub method: str,
+    pub path: str,
+}
+
+/// Text-only response for local handlers.
+pub struct Response {
+    pub status: u16,
+    pub body: str,
+}

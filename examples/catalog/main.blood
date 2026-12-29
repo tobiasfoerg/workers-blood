@@ -1,0 +1,30 @@
+namespace catalog
+
+priv layer Inventory: workers.Kv {
+    fn get_text(binding: workers.KvNamespace, key: str) -> Option<str> fails { workers.MissingBinding, workers.ReadFailed } {
+        if binding.name != "PRODUCTS" { fail workers.MissingBinding {} }
+        match key {
+            "tea" => .Some("Green tea")
+            "blank" => .Some("")
+            "offline" => fail workers.ReadFailed {}
+            _ => .None
+        }
+    }
+}
+
+priv fn lookup(path: str) -> workers.Response needs { workers.Kv } {
+    let env = Env { products: workers.KvNamespace { name: "PRODUCTS" } }
+    fetch(workers.Request { method: "GET", path: path.clone() }, env)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Inventory } {
+        for path in ["/products/tea", "/products/blank", "/products/missing", "/products/offline"] {
+            let response = lookup(path)
+            std.sys.Stdio.write_out("$path ${response.status} [${response.body}]\n") catch {
+                std.sys.IoError { .. } => return 1
+            }
+        }
+        0
+    }
+}
