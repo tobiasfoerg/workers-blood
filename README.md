@@ -37,3 +37,8 @@ HTTP listener, full Fetch API, or connection to Cloudflare KV.
 2. Expand the [binding inventory](BINDINGS.md) one operation at a time,
    including schema-typed Pipelines writes. Track declarations,
    native fixture tests, runtime integration and hosted verification separately.
+
+## License
+
+Original project sources are licensed under [MIT](LICENSE). Dependencies retain
+their own licenses.
