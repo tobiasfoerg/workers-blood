@@ -23,11 +23,15 @@ test "request sanitization applies guards to each header line before combining" 
         ("Accept", "text/plain"), ("Accept", "bad:value"),
         ("Accept-Language", "en"), ("Accept-Language", "de"),
     ])?
-    let req = Request.new("https://example.org/", RequestInit {
+    let original = Request.new("https://example.org/", RequestInit {
+        headers: .Some(Headers.new([("Accept", "text/html")])?),
+    })?
+    let req = Request.new(original, RequestInit {
         mode: .Some(.NoCors), headers: .Some(move headers),
     })?
     assert req.headers.get("accept")? == .Some("text/plain")
     assert req.headers.get("accept-language")? == .Some("en, de")
+    assert original.headers.get("accept")? == .Some("text/html")
 }
 
 test "new requests reset destination while clones preserve incoming metadata" {
@@ -63,10 +67,14 @@ test "failed request construction leaves the original body available for transfe
         method: .Some("post"), body: .Text("original"),
     })?
     assert original.method == "POST"
-    assert (try Request.new(original, RequestInit { method: .Some("head") })).err() is .Some(.BodyNotAllowed)
+    assert (try Request.new(original, RequestInit {
+        method: .Some("head"), headers: .Some(Headers.new()?),
+    })).err() is .Some(.BodyNotAllowed)
     assert !original.body_used()
     let copy = original.try_clone()?
-    let inherited = Request.new(original)?
+    let inherited = Request.new(original, RequestInit { headers: .Some(Headers.new()?) })?
+    assert inherited.headers.entries().is_empty()
+    assert original.headers.get("content-type")? == .Some("text/plain;charset=UTF-8")
     assert original.body_used()
     assert (try Request.new(original)).err() is .Some(.BodyUsed)
     assert copy.text()? == "original"
@@ -135,11 +143,16 @@ test "Worker edits preserve Cookie on init overrides without weakening browser a
     assert !edited.headers.has("cookie")?
     assert (try incoming.headers.delete("cookie")) is .Err(.Immutable)
     assert incoming.headers.get("cookie")? == .Some("lang=en")
-    let explicit = Request.new_worker(incoming.url, RequestInit { headers: .Some(incoming.headers.clone()) })?
+    let explicit = Request.new_worker(incoming, RequestInit {
+        headers: .Some(Headers.new([("Cookie", "lang=es")])?),
+    })?
     assert explicit.headers.has("cookie")?
+    assert explicit.headers.get("cookie")? == .Some("lang=es")
+    assert !explicit.headers.has("accept-encoding")?
     assert !explicit.should_omit_credential("cookie")
-    let cleared = Request.new_worker(explicit, RequestInit { headers: .Some(Headers.new()?) })?
+    let cleared = Request.new_worker(incoming, RequestInit { headers: .Some(Headers.new()?) })?
     assert !cleared.headers.has("cookie")?
+    assert !cleared.should_omit_credential("cookie")
     let server = Request.new_worker(incoming, RequestInit { mode: .Some(.NoCors), method: .Some("PUT") })?
     assert server.headers.has("cookie")?
     let limited = Request.new(incoming.url, RequestInit { mode: .Some(.NoCors) })?
@@ -214,6 +227,20 @@ test "request init empty headers replaces inherited headers without changing the
     assert cleared.headers.entries().is_empty()
     assert original.headers.get("x-test")? == .Some("one")
     assert Request.new(original)?.headers.get("x-test")? == .Some("one")
+}
+
+test "request header replacement does not allocate for discarded headers" {
+    let value = std.text.repeat("v", 65536)
+    let original = Request.new_worker("https://example.org/", RequestInit {
+        headers: .Some(Headers.new([("X-Large", value.clone())])?),
+    })?
+    let fresh = Headers.new([("Accept", "text/plain")])?
+    let before = std.perf.heap_bytes()
+    let replaced = Request.new_worker(original, RequestInit { headers: .Some(move fresh) })?
+    assert std.perf.heap_bytes() - before < value.len()
+    assert replaced.headers.get("accept")? == .Some("text/plain")
+    assert !replaced.headers.has("x-large")?
+    assert original.headers.get("x-large")? == .Some(value)
 }
 
 test "request constructor validation follows Fetch step order" {

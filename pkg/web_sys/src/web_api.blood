@@ -84,10 +84,11 @@ pub fn Request.json<T: std.Json>(r: Request) -> T fails { BodyError } {
     std.json.decode<T>(text) catch { _ => fail .InvalidJson }
 }
 
-priv fn copy_head(r: Request) -> Request {
+priv fn copy_head(r: Request, inherit_headers: bool = true) -> Request {
     Request {
         worker: r.worker, inherited_credentials: r.inherited_credentials,
-        method: r.method.clone(), url: r.url.clone(), headers: r.headers.clone(),
+        method: r.method.clone(), url: r.url.clone(),
+        headers: if inherit_headers { r.headers.clone() } else { Headers {} },
         destination: r.destination.clone(), referrer: r.referrer.clone(), referrer_policy: r.referrer_policy,
         mode: r.mode, credentials: r.credentials, cache: r.cache, redirect: r.redirect,
         integrity: r.integrity.clone(), keepalive: r.keepalive, priority: r.priority, duplex: r.duplex,
@@ -217,7 +218,7 @@ priv fn from_url(input: URL, move init: RequestInit, worker: bool) -> Request fa
 }
 
 priv fn from_request(input: Request, move init: RequestInit, worker: bool) -> Request fails { RequestError } {
-    let base = copy_head(input)
+    let base = copy_head(input, init.headers.is_none())
     base.worker = base.worker || worker
     // Only clone keeps the consumer destination and user-facing priority hint.
     base.destination = ""
