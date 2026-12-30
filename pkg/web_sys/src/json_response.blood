@@ -21,10 +21,115 @@ fn json_response_bytes<T: std.Json>(value: T, worker: bool) -> Vec<u8> fails { R
     encoded.into_vec()
 }
 
+@derive(Copy)
+priv struct StringArrayScan {
+    inside: bool = false,
+    after_quote: bool = false,
+    literal_bytes: u32 = 0,
+}
+
+// An unescaped string and its separators have the same grammar in reverse.
+@inline(always)
+priv fn scan_string_array_block(mut scan: StringArrayScan, block: simd<u8, 32>, reverse: bool) -> bool {
+    if ((block == std.simd.u8x32.splat('\\')) | std.simd.u8x32.in_range(block, 0, 31)).any() { return false }
+    let quotes = (block == std.simd.u8x32.splat('"')).bitmask()
+    // The ordinary parser is cheap on long literal runs. The 32-byte cap
+    // means only runs crossing a block boundary need a length check.
+    if quotes == 0 {
+        if !scan.inside || scan.literal_bytes != 0 { return false }
+        scan.literal_bytes = 32
+        return true
+    }
+
+    let commas = (block == std.simd.u8x32.splat(',')).bitmask()
+    if reverse {
+        quotes = quotes.reverse_bits()
+        commas = commas.reverse_bits()
+    }
+    if scan.literal_bytes + quotes.trailing_zeros() > 32 { return false }
+    scan.literal_bytes = quotes.leading_zeros()
+    // Prefix XOR toggles the inside bit at every quote (inclusive).
+    let content = quotes
+    content ^= content << 1
+    content ^= content << 2
+    content ^= content << 4
+    content ^= content << 8
+    content ^= content << 16
+    if scan.inside { content = ~content }
+
+    // Every outside byte, except a closing quote, must be a comma
+    // immediately following a closing quote in the scan direction.
+    let closing = quotes & ~content
+    let separators = ~(quotes | content)
+    let expected = (closing << 1) | (if scan.after_quote { 1u32 } else { 0u32 })
+    if separators != expected || separators & ~commas != 0 { return false }
+    scan.inside = (content >> 31) != 0
+    scan.after_quote = (closing >> 31) != 0
+    true
+}
+
+// Compact root arrays of unescaped strings are already in JSON.stringify form.
+// The caller has validated UTF-8 and checked for the opening bracket and quote.
+@inline(never)
+priv fn canonical_string_array(raw: [u8]) -> bool {
+    let end = raw.len - 1
+    if raw[end] != ']' || raw[end - 1] != '"' { return false }
+    // Reject sparse endpoints before running either scan.
+    let sample: u64 = 33
+    if std.bytes.find_byte(raw, 2, 2 + sample, '"') == 2 + sample { return false }
+    if std.bytes.rfind_byte(raw[end - sample - 1..end - 1], '"').is_none() { return false }
+
+    let left = StringArrayScan {}
+    let right = StringArrayScan {}
+    let front: u64 = 1
+    let back = end
+    // Outliers near either end should be found before we scan the opposite
+    // part of the array. Only the gap where the two scans meet is scalar.
+    while back - front >= 64 {
+        if !scan_string_array_block(mut left, std.simd.u8x32.load(raw, front), false) { return false }
+        back -= 32
+        if !scan_string_array_block(mut right, std.simd.u8x32.load(raw, back), true) { return false }
+        front += 32
+    }
+    if back - front >= 32 {
+        if !scan_string_array_block(mut left, std.simd.u8x32.load(raw, front), false) { return false }
+        front += 32
+    }
+    for i in front..back {
+        let byte = raw[i]
+        if left.inside {
+            if byte == '\\' || byte < 32 { return false }
+            if byte == '"' {
+                left.inside = false
+                left.after_quote = true
+                left.literal_bytes = 0
+            } else {
+                left.literal_bytes += 1
+                if left.literal_bytes > 32 { return false }
+            }
+        } else if left.after_quote {
+            if byte != ',' { return false }
+            left.after_quote = false
+        } else {
+            if byte != '"' { return false }
+            left.inside = true
+            left.literal_bytes = 0
+        }
+    }
+    // At the join, both sides must be inside a string, or exactly one
+    // side must be next to a quote (and the other next to its comma).
+    if left.inside != right.inside { return false }
+    if left.inside { return left.literal_bytes + right.literal_bytes <= 32 }
+    left.after_quote != right.after_quote
+}
+
 // None means the original bytes are valid and can be sent directly.
 fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { ResponseError } {
     if !worker && canonical_unsigned_array(encoded) { return .None }
     if !std.bytes.is_valid_utf8(encoded) { fail .InvalidJson }
+    if !worker && encoded.len > 256 && encoded[0] == '[' && encoded[1] == '"' {
+        if canonical_string_array(encoded) { return .None }
+    }
     let input = std.json.Cursor.new(encoded)
     let .Some(root) = input.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
     if !input.at_end() { fail .InvalidJson }
