@@ -105,6 +105,11 @@ test "Response.json validates compact integer arrays at every SIMD boundary" {
         let wrapped = "{\"values\":$compact}"
         assert Response.json(ResponseJsonRaw { text: wrapped.clone() })?.text()? == wrapped
 
+        for suffix in ["]", ",1,2222,3,44,55,66666666,77,8]"] {
+            let unrounded = "${prefix}9007199254740993$suffix"
+            assert Response.json(ResponseJsonRaw { text: unrounded })?.text()? == "${prefix}9007199254740992$suffix"
+        }
+
         let exact = "${prefix}9007199254740991,9007199254740993,-0,-123.45000000,1.250,1e-6,1e-7,1e21,1e999]"
         let expected = "${prefix}9007199254740991,9007199254740992,0,-123.45,1.25,0.000001,1e-7,1e+21,null]"
         assert Response.json(ResponseJsonRaw { text: exact.clone() })?.text()? == expected
@@ -113,7 +118,24 @@ test "Response.json validates compact integer arrays at every SIMD boundary" {
         for invalid in ["01,4]", ",4]", "1,]", "0x1]", "1 2]"] {
             assert (try Response.json(ResponseJsonRaw { text: "$prefix$invalid" })).err() is .Some(.InvalidJson)
         }
+        let trailing = ResponseJsonRaw { text: "$compact [1]" }
+        assert (try Response.json(trailing)).err() is .Some(.InvalidJson)
+        assert (try Response.json_worker(trailing)).err() is .Some(.InvalidJson)
     }
+}
+
+test "Large typed integer arrays round for Fetch and stay exact for Workers" {
+    let ids: Vec<u64> = []
+    let prefix = "["
+    for _ in 0..150 {
+        ids.push(0)
+        prefix.push("0,")
+    }
+    ids.push(1)
+    assert Response.json(ids)?.text()? == "${prefix}1]"
+    ids.push(9007199254740993)
+    assert Response.json(ids)?.text()? == "${prefix}1,9007199254740992]"
+    assert Response.json_worker(ids)?.text()? == "${prefix}1,9007199254740993]"
 }
 
 test "Response.json filters escaped keys before duplicate selection" {
