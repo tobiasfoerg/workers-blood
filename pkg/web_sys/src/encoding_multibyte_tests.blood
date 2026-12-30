@@ -249,6 +249,99 @@ test "legacy multibyte decoders keep dense text intact across ASCII and split tr
     }
 }
 
+test "Shift_JIS ASCII runs preserve mixed, malformed, and streamed decoding" {
+    let decoder = TextDecoder.new("shift_jis")?
+    let sparse = std.bytes.Bytes.with_capacity(128)
+    let expected = std.text.with_capacity(256)
+    sparse.push_str("prefix-")
+    expected.push("prefix-")
+    for _ in 0..24 {
+        sparse.push_str("ascii-run-")
+        expected.push("ascii-run-")
+    }
+    sparse.push_byte(0x82)
+    sparse.push_byte(0xa0)
+    sparse.push_str("-suffix")
+    expected.push("あ-suffix")
+    assert decoder.decode(sparse)? == expected
+
+    assert decoder.decode(b"left\x82", true)? == "left"
+    assert decoder.decode(b"\xa0right", true)? == "あright"
+    assert decoder.decode()? == ""
+
+    assert decoder.decode(b"before\x81\x20after")? == "before� after"
+    assert decoder.decode(b"\x82\xa0\x81\x20tail")? == "あ� tail"
+
+    let fatal = TextDecoder.new("shift_jis", TextDecoderOptions { fatal: true })?
+    assert (try fatal.decode(b"before\x81\x20after")).err() is .Some(.InvalidData)
+    assert fatal.decode(b"reset")? == "reset"
+}
+
+priv fn decode_shift_jis_generic(
+    mut decoder: TextDecoder, input: [u8], stream: bool,
+) -> str fails { TextDecoderError } {
+    errdefer { reset_text_decoder(mut decoder) }
+    let output = decode_multibyte(mut decoder, input, stream)?
+    if !stream { reset_text_decoder(mut decoder) }
+    output
+}
+
+priv fn check_shift_jis_generic(input: [u8]) fails { TextDecoderError } {
+    let fast = TextDecoder.new("shift_jis")?
+    let generic = TextDecoder.new("shift_jis")?
+    assert fast.decode(input)? == decode_shift_jis_generic(mut generic, input, false)?
+}
+
+priv fn check_shift_jis_generic_splits(input: [u8]) fails { TextDecoderError } {
+    for split in 0..=input.len() {
+        let fast = TextDecoder.new("shift_jis")?
+        let generic = TextDecoder.new("shift_jis")?
+        assert fast.decode(input[0..split], true)? ==
+            decode_shift_jis_generic(mut generic, input[0..split], true)?
+        assert fast.decode(input[split..input.len()])? ==
+            decode_shift_jis_generic(mut generic, input[split..input.len()], false)?
+    }
+}
+
+priv fn check_shift_jis_generic_fatal(input: [u8]) fails { TextDecoderError } {
+    let fast = TextDecoder.new("shift_jis", TextDecoderOptions { fatal: true })?
+    let generic = TextDecoder.new("shift_jis", TextDecoderOptions { fatal: true })?
+    assert (try fast.decode(input)).err() ==
+        (try decode_shift_jis_generic(mut generic, input, false)).err()
+    assert fast.decode(b"reset")? == decode_shift_jis_generic(mut generic, b"reset", false)?
+}
+
+test "Shift_JIS ASCII fast path matches generic decoder at run thresholds and splits" {
+    for len in 0..=32 {
+        let input = std.bytes.Bytes.with_capacity(len * 2 + 2)
+        for _ in 0..len { input.push_byte(0x61) }
+        input.push_byte(0x82)
+        input.push_byte(0xa0)
+        for _ in 0..len { input.push_byte(0x7a) }
+        check_shift_jis_generic(input.view_of())?
+    }
+
+    check_shift_jis_generic_splits(b"\x82\xa0")?
+    check_shift_jis_generic_splits(b"prefix\x82\xa0suffix")?
+    check_shift_jis_generic_splits(b"prefix\x82\x20suffix")?
+    check_shift_jis_generic_splits(b"prefix\x82\xffsuffix")?
+    check_shift_jis_generic_splits(b"prefix\x82")?
+}
+
+test "Shift_JIS fatal fast path matches generic error and reset behavior" {
+    check_shift_jis_generic_fatal(b"ascii\x82\x20tail")?
+    check_shift_jis_generic_fatal(b"ascii\x82\xfftail")?
+    check_shift_jis_generic_fatal(b"ascii\x82")?
+
+    let fast = TextDecoder.new("shift_jis", TextDecoderOptions { fatal: true })?
+    let generic = TextDecoder.new("shift_jis", TextDecoderOptions { fatal: true })?
+    assert fast.decode(b"prefix\x82", true)? ==
+        decode_shift_jis_generic(mut generic, b"prefix\x82", true)?
+    assert (try fast.decode(b"\xff")).err() ==
+        (try decode_shift_jis_generic(mut generic, b"\xff", false)).err()
+    assert fast.decode(b"reset")? == decode_shift_jis_generic(mut generic, b"reset", false)?
+}
+
 priv fn check_fatal_multibyte_reset(label: str, pending: [u8]) fails { TextDecoderError } {
     let decoder = TextDecoder.new(label, TextDecoderOptions { fatal: true })?
     assert decoder.decode(pending, true)? == ""
