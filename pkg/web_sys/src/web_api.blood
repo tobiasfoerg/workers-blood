@@ -135,11 +135,15 @@ priv fn configure(move req: Request, move init: RequestInit, input: BufferedBody
     if init.referrer is .Some(referrer) {
         if referrer.is_empty() { req.referrer = "" }
         else {
-            let parsed = URL.new(referrer) catch { _ => fail .InvalidReferrer }
+            let parsed = parse_url(referrer) catch { _ => fail .InvalidReferrer }
             // A newly parsed opaque origin cannot match the client's origin.
             req.referrer = if parsed.origin() == "null" {
                 "about:client"
-            } else { parsed.href() }
+            } else {
+                // The parser already serialized the URL. No live query list is needed.
+                let std.url.Url { text, .. } = move parsed
+                text
+            }
         }
     }
     if init.referrer_policy is .Some(policy) { req.referrer_policy = policy }
