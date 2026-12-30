@@ -98,10 +98,10 @@ fn ReadableStream.copy_source(source: ReadableStream) -> ReadableStream {
         invocation: source.invocation, text: source.text,
         source_id: source.source_id, branch_id: source.branch_id, decode_output: source.decode_output,
         transform_id: source.transform_id, exact_length: source.exact_length,
-        length_changed: source.length_changed,
         local: source.local.clone(), cursor: ByteCursor { position: std.cell.Cell.new(source.cursor.position.get()) },
         branched: std.cell.Cell.new(source.branched.get()),
         callback: source.callback,
+        length_changed: source.length_changed,
         state: source.state.clone(),
     }
 }
