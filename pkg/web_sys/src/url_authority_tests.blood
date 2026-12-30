@@ -50,14 +50,93 @@ test "malformed hosts are ignored and a bad host port preserves the old port" {
     assert url.href() == "https://ab.example:8443/path"
 }
 
+test "host overrides ignore suffixes after their host or port prefix" {
+    let url = URL.new("https://user:pass@old.example:8443/path?q=one+two#f")?
+    url.set_host("[2001:\rDB8::1]:\t9\n0junk12#ignored")
+    assert url.host() == "[2001:db8::1]:90"
+    url.set_hostname("\tÉ.exam\rple\\ignored@\n")
+    assert url.host() == "xn--9ca.example:90"
+    url.set_host("\t\r\n:443/path")
+    url.set_hostname("https://example.net/path?x")
+    assert url.host() == "xn--9ca.example:90"
+    url.set_host("https://example.net/path?x")
+    assert url.href() == "https://user:pass@https:90/path?q=one+two#f"
+    assert url.params.get("q") == .Some("one two")
+
+    let custom = URL.new("custom://old.example/path")?
+    custom.set_host("new.example\\ignored/path")
+    assert custom.href() == "custom://old.example/path"
+    custom.set_host("\t\r\n:80/ignored")
+    assert custom.href() == "custom://old.example/path"
+    custom.set_hostname("\t\r\n?ignored")
+    assert custom.href() == "custom:///path"
+}
+
+test "host override allocation does not scale with the ignored suffix" {
+    let suffix = std.text.repeat("A", 65536)
+    let host = "\texa\nmple.com:\r4\t43/$suffix"
+    let hostname = "other.example?\t$suffix\r\n"
+    let url = URL.new("https://old.example:8443/path")?
+    let before = std.perf.heap_bytes()
+    url.set_host(host)
+    url.set_hostname(hostname)
+    assert std.perf.heap_bytes() - before < 1024
+    assert url.href() == "https://other.example/path"
+}
+
+test "host setter skips long control runs within a port before an ignored suffix" {
+    let controls = std.text.repeat("\t\r\n", 21845)
+    let suffix = std.text.repeat("A", 65536)
+    let input = "New.example:${controls}0${controls}8${controls}1/$suffix\t9"
+    let url = URL.new("https://old.example:8443/path?q=one+two#f")?
+
+    url.set_hostname(input)
+    assert url.host() == "old.example:8443"
+    let before = std.perf.heap_bytes()
+    url.set_host(input)
+    assert std.perf.heap_bytes() - before < 1024
+    assert url.href() == "https://new.example:81/path?q=one+two#f"
+}
+
+test "host overrides skip long ignored runs without changing empty host rules" {
+    let tabs = std.text.repeat("\t", 65536)
+    let mixed = std.text.repeat("\t\r\n", 21845)
+    let with_port = "$tabs:443"
+    let next_host = "${mixed}É.exam${tabs}ple:443"
+    let next_hostname = "other.example$tabs?ignored"
+    let url = URL.new("https://old.example:8443/path")?
+    let before = std.perf.heap_bytes()
+    url.set_host(with_port)
+    url.set_hostname(mixed)
+    assert std.perf.heap_bytes() == before
+    assert url.href() == "https://old.example:8443/path"
+
+    let before_valid = std.perf.heap_bytes()
+    url.set_host(next_host)
+    assert std.perf.heap_bytes() - before_valid < 1024
+    assert url.href() == "https://xn--9ca.example/path"
+    url.set_hostname(next_hostname)
+    assert url.href() == "https://other.example/path"
+
+    let custom = URL.new("custom:/path")?
+    custom.set_host(with_port)
+    assert custom.href() == "custom:/path"
+    custom.set_hostname(tabs)
+    assert custom.href() == "custom:///path"
+}
+
 test "port setters accept decimal prefixes and ignore invalid numbers" {
     let url = URL.new("http://example.com:8080/")?
-    for bad in ["-3", " 3", "\t\r\n", "65536", "999999999999999999999999"] {
+    for bad in ["-3", " 3", "\t\r\n", "\u{000b}3", "65536", "65\t536", "999999999999999999999999"] {
         url.set_port(bad)
         assert url.port() == "8080"
     }
 
-    url.set_port("\t65\n535suffix")
+    let controls = std.text.repeat("\t\r\n", 16)
+    url.set_port(controls)
+    url.set_port("\t\u{000c}${controls}3")
+    assert url.port() == "8080"
+    url.set_port("${controls}65${controls}535suffix")
     assert url.port() == "65535"
     url.set_port("000000000000000000000000000000000000000")
     assert url.port() == "0"
@@ -66,6 +145,24 @@ test "port setters accept decimal prefixes and ignore invalid numbers" {
     url.set_port("441")
     url.set_port("")
     assert url.href() == "http://example.com/"
+}
+
+test "port setter ignores long suffixes without allocating for them" {
+    let suffix = std.text.repeat("A", 65536)
+    let accepted = "\t00\r8\n1x$suffix\t9"
+    let overflow = "65536$suffix"
+    let url = URL.new("http://example.com:8080/path?q=one%20two#f")?
+
+    let before = std.perf.heap_bytes()
+    url.set_port(accepted)
+    url.set_port(overflow)
+    assert std.perf.heap_bytes() - before < 1024
+    assert url.href() == "http://example.com:81/path?q=one%20two#f"
+    assert url.params.get("q") == .Some("one two")
+
+    url.params.append("next", "x y")
+    url.set_port("00080?ignored")
+    assert url.href() == "http://example.com/path?q=one+two&next=x+y#f"
 }
 
 test "username and password use the userinfo percent-encode set" {
