@@ -73,6 +73,9 @@ pub fn AbortSubscription.take(subscription: AbortSubscription) -> Option<AbortEv
 }
 
 priv const ABORT_SOURCE_COMPACT_FLOOR: u64 = 16
+// Reuse the type key across scans. Each ticket still checks the handle's
+// generation, owning thread and type.
+priv const ABORT_LISTENER_KEY: std.hot.BoxKey<AbortListener> = std.hot.box_key<AbortListener>()
 
 priv fn take_notification(id: u64) -> Option<Option<AbortNotification>> {
     std.hot.try_with_box_mut<AbortListener, Option<AbortNotification>>(id) { listener =>
@@ -104,21 +107,44 @@ pub fn AbortScope.listen(mut scope: AbortScope, signal: AbortSignal, callback: f
     subscription
 }
 
+priv fn notification_order(id: u64) -> Option<Option<u64>> {
+    let claim = std.hot.try_box_ticket<AbortListener>(id, ABORT_LISTENER_KEY)
+    match move claim {
+        .Claimed(ticket) => {
+            let (lease, state) = std.hot.box_open(move ticket)
+            let order: Option<u64> = if state.pending is .Some(notification) {
+                .Some(notification.order)
+            } else {
+                .None
+            }
+            std.hot.box_restore(move lease, move state)
+            .Some(order)
+        },
+        .Invalid | .Busy => .None,
+    }
+}
+
 pub fn AbortScope.dispatch(mut scope: AbortScope) {
-    let active: Vec<ScopedAbortListener> = []
+    if scope.listeners.is_empty() { return }
     let ready: Vec<ScopedAbortNotification> = []
-    for listener in scope.listeners {
-        let pending = std.hot.try_with_box<AbortListener, Option<u64>>(listener.id) { state =>
-            if state.pending is .Some(notification) { .Some(notification.order) } else { .None }
-        }
-        match pending {
-            .Some(.Some(order)) => ready.push(ScopedAbortNotification { order, id: listener.id, callback: listener.callback }),
-            .Some(.None) => active.push(ScopedAbortListener { id: listener.id, callback: listener.callback }),
-            .None => (),
+    scope.listeners.retain { listener =>
+        match notification_order(listener.id) {
+            .Some(.Some(order)) => {
+                ready.push(ScopedAbortNotification { order, id: listener.id, callback: listener.callback })
+                false
+            },
+            .Some(.None) => true,
+            .None => false,
         }
     }
-    scope.listeners = move active
-    scope.compact_at = std.num.max(ABORT_SCOPE_COMPACT_FLOOR, scope.listeners.len() * 2)
+    let active = scope.listeners.len()
+    // Keep storage across dispatches, but release large tables after a drain.
+    if active == 0 {
+        scope.listeners = []
+    } else if scope.listeners.cap() > ABORT_SCOPE_COMPACT_FLOOR && active <= scope.listeners.cap() / 4 {
+        scope.listeners = scope.listeners.view_of().to_vec()
+    }
+    scope.compact_at = std.num.max(ABORT_SCOPE_COMPACT_FLOOR, active * 2)
     ready.sort_by_key { entry => entry.order }
     for entry in ready {
         if take_notification(entry.id) is .Some(.Some(notification)) {
