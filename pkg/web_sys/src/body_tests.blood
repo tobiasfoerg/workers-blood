@@ -33,6 +33,50 @@ test "null bodies are reusable but even empty bytes are consumed on decode failu
     assert (try empty.array_buffer()).err() is .Some(.Used)
 }
 
+test "form parsing joins raw and escaped UTF-8 and treats leading question marks as data" {
+    let res = Response.new(.Bytes([
+        '?', 'x', '=', 239, '%', 'B', 'F', 189, '&',
+        'y', '=', 'a', 226, '%', '8', '2', '&',
+        'z', '=', 255, '&',
+        'e', '=', 226, '%', '8', '2', 172,
+    ]), ResponseInit {
+        headers: Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?,
+    })?
+    let form = provide { TestFileClock } { res.form_data()? }
+    assert form.keys() == ["?x", "y", "z", "e"]
+    assert form.get_view("?x") is .Some(.Text("�"))
+    assert form.get_view("y") is .Some(.Text("a�"))
+    assert form.get_view("z") is .Some(.Text("�"))
+    assert form.get_view("e") is .Some(.Text("€"))
+    assert URLSearchParams.new("?x=%EF%BF%BD").get("x") == .Some("�")
+}
+
+test "raw form values replace malformed UTF-8 at the 64-byte decode cutoff" {
+    let headers = Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?
+    for len in 63..66 {
+        let prefix = std.text.repeat("x", len - 3)
+        let body = std.bytes.Bytes.new()
+        body.push_str("bad=")
+        body.push_str(prefix)
+        body.push_bytes([255, 226, 130])
+        body.push_str("&valid=")
+        body.push_str(prefix)
+        body.push_str("€")
+        let res = Response.new(.Bytes(body.into_vec()), ResponseInit { headers: headers.clone() })?
+        let form = provide { TestFileClock } { res.form_data()? }
+        let .Some(.Text(bad)) = form.get_view("bad") else {
+            assert false
+            return
+        }
+        let .Some(.Text(valid)) = form.get_view("valid") else {
+            assert false
+            return
+        }
+        assert bad == "${prefix}��"
+        assert valid == "${prefix}€"
+    }
+}
+
 test "text strips one BOM and replaces invalid UTF-8 while binary readers preserve it" {
     let data: Vec<u8> = [239, 187, 191, 97, 255]
     let res = Response.new(.Bytes(data.clone()))?

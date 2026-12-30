@@ -13,8 +13,16 @@ pub struct URLSearchParams {
 /// Decodes one form key or value: `+` is a space, `%XX` escapes decode, malformed escapes stay
 /// verbatim, and ill-formed UTF-8 becomes U+FFFD.
 priv fn decode_form_part(raw: [u8]) -> str {
+    let first_escape = std.bytes.find_byte2(raw, 0, raw.len(), '%', '+')
+    // Bound the lossy converter's allocation rounding for short unescaped
+    // fields. This cutoff is independent of the string's inline capacity.
+    if first_escape == raw.len() && raw.len() <= 64 {
+        return std.text.from_utf8_lossy(raw)
+    }
+    // Reserve based on input length and validate after all byte substitutions.
     let bytes = std.bytes.Bytes.with_capacity(raw.len())
-    let i = 0
+    bytes.push_bytes(raw[0..first_escape])
+    let i = first_escape
     while i < raw.len() {
         let b = raw[i]
         if b == '%' && i + 2 < raw.len() {
@@ -37,11 +45,9 @@ fn parse_form_pairs(input: [u8]) -> Vec<(str, str)> {
     let pairs: Vec<(str, str)> = []
     let start = 0
     while start < input.len() {
-        let end = start
-        while end < input.len() && input[end] != '&' { end += 1 }
+        let end = std.bytes.find_byte(input, start, input.len(), '&')
         if end > start {
-            let eq = start
-            while eq < end && input[eq] != '=' { eq += 1 }
+            let eq = std.bytes.find_byte(input, start, end, '=')
             let name = decode_form_part(input[start..eq])
             let value = if eq < end { decode_form_part(input[eq + 1..end]) } else { "" }
             pairs.push((move name, move value))
