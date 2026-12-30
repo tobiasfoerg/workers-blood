@@ -444,15 +444,18 @@ fn Headers.freeze(mut h: Headers) {
     h.guard = .Immutable
 }
 
-// Edited lists can have far more slots than live pairs. Keep ordinary growth
-// headroom, but don't pin a large, mostly empty buffer in the new request.
-fn Headers.compact_sparse_pairs(mut h: Headers) {
+// Bound spare slots even after modest edits to a large list. Keep a little
+// headroom for small lists and allocator rounding on freshly cloned lists.
+fn Headers.compact_pairs(mut h: Headers) {
     let capacity = h.pairs.cap()
     let length = h.pairs.len()
     if length == 0 && capacity > 0 {
         h.pairs = []
-    } else if capacity >= 128 && length <= capacity / 3 {
-        h.pairs = h.pairs.clone()
+    } else if capacity - length > 32 {
+        let pairs = std.mem.take(mut h.pairs)
+        let compact = Vec.with_capacity<(str, str)>(length)
+        for pair in move pairs { compact.push(move pair) }
+        h.pairs = move compact
     }
 }
 

@@ -17,6 +17,16 @@ test "Worker init construction does not allocate another owned header list" {
     assert std.perf.heap_bytes() - start_changed <= inherited_bytes + 512
     assert control.headers.raw_entries().len() == 64
     assert changed.headers.raw_entries() == original.headers.raw_entries()
+
+    // Both densely assembled vectors and already compact clones can keep their buffer.
+    let small = Headers.new()?
+    for i in 0..33 { small.append("X-Account-$i", "region-a|tenant-149|document-read|example account permissions")? }
+    let cloned = small.clone()
+    let before_small = std.perf.heap_bytes()
+    let from_assembled = Request.new_worker(url, RequestInit { headers: .Some(move small) })?
+    let from_clone = Request.new_worker(url, RequestInit { headers: .Some(move cloned) })?
+    assert std.perf.heap_bytes() - before_small <= 512
+    assert from_assembled.headers.raw_entries() == from_clone.headers.raw_entries()
 }
 
 test "Worker init releases emptied header storage without losing credential replacement markers" {
@@ -55,8 +65,23 @@ test "Worker init compacts duplicate sets and response-filtered header lists" {
         let request = Request.new_worker(url, RequestInit { headers: .Some(move response.headers) })?
         assert request.headers.pairs.len() == kept
         assert request.headers.get_set_cookie().is_empty()
-        if kept <= 42 { assert request.headers.pairs.cap() <= kept * 2 }
-        else { assert request.headers.pairs.cap() == 128 }
+        assert request.headers.pairs.cap() - kept <= 32
+    }
+}
+
+test "Worker init bounds spare slots even when most of the list survives edits" {
+    let url = URL.new("https://example.test/")?
+    for kept in [1366u64, 2048, 3072] {
+        let headers = Headers.new()?
+        for i in 0..kept { headers.append("X-Keep", "account=${i}; permissions=team:write,repository:read")? }
+        for _i in kept..4096 { headers.append("X-Discard", "a")? }
+        headers.delete("X-Discard")?
+        assert headers.pairs.cap() >= 4096
+        let request = Request.new_worker(url, RequestInit { headers: .Some(move headers) })?
+        assert request.headers.pairs.len() == kept
+        assert request.headers.pairs.cap() == kept
+        assert request.headers.pairs[0] == ("x-keep", "account=0; permissions=team:write,repository:read")
+        assert request.headers.pairs[kept - 1] == ("x-keep", "account=${kept - 1}; permissions=team:write,repository:read")
     }
 }
 
