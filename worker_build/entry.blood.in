@@ -182,6 +182,21 @@ pub fn read(handle: u64, mut out: [u8], mut init: [u8]) -> bool {
     }
 }
 
+@export("worker_read_chunk")
+pub fn read_chunk(handle: u64, offset: u32, mut out: [u8], mut init: [u8]) -> bool {
+    std.hot.with_box_mut<Reply, bool>(handle) { response =>
+        for i in 0..response.init.len() { init[i] = response.init[i] }
+        match response.body {
+            .None => false,
+            .Some(bytes) => {
+                let end = std.num.min(offset.to_u64() + out.len(), bytes.len())
+                for i in offset.to_u64()..end { out[i - offset.to_u64()] = bytes[i] }
+                true
+            },
+        }
+    }
+}
+
 @export("worker_drop")
 pub fn release(handle: u64) {
     std.hot.box_drop<Reply>(handle)

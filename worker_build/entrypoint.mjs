@@ -6,6 +6,7 @@ const decoder = new TextDecoder();
 const exactDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const levels = ["log", "debug", "info", "warn", "error"];
 const tracing = TRACING_ENABLED;
+const outputChunkSize = 64 * 1024;
 const invocations = new Map();
 let nextInvocation = 1n;
 
@@ -258,15 +259,34 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
         (length > bodyLimit || extra > metadataLimit)) {
       return { flags: 0, body: encoder.encode("Response exceeds SDK limits"), extra: encoder.encode('{"status":500}') };
     }
-    const capacity = Math.max(1, length + extra);
-    const output = allocate(capacity);
-    try {
-      const present = wasm.worker_read(handle, output, length, output + length, extra);
-      const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
-      return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
-    } finally {
-      wasm.blood_free(output, capacity);
+    if (length <= outputChunkSize) {
+      const capacity = Math.max(1, length + extra);
+      const output = allocate(capacity);
+      try {
+        const present = wasm.worker_read(handle, output, length, output + length, extra);
+        const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
+        return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
+      } finally {
+        wasm.blood_free(output, capacity);
+      }
     }
+    const body = new Uint8Array(length);
+    const extraBytes = new Uint8Array(extra);
+    for (let offset = 0; offset < length; offset += outputChunkSize) {
+      const chunk = Math.min(outputChunkSize, length - offset);
+      const hasExtra = offset === 0;
+      const capacity = Math.max(1, chunk + (hasExtra ? extra : 0));
+      const output = allocate(capacity);
+      try {
+        const present = wasm.worker_read_chunk(handle, offset, output, chunk, output + chunk, hasExtra ? extra : 0);
+        const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
+        if (present) body.set(bytes.subarray(0, chunk), offset);
+        if (hasExtra) extraBytes.set(bytes.subarray(chunk, chunk + extra));
+      } finally {
+        wasm.blood_free(output, capacity);
+      }
+    }
+    return { body, extra: extraBytes, flags };
   } finally {
     wasm.worker_drop(handle);
   }
