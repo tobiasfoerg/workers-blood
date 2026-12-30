@@ -22,6 +22,7 @@ priv struct AbortState {
     reason: Option<str> = .None,
     kind: AbortSourceKind = .Controller,
     listeners: Vec<AbortDispatch> = [],
+    live_listeners: u64 = 0,
 }
 
 priv const ABORT_SCOPE_COMPACT_FLOOR: u64 = 32
@@ -89,9 +90,10 @@ priv fn abort_source(source: u64, reason: str, kind: AbortSourceKind) {
         if state.kind != kind || state.reason.is_some() { return [] }
         state.order = std.sync.next_unique_id()
         state.reason = .Some(reason.clone())
+        state.live_listeners = 0
         std.mem.take(mut state.listeners)
     }
-    if listeners is .Some(pending) { dispatch(pending, reason, kind == .Timer) }
+    if listeners is .Some(pending) { dispatch(pending, reason, kind == .Timer, source) }
 }
 
 /// Create an already-settled signal without a controller.

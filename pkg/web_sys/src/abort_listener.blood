@@ -60,6 +60,7 @@ pub fn AbortSignal.subscribe(signal: AbortSignal, context: u64 = 0) -> AbortSubs
     for source in signal.sources {
         std.hot.with_box_mut<AbortState, ()>(source) { state =>
             state.listeners.push(AbortDispatch { id, target: signal.target })
+            state.live_listeners += 1
         }
     }
     AbortSubscription { id }
@@ -70,6 +71,8 @@ pub fn AbortSubscription.take(subscription: AbortSubscription) -> Option<AbortEv
     let AbortNotification { event, .. } = move notification
     .Some(move event)
 }
+
+priv const ABORT_SOURCE_COMPACT_FLOOR: u64 = 16
 
 priv fn take_notification(id: u64) -> Option<Option<AbortNotification>> {
     std.hot.try_with_box_mut<AbortListener, Option<AbortNotification>>(id) { listener =>
@@ -128,29 +131,62 @@ pub fn AbortScope.dispatch(mut scope: AbortScope) {
 pub fn AbortSubscription.close(move subscription: AbortSubscription) {
     let AbortSubscription { id, .. } = move subscription
     if std.hot.try_box_into_inner<AbortListener>(id) is .Some(listener) {
-        unlink_listener(id, listener.sources)
+        let AbortListener { sources, .. } = move listener
+        retire_listener(sources, 0)
     }
 }
 
-priv fn unlink_listener(id: u64, sources: [u64]) {
+// Retire listener entries without scanning source tables. Keep the table
+// ordered; clear it immediately when no live listeners remain, otherwise sweep
+// stale entries once they account for at least half the entries and meet the
+// 16-entry floor. Stale IDs stay below max(16, live), and generation-tagged
+// handles reject reused slots.
+priv fn retire_listener(sources: [u64], skipped: u64) {
     for source in sources {
-        let _ = std.hot.try_with_box_mut<AbortState, ()>(source) { state =>
-            state.listeners.retain { entry => entry.id != id }
+        if source != skipped {
+            let _ = std.hot.try_with_box_mut<AbortState, ()>(source) { state =>
+                retire_source_listener(mut state)
+            }
         }
     }
 }
 
-priv fn dispatch(move listeners: Vec<AbortDispatch>, reason: str, timed_out: bool) {
+priv fn retire_source_listener(mut state: AbortState) {
+    if state.live_listeners == 0 { return }
+    state.live_listeners -= 1
+    if state.live_listeners == 0 {
+        state.listeners.clear()
+        return
+    }
+    let stale = state.listeners.len() - state.live_listeners
+    if stale >= ABORT_SOURCE_COMPACT_FLOOR && stale >= state.live_listeners {
+        compact_source_listeners(mut state)
+    }
+}
+
+priv fn compact_source_listeners(mut state: AbortState) {
+    state.listeners.retain { entry =>
+        std.hot.try_with_box<AbortListener, bool>(entry.id) { listener =>
+            !listener.sources.is_empty()
+        } ?? false
+    }
+}
+
+priv fn dispatch(move listeners: Vec<AbortDispatch>, reason: str, timed_out: bool, source: u64) {
     // Direct signals have target zero. The stable sort preserves registration
     // order within each target and visits dependent targets in creation order.
     listeners.sort_by_key { entry => entry.target }
     for entry in listeners {
-        let sources = std.hot.try_with_box_mut<AbortListener, Vec<u64>>(entry.id) { listener =>
-            let event = AbortEvent { reason: reason.clone(), timed_out, context: listener.context }
-            listener.pending = .Some(AbortNotification { order: std.sync.next_unique_id(), event: move event })
-            std.mem.take(mut listener.sources)
+        let sources = std.hot.try_with_box_mut<AbortListener, Option<Vec<u64>>>(entry.id) { listener =>
+            if listener.sources.is_empty() {
+                .None
+            } else {
+                let event = AbortEvent { reason: reason.clone(), timed_out, context: listener.context }
+                listener.pending = .Some(AbortNotification { order: std.sync.next_unique_id(), event: move event })
+                .Some(std.mem.take(mut listener.sources))
+            }
         }
         // A later abort of a sibling source cannot enqueue another event.
-        if sources is .Some(linked) { unlink_listener(entry.id, linked) }
+        if sources is .Some(.Some(linked)) { retire_listener(linked, source) }
     }
 }
