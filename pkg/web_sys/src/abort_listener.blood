@@ -77,15 +77,25 @@ priv fn take_notification(id: u64) -> Option<Option<AbortNotification>> {
     }
 }
 
+// Deferring removal is safe: subscription IDs are generation-tagged handles, so
+// closed IDs cannot match a reused slot, and dispatch ignores stale entries.
+// Sweep geometrically to keep repeated listens amortized O(1). The bound uses
+// the live count at the last sweep, which can exceed current live after a mass
+// close until the next sweep.
+priv fn compact_scope_listeners(mut scope: AbortScope) {
+    scope.listeners.retain { listener =>
+        std.hot.try_with_box<AbortListener, bool>(listener.id) { _listener => true } ?? false
+    }
+    scope.compact_at = std.num.max(ABORT_SCOPE_COMPACT_FLOOR, scope.listeners.len() * 2)
+}
+
 /// Register a named callback in a lexical scope. Use `scope.abort(...)` for
 /// immediate callbacks, or `scope.dispatch()` after a host delivers any events.
 pub fn AbortScope.listen(mut scope: AbortScope, signal: AbortSignal, callback: fn(AbortEvent) -> (), context: u64 = 0)
     -> AbortSubscription fails { AbortListenerError } {
     let subscription = signal.subscribe(context)?
     if subscription.id != 0 {
-        scope.listeners.retain { listener =>
-            std.hot.try_with_box<AbortListener, bool>(listener.id) { _listener => true } ?? false
-        }
+        if scope.listeners.len() >= scope.compact_at { compact_scope_listeners(mut scope) }
         scope.listeners.push(ScopedAbortListener { id: subscription.id, callback })
     }
     subscription
@@ -105,6 +115,7 @@ pub fn AbortScope.dispatch(mut scope: AbortScope) {
         }
     }
     scope.listeners = move active
+    scope.compact_at = std.num.max(ABORT_SCOPE_COMPACT_FLOOR, scope.listeners.len() * 2)
     ready.sort_by_key { entry => entry.order }
     for entry in ready {
         if take_notification(entry.id) is .Some(.Some(notification)) {
