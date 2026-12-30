@@ -110,3 +110,95 @@ test "encode_into handles empty inputs and destinations" {
     assert no_dest_source.read == 0 && no_dest_source.written == 0
     assert one == [170]
 }
+
+test "encode_into counts ASCII across SIMD blocks" {
+    let encoder = TextEncoder.new()
+    for len in [1u64, 15, 31, 32, 33, 63, 64, 65, 95, 128, 129] {
+        let source = std.text.repeat("a", len)
+        let buffer = Vec.zeroed_u8(len)
+        let result = encoder.encode_into(source, mut buffer)
+        assert result.read == len && result.written == len
+        assert std.text.from_utf8_slice(buffer)? == source
+        let short = Vec.zeroed_u8(len - 1)
+        let prefix = encoder.encode_into(source, mut short)
+        assert prefix.read == len - 1 && prefix.written == len - 1
+    }
+}
+
+test "encode_into counts mixed scalars across SIMD blocks and preserves suffix" {
+    let sources: Vec<str> = [
+        std.text.repeat("Aé日😀A", 13),
+        std.text.repeat("é", 41),
+        std.text.repeat("日本", 21),
+        std.text.repeat("🌍", 31),
+    ]
+    assert sources.len() == 4
+    for source in sources {
+        let total_units = std.utf16.utf8_to_utf16(source).len()
+        let cap = 0
+        while cap <= source.len() + 2 {
+            let buffer = Vec.zeroed_u8(cap)
+            for i in 0..cap { buffer[i] = 170 }
+            let result = encode_prefix(source, mut buffer)
+            assert result.written == source.floor_char_boundary(cap)
+            assert result.read == std.utf16.utf8_to_utf16(source[0..result.written]).len()
+            assert std.text.from_utf8_slice(buffer[0..result.written])? == source[0..result.written]
+            for i in result.written..cap { assert buffer[i] == 170 }
+            if cap >= source.len() {
+                assert result.read == total_units
+            }
+            cap += 1
+        }
+    }
+}
+
+test "encode_into counts replacement scalars from malformed UTF-8" {
+    let raw = Vec.new<u8>()
+    let pattern: [u8; 21] = [
+        0x61u8, 0x62u8, 0xC3u8, 0xA9u8, 0xE6u8, 0x97u8, 0xA5u8,
+        0xF0u8, 0x9Fu8, 0x98u8, 0x80u8, 0xFFu8, 0x80u8, 0xE2u8,
+        0x82u8, 0xC0u8, 0xAFu8, 0x7Fu8, 0xEFu8, 0xBFu8, 0xBDu8,
+    ]
+    for _ in 0..4 {
+        for b in pattern { raw.push(b) }
+    }
+    let source = std.text.from_utf8_lossy(raw.view_of())
+    assert source.contains("\u{FFFD}")
+    let total_units = std.utf16.utf8_to_utf16(source).len()
+    let cap = 0
+    while cap <= source.len() + 2 {
+        let buffer = Vec.zeroed_u8(cap)
+        for i in 0..cap { buffer[i] = 170 }
+        let result = encode_prefix(source, mut buffer)
+        assert result.written == source.floor_char_boundary(cap)
+        assert result.read == std.utf16.utf8_to_utf16(source[0..result.written]).len()
+        assert std.text.from_utf8_slice(buffer[0..result.written])? == source[0..result.written]
+        for i in result.written..cap { assert buffer[i] == 170 }
+        if cap >= source.len() {
+            assert result.read == total_units
+        }
+        cap += 1
+    }
+}
+
+test "encode_into handles huge inputs and final scalar cutoffs" {
+    let sources: Vec<str> = [
+        std.text.repeat("a", 4194307),
+        std.text.repeat("Aé日😀", 419431),
+    ]
+    assert sources.len() == 2
+    for source in sources {
+        let total_units = std.utf16.utf8_to_utf16(source).len()
+        for cap in [source.len(), source.len() - 1, source.len() - 2, source.len() - 3, source.len() - 4] {
+            let buffer = Vec.zeroed_u8(cap)
+            let result = encode_prefix(source, mut buffer)
+            let boundary = source.floor_char_boundary(cap)
+            assert result.written == boundary
+            assert result.read == std.utf16.utf8_to_utf16(source[0..boundary]).len()
+            if cap == source.len() {
+                assert result.read == total_units
+                assert std.text.from_utf8_slice(buffer)? == source
+            }
+        }
+    }
+}
