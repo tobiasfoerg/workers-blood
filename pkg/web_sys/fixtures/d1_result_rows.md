@@ -22,6 +22,7 @@ for f in pkg/web_sys/fixtures/d1_*_tests.blood.in; do
   cp "$f" "$scratch/worker/src/${name%.in}"
 done
 (
+  set -e
   cd "$scratch"
   blood test worker/src/d1_*_tests.blood --engine native
   blood test worker/src/d1_*_tests.blood --engine native --release
