@@ -345,6 +345,24 @@ test "Response.json canonicalizes deep unary items and keeps later sibling conta
     assert Response.json(ResponseJsonRaw { text })?.text()? == "[$want,$later_want,[{\"nest\":$want}],$want]"
 }
 
+@budget(max_heap_allocs: 64)
+priv fn render_deep_chain_with_budget(raw: ResponseJsonRaw) -> str fails { ResponseError, BodyError } {
+    Response.json(raw)?.text()?
+}
+
+test "Response.json renders a deep unary chain without allocating per wrapper" {
+    let text = r#"{"2":2,"1":1}"#
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..48 {
+        text = "[{\"nest\":$text}]"
+        want = "[{\"nest\":$want}]"
+    }
+    let raw = ResponseJsonRaw { text: "[$text,null,{}]" }
+    let expected = "[$want,null,{}]"
+    assert render_deep_chain_with_budget(raw)? == expected
+    assert render_deep_chain_with_budget(raw)? == expected
+}
+
 test "Response.json falls back when a validated deep item exceeds the probe prefix" {
     let payload = ""
     for _ in 0..1200 { payload.push("x") }

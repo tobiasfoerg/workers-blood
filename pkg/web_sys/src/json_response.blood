@@ -132,6 +132,8 @@ priv fn write_response_subtree(
 
 // Single-child wrappers already in canonical form can be copied verbatim.
 // Only optimize deep chains with a small scalar-only object at the leaf.
+priv const RESPONSE_CHAIN_MIN_DEPTH: u64 = 8;
+priv const RESPONSE_CHAIN_MIN_BYTES: u64 = 96;
 priv const RESPONSE_CHAIN_MAX_BYTES: u64 = 1024;
 
 @derive(Copy)
@@ -182,7 +184,7 @@ priv fn response_chain_at(mut pull: std.json.Pull, kind: std.json.Kind, depth: u
                 if pull.next_field_key()?.is_some() || pull.offset() != end + 1 { return .None }
                 return .Some(leaf)
             }
-            if depth < 8 { return .None }
+            if depth < RESPONSE_CHAIN_MIN_DEPTH { return .None }
             pull.skip_value()?
             let count: u64 = 1
             while pull.next_field_key()?.is_some() {
@@ -205,16 +207,28 @@ priv fn write_response_chains(mut out: std.bytes.Bytes, value: std.json.Cursor, 
     let .Some(leaf) = response_chain_leaf(prefix, true) catch { std.json.Bad { .. } => .None } else { return false }
     let items = value
     let .Some(first) = items.next_elem()? else { return false }
+    let first_raw = first.raw()?
+    if first_raw.len < RESPONSE_CHAIN_MIN_BYTES { return false }
     out.push_byte('[')
-    write_response_chain(mut out, first.raw()?, leaf)?
+    write_response_chain(mut out, first_raw, leaf)?
+    let misses: u64 = 0
     while items.next_elem()? is .Some(item) {
         out.push_byte(',')
         let next = item.raw()?
-        if next.len <= RESPONSE_CHAIN_MAX_BYTES {
-            if response_chain_leaf(next, false)? is .Some(at) {
-                write_response_chain(mut out, next, at)?
-                continue
+        // Most heterogeneous array items cannot hold a chain. Avoid opening
+        // a second parser for ordinary scalars and small containers.
+        if next.len >= RESPONSE_CHAIN_MIN_BYTES && next.len <= RESPONSE_CHAIN_MAX_BYTES &&
+            (next[0] == '[' || next[0] == '{') {
+            // After a run of near misses, sample candidate containers.
+            // A match restores full probing.
+            if misses < 4 || misses % 4 == 0 {
+                if response_chain_leaf(next, false)? is .Some(at) {
+                    write_response_chain(mut out, next, at)?
+                    misses = 0
+                    continue
+                }
             }
+            misses += 1
         }
         write_response_json_cursor(mut out, item)?
     }
