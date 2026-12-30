@@ -161,7 +161,12 @@ priv fn configure(move req: Request, move init: RequestInit, input: BufferedBody
         fail .InvalidMethod
     }
     let guard: HeaderGuard = if req.worker { .Worker } else if req.mode == .NoCors { .RequestNoCors } else { .Request }
-    if changed {
+    if req.worker {
+        // Both explicit headers and the copy made by copy_head are owned.
+        // The Worker guard can reuse all stored lines and replacement markers.
+        if init.headers.is_some() { req.headers = init.headers.take().unwrap_or(Headers {}) }
+        req.headers.guard = guard
+    } else if changed {
         req.headers = try {
             match init.headers {
                 .Some(headers) => headers.for_request(guard)?,

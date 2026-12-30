@@ -444,14 +444,9 @@ fn Headers.freeze(mut h: Headers) {
     h.guard = .Immutable
 }
 
-/// Reapply the guard before combining duplicates. One unsafe line must not
+/// Reapply a browser request guard before combining duplicates. One unsafe line must not
 /// discard earlier accepted values for that name.
 fn Headers.for_request(source: Headers, guard: HeaderGuard) -> Headers fails { HeaderError } {
-    if guard is .Worker {
-        let copy = source.clone()
-        copy.guard = guard
-        return copy
-    }
     let result = Headers { guard }
     for pair in source.pairs { result.append(pair.0, pair.1)? }
     result
