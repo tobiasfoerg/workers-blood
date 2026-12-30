@@ -163,6 +163,15 @@ test "Response.json renders long-key eligible rows without per-object allocation
     assert Response.json(raw)?.text()? == rows
 }
 
+test "Response.json keeps allocations local to an escaped array element" {
+    let rows = eligible_long_key_rows(32)
+    let fields = rows[1..rows.len() - 1]
+    let text = "[$fields,{\"\\u0061\":1},$fields]"
+    let raw = ResponseJsonRaw { text }
+    render_with_budget(raw)?
+    assert Response.json(raw)?.text()? == "[$fields,{\"a\":1},$fields]"
+}
+
 @budget(max_heap_allocs: 12)
 priv fn render_indexed_rows_with_budget(raw: ResponseJsonRaw) fails { ResponseError } {
     let _ = Response.json(raw)?
@@ -252,6 +261,41 @@ test "Response.json canonicalizes fallbacks after nested streaming containers" {
         }
     }
     assert Response.json(ResponseJsonRaw { text: wrapped })?.text()? == want
+}
+
+test "Response.json renders alternating fallback objects and arrays near the depth limit" {
+    let text = r#"{"2":2,"1":1}"#
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..(std.json.MAX_DEPTH - 1) / 2 {
+        // The escaped duplicate forces fallback after both container spans
+        // have been read. The first value should never be formatted.
+        text = "[{\"keep\":[1e999],\"data\":$text,\"\\u006beep\":-0}]"
+        want = "[{\"keep\":0,\"data\":$want}]"
+    }
+    assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == want
+    assert Response.json_worker(ResponseJsonRaw { text: text.clone() })?.text()? == text
+
+    let arrays = r#"{"\u0061":2}"#
+    let canonical = r#"{"a":2}"#
+    for _ in 0..std.json.MAX_DEPTH - 1 {
+        arrays = "[$arrays]"
+        canonical = "[$canonical]"
+    }
+    assert Response.json(ResponseJsonRaw { text: arrays })?.text()? == canonical
+}
+
+test "Response.json handles wide fallback objects with container values on both sides of the limit" {
+    let fields = ""
+    for i in 0..18 {
+        fields.push("\"key_$i\":[{\"plain\":$i}],")
+    }
+    let text = " \n{ $fields \"7\":{\"\\u0032\":2,\"1\":1},\"key_0\":-0 } \n"
+    let rest = fields[fields.find(",\"key_1\"")? + 1..fields.len() - 1]
+    let want = "{\"7\":{\"1\":1,\"2\":2},\"key_0\":0,$rest}"
+    assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == want
+    assert Response.json_worker(ResponseJsonRaw { text: text.clone() })?.text()? == text
+    assert (try Response.json(ResponseJsonRaw { text: r#"[{"drop":[{"bad":1,}],"drop":0}]"# }))
+        .err() is .Some(.InvalidJson)
 }
 
 test "Response.json rejects malformed custom Json output before applying init" {

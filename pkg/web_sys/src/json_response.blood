@@ -24,136 +24,174 @@ fn json_response_bytes<T: std.Json>(value: T, worker: bool) -> Vec<u8> fails { R
 // None means the original bytes are valid and can be sent directly.
 fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { ResponseError } {
     if !std.bytes.is_valid_utf8(encoded) { fail .InvalidJson }
-    let input = std.json.Cursor.new(encoded)
-    let .Some(root) = input.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
-    if !input.at_end() { fail .InvalidJson }
-    if worker { return .None }
+    if worker {
+        let input = std.json.Cursor.new(encoded)
+        let .Some(_) = input.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
+        if !input.at_end() { fail .InvalidJson }
+        return .None
+    }
+    let pull = std.json.Pull.new(encoded)
+    let .Some(kind) = pull.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
+    let object_bound = if std.bytes.rfind_byte(encoded, '{') is .Some(last) { last + 1 } else { 0 }
+    // Validate once and record only the objects that need reordering or key
+    // normalization. Rendering can then stay local to each such object.
+    let layout = ResponseJsonLayout { object_bound }
+    scan_response_value(mut pull, kind, mut layout) catch { _ => fail .InvalidJson }
+    if !pull.at_end() { fail .InvalidJson }
+    layout.fallback.sort()
+    layout.fields.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
     let out = std.bytes.Bytes.with_capacity(encoded.len())
-    let root_kind = try {
-        root.kind()?
-    } catch {
-        _ => fail .InvalidJson,
-    }
-    if root_kind is .Object {
-        // Group and order root fields first so discarded duplicate values
-        // never enter subtree preflight; surviving values use the shared path.
-        write_response_object_cursor(mut out, root, .Subtree) catch { _ => fail .InvalidJson }
-    } else {
-        write_response_subtree(mut out, root, root_kind) catch { _ => fail .InvalidJson }
-    }
+    let at: u64 = 0
+    write_response_value(mut out, encoded, mut at, layout) catch { _ => fail .InvalidJson }
     .Some(out.into_vec())
 }
 
-priv fn document_streamable(raw: [u8], last_brace: u64) -> bool fails { std.json.Bad } {
-    let pull = std.json.Pull.new(raw)
-    let kind = std.json.Pull.peek_kind(pull)?
-    streamable_value(mut pull, kind, last_brace)?
+@derive(Copy)
+priv struct ResponseJsonSpan {
+    start: u64 = 0,
+    end: u64 = 0,
 }
 
-priv fn streamable_value(
-    mut pull: std.json.Pull, kind: std.json.Kind, last_brace: u64,
-) -> bool fails { std.json.Bad } {
+priv struct ResponseJsonLayout {
+    object_bound: u64,
+    fallback: Vec<u64> = [],
+    // Container-valued fields of fallback objects. Grouping their keys can
+    // jump over values without rescanning nested trees.
+    fields: Vec<ResponseJsonSpan> = [],
+}
+
+priv fn scan_response_value(
+    mut pull: std.json.Pull, kind: std.json.Kind, mut layout: ResponseJsonLayout,
+) fails { std.json.Bad } {
     match kind {
-        .Object => {
-            pull.enter_object()?
-            let keys: [u64; 16] = [0u64; 16]
-            let count: u64 = 0
-            let last_index: u64 = 0
-            let has_index = false
-            let ordinary_seen = false
-            while pull.next_field_key()? is .Some(key) {
-                if count == keys.len() || std.json.find_escape(key, 0) != key.len {
-                    return false
-                }
-                // The hash is only a negative filter: equal hashes choose the
-                // canonical Cursor path. Collisions may cost time but cannot
-                // change output.
-                let key_hash = std.hash.fnv1a(key)
-                for i in 0..count {
-                    if keys[i] == key_hash { return false }
-                }
+        .Object => scan_response_object(mut pull, mut layout)?,
+        .Array => {
+            // A brace inside a string may increase this bound. An array
+            // beyond it cannot contain an object that needs preflight.
+            if pull.offset() >= layout.object_bound {
+                pull.skip_value()?
+                return
+            }
+            pull.enter_array()?
+            while pull.next_elem_kind()? is .Some(item_kind) {
+                scan_response_value(mut pull, item_kind, mut layout)?
+            }
+        },
+        _ => pull.skip_value()?,
+    }
+}
+
+priv fn scan_response_object(
+    mut pull: std.json.Pull, mut layout: ResponseJsonLayout,
+) fails { std.json.Bad } {
+    let start = pull.offset()
+    pull.enter_object()?
+    let keys: [u64; 16] = [0u64; 16]
+    // If a later key forces fallback, keep the already-scanned container
+    // fields. At most one field per eligible key can be pending.
+    let pending: [ResponseJsonSpan; 16] = [ResponseJsonSpan {}; 16]
+    let pending_count: u64 = 0
+    let count: u64 = 0
+    let last_index: u64 = 0
+    let has_index = false
+    let ordinary_seen = false
+    let streamable = true
+    while pull.next_field_key()? is .Some(key) {
+        if streamable {
+            let key_hash = std.hash.fnv1a(key)
+            let index = property_index(key)
+            streamable = count < keys.len() && std.json.find_escape(key, 0) == key.len
+            // Equal hashes are only a reason to take the canonical path.
+            for i in 0..count {
+                if keys[i] == key_hash { streamable = false }
+            }
+            if index == 4294967295u64 {
+                ordinary_seen = true
+            } else {
+                if ordinary_seen || (has_index && index <= last_index) { streamable = false }
+                last_index = index
+                has_index = true
+            }
+            if streamable {
                 keys[count] = key_hash
                 count += 1
-                let index = property_index(key)
-                if index == 4294967295u64 {
-                    ordinary_seen = true
-                } else {
-                    if ordinary_seen || (has_index && index <= last_index) { return false }
-                    last_index = index
-                    has_index = true
-                }
-                let value_kind = pull.peek_kind()?
-                if !streamable_value(mut pull, value_kind, last_brace)? { return false }
+            } else {
+                layout.fallback.push(start)
+                for i in 0..pending_count { layout.fields.push(pending[i]) }
             }
-            true
-        },
-        .Array => {
-            // No `{` after this point: the array cannot contain an object.
-            if pull.offset() > last_brace {
-                pull.skip_value()?
-                return true
+        }
+        let kind = pull.peek_kind()?
+        if kind is .Object || kind is .Array {
+            let field_start = pull.offset()
+            scan_response_value(mut pull, kind, mut layout)?
+            let span = ResponseJsonSpan { start: field_start, end: pull.offset() }
+            if streamable {
+                pending[pending_count] = span
+                pending_count += 1
+            } else {
+                layout.fields.push(span)
             }
-            pull.enter_array()?
-            while pull.next_elem_kind()? is .Some(item_kind) {
-                if !streamable_value(mut pull, item_kind, last_brace)? { return false }
-            }
-            true
-        },
-        _ => {
+        } else {
             pull.skip_value()?
-            true
-        },
+        }
     }
 }
 
-// Shared subtree path for non-object roots and surviving root-object values.
-// Eligibility before rendering keeps ineligible objects from formatting large
-// discarded values. A brace inside a string may be found here; that is
-// conservative and can only suppress the array shortcut, never skip an object.
-priv fn write_response_subtree(
-    mut out: std.bytes.Bytes, value: std.json.Cursor, kind: std.json.Kind,
-) fails { std.json.Bad, std.Malformed } {
-    match kind {
-        .Object | .Array => {
-            let raw = value.raw()?
-            let last_brace = std.bytes.rfind_byte(raw, '{')
-            if last_brace is .Some(last) {
-                if !document_streamable(raw, last)? {
-                    write_response_json_cursor(mut out, value)?
-                    return
-                }
-            }
-            write_response_json(mut out, raw, kind)?
-        },
-        _ => write_response_json_cursor(mut out, value)?,
-    }
-}
-
-priv fn write_response_json(mut out: std.bytes.Bytes, raw: [u8], kind: std.json.Kind) fails { std.json.Bad, std.Malformed } {
-    let pull = std.json.Pull.new(raw)
-    write_response_value(mut out, mut pull, kind)?
-}
-
+// The pull pass has already checked structure and depth. Token offsets let a
+// canonical object render its surviving fields in property order.
 priv fn write_response_value(
-    mut out: std.bytes.Bytes, mut pull: std.json.Pull, kind: std.json.Kind,
-) fails { std.json.Bad, std.Malformed } {
-    match kind {
-        .Number => write_response_number(mut out, std.num.parse_f64_bytes(pull.read_raw()?)?),
-        .Str => write_response_string(mut out, pull.read_str_raw()?),
-        .Object => write_response_object(mut out, mut pull)?,
-        .Array => {
-            pull.enter_array()?
+    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, layout: ResponseJsonLayout,
+) fails { std.Malformed } {
+    let start = std.json.skip_ws(raw, at)
+    match std.json.lex(raw, mut at) {
+        .Number => write_response_number(mut out, std.num.parse_f64_bytes(raw[start..at])?),
+        .Str => write_response_string(mut out, raw[start + 1..at - 1]),
+        .Open => {
+            if response_fallback(layout.fallback, start) {
+                write_response_object_canonical(mut out, raw, mut at, layout)?
+            } else {
+                write_response_object(mut out, raw, mut at, layout)?
+            }
+        },
+        .OpenList => {
             out.push_byte('[')
             let first = true
-            while pull.next_elem_kind()? is .Some(item_kind) {
+            while response_has_item(raw, mut at, ']', first)? {
                 if !first { out.push_byte(',') }
-                write_response_value(mut out, mut pull, item_kind)?
+                write_response_value(mut out, raw, mut at, layout)?
                 first = false
             }
             out.push_byte(']')
         },
-        .Bool | .Null => out.push_bytes(pull.read_raw()?),
+        .True | .False | .Null => out.push_bytes(raw[start..at]),
+        _ => fail std.Malformed { at },
     }
+}
+
+priv fn response_has_item(raw: [u8], mut at: u64, close: u8, first: bool) -> bool fails { std.Malformed } {
+    at = std.json.skip_ws(raw, at)
+    if at == raw.len { fail std.Malformed { at } }
+    if raw[at] == close {
+        at += 1
+        return false
+    }
+    if !first {
+        if raw[at] != ',' { fail std.Malformed { at } }
+        at += 1
+    }
+    true
+}
+
+priv fn response_fallback(offsets: Vec<u64>, at: u64) -> bool {
+    let lo: u64 = 0
+    let hi = offsets.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let offset = offsets[mid]
+        if offset == at { return true }
+        if offset < at { lo = mid + 1 } else { hi = mid }
+    }
+    false
 }
 
 priv fn write_response_number(mut out: std.bytes.Bytes, number: f64) {
@@ -271,7 +309,7 @@ priv fn write_response_string(mut out: std.bytes.Bytes, raw: [u8]) {
 
 priv struct ResponseJsonField {
     key: str,
-    value: std.json.Cursor,
+    value: u64,
     index: u64,
 }
 
@@ -289,63 +327,64 @@ fn property_index(key: [u8]) -> u64 {
     std.num.min(index, not_index)
 }
 
-// Stream small objects already in JavaScript property order. Wider objects,
-// out-of-order indices, escaped keys and possible duplicates use the Cursor
-// canonicalizer.
-priv fn write_response_object(mut out: std.bytes.Bytes, mut pull: std.json.Pull)
-    fails { std.json.Bad, std.Malformed } {
-    pull.enter_object()?
+priv fn response_key(raw: [u8], mut at: u64) -> [u8] fails { std.Malformed } {
+    let start = std.json.skip_ws(raw, at)
+    if !(std.json.lex(raw, mut at) is .Str) { fail std.Malformed { at } }
+    let end = at
+    if !(std.json.lex(raw, mut at) is .Colon) { fail std.Malformed { at } }
+    raw[start + 1..end - 1]
+}
+
+// Small objects already in JavaScript property order keep their raw keys.
+priv fn write_response_object(
+    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, layout: ResponseJsonLayout,
+) fails { std.Malformed } {
     out.push_byte('{')
     let first = true
-    while pull.next_field_key()? is .Some(key) {
+    while response_has_item(raw, mut at, '}', first)? {
         if !first { out.push_byte(',') }
+        let key = response_key(raw, mut at)?
         out.push_byte('"')
         out.push_bytes(key)
         out.push_str("\":")
-        let kind = pull.peek_kind()?
-        write_response_value(mut out, mut pull, kind)?
+        write_response_value(mut out, raw, mut at, layout)?
         first = false
     }
     out.push_byte('}')
 }
 
-@derive(Copy)
-priv enum ResponseFieldMode {
-    Cursor,
-    Subtree,
-}
-
-priv fn write_response_json_cursor(mut out: std.bytes.Bytes, value: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
-    match value.kind()? {
-        .Number => write_response_number(mut out, std.num.parse_f64_bytes(value.raw()?)?),
-        .Str => write_response_string(mut out, value.as_str_raw()?),
-        .Object => write_response_object_cursor(mut out, value, .Cursor)?,
-        .Array => {
-            out.push_byte('[')
-            let items = value
-            let first = true
-            while items.next_elem()? is .Some(item) {
-                if !first { out.push_byte(',') }
-                write_response_json_cursor(mut out, item)?
-                first = false
-            }
-            out.push_byte(']')
-        },
-        .Bool | .Null => out.push_bytes(value.raw()?),
+priv fn skip_response_field(raw: [u8], mut at: u64, spans: Vec<ResponseJsonSpan>) fails { std.Malformed } {
+    let start = std.json.skip_ws(raw, at)
+    if start == raw.len { fail std.Malformed { at } }
+    if raw[start] != '{' && raw[start] != '[' {
+        let _ = std.json.lex(raw, mut at)
+        if at == start { fail std.Malformed { at } }
+        return
     }
+    let lo: u64 = 0
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if spans[mid].start < start { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == spans.len() || spans[lo].start != start { fail std.Malformed { at } }
+    at = spans[lo].end
 }
 
-priv fn write_response_object_cursor(
-    mut out: std.bytes.Bytes, value: std.json.Cursor, field_mode: ResponseFieldMode,
-) fails { std.json.Bad, std.Malformed } {
-    let object = value
+priv fn write_response_object_canonical(
+    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, layout: ResponseJsonLayout,
+) fails { std.Malformed } {
     let fields: Vec<ResponseJsonField> = []
-    while object.next_field()? is .Some(field) {
+    let first = true
+    while response_has_item(raw, mut at, '}', first)? {
+        let key_raw = response_key(raw, mut at)?
         let key_text = std.bytes.Bytes.new()
-        write_response_string(mut key_text, field.key_raw)
+        write_response_string(mut key_text, key_raw)
         let key = key_text.into_str_lossy()
         let index = property_index(key[1..key.len() - 1])
-        fields.push(ResponseJsonField { key: move key, value: field.value, index })
+        fields.push(ResponseJsonField { key: move key, value: at, index })
+        skip_response_field(raw, mut at, layout.fields)?
+        first = false
     }
     // Group duplicate keys without hashing caller-controlled names. As when
     // parsing a JS object, the last value keeps the first key's position.
@@ -374,12 +413,8 @@ priv fn write_response_object_cursor(
         let field = fields[unique[i].1]
         out.push_str(field.key)
         out.push_byte(':')
-        if field_mode is .Subtree {
-            let kind = field.value.kind()?
-            write_response_subtree(mut out, field.value, kind)?
-        } else {
-            write_response_json_cursor(mut out, field.value)?
-        }
+        let value_at = field.value
+        write_response_value(mut out, raw, mut value_at, layout)?
     }
     out.push_byte('}')
 }
