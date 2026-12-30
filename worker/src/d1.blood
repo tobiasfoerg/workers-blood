@@ -719,10 +719,10 @@ impl std.Json for D1Value {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         match x {
             .Null => std.json.put(mut out, mut at, "null"),
-            .Int(number) => std.json.put(mut out, mut at, std.json.encode(number)),
-            .Real(number) => std.json.put(mut out, mut at, std.json.encode(number)),
+            .Int(number) => std.Json.to_json(number, mut out, mut at),
+            .Real(number) => std.Json.to_json(number, mut out, mut at),
             .Text(text) => std.json.put_str(mut out, mut at, text),
-            .Blob(bytes) => std.json.put(mut out, mut at, std.json.encode(bytes)),
+            .Blob(bytes) => std.Json.to_json(bytes, mut out, mut at),
         }
     }
 
