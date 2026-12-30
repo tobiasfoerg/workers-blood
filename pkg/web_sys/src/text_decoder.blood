@@ -128,7 +128,8 @@ pub fn TextDecoder.decode(
             .Utf16Le | .Utf16Be => decode_utf16(mut decoder, input, stream)?,
             .UserDefined => decode_user_defined(input),
             .Replacement => fail .UnsupportedEncoding,
-            .Gbk | .Gb18030 | .Big5 | .EucJp | .Iso2022Jp | .ShiftJis | .EucKr =>
+            .ShiftJis => decode_shift_jis(mut decoder, input, stream)?,
+            .Gbk | .Gb18030 | .Big5 | .EucJp | .Iso2022Jp | .EucKr =>
                 decode_multibyte(mut decoder, input, stream)?,
             encoding => decode_single_byte(encoding, input, fatal)?,
         },

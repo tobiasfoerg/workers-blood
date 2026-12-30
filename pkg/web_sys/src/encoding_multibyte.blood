@@ -426,25 +426,6 @@ priv fn decode_multibyte(
     let replay = DecoderReplay {}
     let at: u64 = 0
     loop {
-        // Shift_JIS maps ASCII bytes directly when no lead byte is pending.
-        // Consume whole runs at once, but leave high bytes and stateful
-        // encodings to the normal decoder so recovery and mode changes remain
-        // byte-for-byte identical.
-        if decoder.encoding_id is .ShiftJis
-            && replay.replay_len == 0
-            && decoder.multibyte.leading == 0
-            && at < input.len()
-            && input[at] < 0x80 {
-            let end = at
-            while end < input.len() && input[end] < 0x80 { end += 1 }
-            let ascii = match try std.bytes.to_str_ascii(input[at..end]) {
-                .Ok(value) => value,
-                .Err(_) => fail .InvalidData,
-            }
-            output.push(ascii)
-            at = end
-            continue
-        }
         let eos = false
         let byte: u8 = 0
         if replay.replay_len > 0 {
@@ -467,6 +448,71 @@ priv fn decode_multibyte(
             .EucKr => step_euc_kr(mut decoder.multibyte, byte, eos),
             _ => fail .UnsupportedEncoding,
         }
+        match action {
+            .Continue => {}
+            .Finished => break,
+            .Emit(scalar) => std.text.push_scalar(mut output, scalar),
+            .EmitPair(first, second) => {
+                std.text.push_scalar(mut output, first)
+                std.text.push_scalar(mut output, second)
+            },
+            .Error => append_decode_error(mut output, fatal)?,
+            .ErrorRestore1(a) => {
+                append_decode_error(mut output, fatal)?
+                restore_replay(mut replay, 1, a, 0, 0)
+            },
+            .ErrorRestore2(a, b) => {
+                append_decode_error(mut output, fatal)?
+                restore_replay(mut replay, 2, a, b, 0)
+            },
+            .ErrorRestore3(a, b, c) => {
+                append_decode_error(mut output, fatal)?
+                restore_replay(mut replay, 3, a, b, c)
+            },
+        }
+    }
+    output
+}
+
+priv fn decode_shift_jis(
+    mut decoder: TextDecoder, input: [u8], stream: bool,
+) -> str fails { TextDecoderError } {
+    let output = std.text.with_capacity(input.len())
+    let fatal = decoder.fatal()
+    let replay = DecoderReplay {}
+    let at: u64 = 0
+    loop {
+        if replay.replay_len == 0
+            && decoder.multibyte.leading == 0
+            && at < input.len()
+            && input[at] < 0x80 {
+            // Find the next non-ASCII byte with the std byte primitive rather
+            // than scanning each scalar in Blood. Keep short runs in the
+            // decoder loop to avoid a temporary string for tiny fragments.
+            let end = std.bytes.find_non_ascii(input, at, input.len())
+            if end - at >= 8 {
+                let ascii = match try std.bytes.to_str_ascii(input[at..end]) {
+                    .Ok(value) => value,
+                    .Err(_) => fail .InvalidData,
+                }
+                output.push(ascii)
+                at = end
+                continue
+            }
+        }
+        let eos = false
+        let byte: u8 = 0
+        if replay.replay_len > 0 {
+            byte = pop_replay(mut replay)
+        } else if at < input.len() {
+            byte = input[at]
+            at += 1
+        } else if stream {
+            break
+        } else {
+            eos = true
+        }
+        let action = step_shift_jis(mut decoder.multibyte, byte, eos)
         match action {
             .Continue => {}
             .Finished => break,
