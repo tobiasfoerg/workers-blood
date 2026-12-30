@@ -20,6 +20,12 @@ pub fn host_signal(aborted: bool) -> AbortSignal {
     if aborted { AbortSignal.abort() } else { AbortSignal {} }
 }
 
+// Transfer an owned response's private header pairs to the Worker metadata encoder without cloning.
+pub fn take_header_pairs(move headers: Headers) -> Vec<(str, str)> {
+    let Headers { pairs, .. } = move headers
+    pairs
+}
+
 // Host responses have immutable headers, including conditional and range hits.
 pub fn host_response(status: u16, status_text: str, url: str, pairs: Vec<Vec<str>>, bytes: [u8], present: bool, invocation: u64, source: u32) -> Option<Response> {
     let headers = Headers {}
