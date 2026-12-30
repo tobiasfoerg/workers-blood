@@ -162,7 +162,15 @@ priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str
             continue
         }
         if trailing_surrogate {
-            append_utf16_error(mut output, fatal)?
+            if fatal { fail .InvalidData }
+            let high_byte_offset: u64 = if big_endian { 0 } else { 1 }
+            // A second consecutive low surrogate is another lone surrogate.
+            if n - at >= 2 && (input[at + high_byte_offset] & 0xfc) == 0xdc {
+                output.push_str("��")
+                at += 2
+            } else {
+                output.push_str("�")
+            }
         } else if unit != 0xfeff || decoder.bom_seen || keep_bom {
             let _ = output.push_scalar(unit)
         }

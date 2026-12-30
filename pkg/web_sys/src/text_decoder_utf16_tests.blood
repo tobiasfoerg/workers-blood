@@ -239,3 +239,37 @@ test "UTF-16 empty flush of pending input does not allocate" {
         }
     }
 }
+
+test "UTF-16 adjacent lone lows are separate errors across chunks and an odd tail" {
+    let ascii = std.text.repeat("A\u{0}Z\u{7F}", 133)
+    for (label, big_endian) in [("utf-16le", false), ("utf-16be", true)] {
+        let pair = utf16_test_bytes("🌍", big_endian)
+        let low = pair.view_of()[2..4]
+        let body = utf16_test_bytes(ascii, big_endian)
+        let input = utf16_test_bytes(ascii, big_endian)
+        input.push_bytes(low)
+        input.push_bytes(low)
+        input.push_bytes(pair.view_of())
+        for _i in 0..3 { input.push_bytes(low) }
+        input.push_bytes(body.view_of())
+        input.push_bytes(low)
+        input.push_bytes(low)
+        let expected = "${ascii}��🌍���${ascii}��"
+        let bytes = input.view_of()
+        let d = TextDecoder.new(label)?
+        for end in [bytes.len(), bytes.len() - 1] {
+            assert d.decode(bytes[0..end])? == expected
+            for split in [body.len() + 1, body.len() + 2, body.len() + 3, body.len() + 5, end - 2] {
+                let first = d.decode(bytes[0..split], true)?
+                let rest = d.decode(bytes[split..end], true)?
+                let flush = d.decode()?
+                assert "$first$rest$flush" == expected
+            }
+        }
+
+        let fatal = TextDecoder.new(label, TextDecoderOptions { fatal: true })?
+        assert fatal.decode(bytes[0..body.len() + 1], true)? == ascii
+        assert (try fatal.decode(bytes[body.len() + 1..body.len() + 2], true)).err() is .Some(.InvalidData)
+        assert fatal.decode(pair)? == "🌍"
+    }
+}
