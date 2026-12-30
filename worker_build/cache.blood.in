@@ -120,13 +120,9 @@ priv fn pack_operation(state: [u8], command: str, move payload: Option<Vec<u8>>,
     packet.push_u32_le(state.len.to_u32())
     packet.push_bytes(state)
     packet.push_str(command)
-    let (body, present) = match move payload {
-        .None => (Vec.new<u8>(), false),
-        .Some(data) => (move data, true),
-    }
-    length = if present { body.len().to_u32() } else { 0 }
+    if payload is .Some(data) { length = data.len().to_u32() } else { length = 0 }
     init_length = packet.len().to_u32()
-    std.hot.box_new(Reply { body: move body, present, init: std.bytes.Bytes.into_vec(move packet) })
+    std.hot.box_new(Reply { body: move payload, init: std.bytes.Bytes.into_vec(move packet) })
 }
 
 @derive(std.Json)

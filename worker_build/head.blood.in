@@ -18,7 +18,7 @@ priv fn body_state(state: APP.State, limit: u32, kind: u32, invocation: u64, hea
     length = 0
     flags = kind
     init_length = packet.len().to_u32()
-    std.hot.box_new(Reply { body: Vec.new<u8>(), present: false, init: std.bytes.Bytes.into_vec(move packet) })
+    std.hot.box_new(Reply { body: .None, init: std.bytes.Bytes.into_vec(move packet) })
 }
 
 priv fn finish_plan(move plan: worker.BodyPlan<APP.State>, invocation: u64, head_only: bool,

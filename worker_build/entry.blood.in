@@ -67,10 +67,7 @@ BACKGROUND_HANDLER
 CONSOLE_LAYER
 
 priv struct Reply {
-    // Keep the large body flat: matching an Option<Vec<u8>> during each read
-    // would copy the enum payload before the chunk was visited.
-    body: Vec<u8>,
-    present: bool,
+    body: Option<Vec<u8>>,
     init: Vec<u8>,
 }
 
@@ -161,13 +158,9 @@ priv fn finish_response(move response: worker.Response, invocation: u64, head_on
     if mode == 16 { return 0 }
     flags = mode
     if head_only && mode == 0 { payload = .None }
-    let (body, present) = match move payload {
-        .None => (Vec.new<u8>(), false),
-        .Some(data) => (move data, true),
-    }
-    length = if present { body.len().to_u32() } else { 0 }
+    if payload is .Some(data) { length = data.len().to_u32() } else { length = 0 }
     init_length = init.len().to_u32()
-    std.hot.box_new(Reply { body: move body, present, init: std.bytes.of_str(init) })
+    std.hot.box_new(Reply { body: move payload, init: std.bytes.of_str(init) })
 }
 
 @export("worker_pull")
@@ -176,26 +169,33 @@ pub fn pull(previous: [u8], bytes: [u8], done: bool, cancelled: bool, mut length
 }
 
 @export("worker_read")
-pub fn read(handle: u64, mut out: [u8], mut init: [u8]) -> u32 {
-    std.hot.with_box_mut<Reply, u32>(handle) { response =>
-        if out.len() != response.body.len() || init.len() != response.init.len() { return 0 }
+pub fn read(handle: u64, mut out: [u8], mut init: [u8]) -> bool {
+    std.hot.with_box_mut<Reply, bool>(handle) { response =>
         for i in 0..response.init.len() { init[i] = response.init[i] }
-        for i in 0..response.body.len() { out[i] = response.body[i] }
-        if response.present { 2 } else { 1 }
+        if response.body is .Some(bytes) {
+            for i in 0..bytes.len() { out[i] = bytes[i] }
+            true
+        } else {
+            false
+        }
     }
 }
 
 @export("worker_read_chunk")
 pub fn read_chunk(handle: u64, offset: u32, mut out: [u8], mut init: [u8], include_init: bool) -> bool {
     std.hot.with_box_mut<Reply, bool>(handle) { response =>
-        let start = offset.to_u64()
-        if !response.present || start > response.body.len() || out.len() > response.body.len() - start { return false }
         if include_init {
             if init.len() != response.init.len() { return false }
             for i in 0..response.init.len() { init[i] = response.init[i] }
         }
-        for i in 0..out.len() { out[i] = response.body[start + i] }
-        true
+        if response.body is .Some(bytes) {
+            let start = offset.to_u64()
+            if start > bytes.len() || out.len() > bytes.len() - start { return false }
+            for i in 0..out.len() { out[i] = bytes[start + i] }
+            true
+        } else {
+            false
+        }
     }
 }
 

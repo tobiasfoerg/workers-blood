@@ -263,10 +263,9 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
       const capacity = Math.max(1, length + extra);
       const output = allocate(capacity);
       try {
-        const status = wasm.worker_read(handle, output, length, output + length, extra);
-        if (status === 0) throw new TypeError("Invalid buffered response read");
+        const present = wasm.worker_read(handle, output, length, output + length, extra);
         const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
-        return { body: status === 2 ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
+        return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
       } finally {
         wasm.blood_free(output, capacity);
       }
