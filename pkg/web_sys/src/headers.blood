@@ -363,20 +363,10 @@ pub fn Headers.raw_entries(h: Headers) -> Vec<(str, str)> {
 
 /// Returns sorted, combined `(name, value)` pairs, keeping each `Set-Cookie` separate.
 pub fn Headers.entries(h: Headers) -> Vec<(str, str)> {
-    let sorted = h.pairs.clone()
-    sorted.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering {
-        std.Ord.cmp(a.0, b.0)
+    let out: Vec<(str, str)> = Vec.with_capacity(h.pairs.len())
+    h.for_each(|value: str, name: str| -> () {
+        out.push((name.clone(), value.clone()))
     })
-    let out: Vec<(str, str)> = Vec.with_capacity(sorted.len())
-    for pair in sorted {
-        let n = out.len()
-        if n > 0 && pair.0 != "set-cookie" && out[n - 1].0 == pair.0 {
-            out[n - 1].1.push(", ")
-            out[n - 1].1.push(pair.1)
-        } else {
-            out.push(pair.clone())
-        }
-    }
     out
 }
 
@@ -388,13 +378,47 @@ pub fn Headers.keys(h: Headers) -> Vec<str> {
 
 pub fn Headers.values(h: Headers) -> Vec<str> {
     let out: Vec<str> = Vec.with_capacity(h.pairs.len())
-    for pair in h.entries() { out.push(pair.1.clone()) }
+    h.for_each(|value: str, name: str| -> () {
+        let _ = name
+        out.push(value.clone())
+    })
     out
 }
 
 /// Calls `f(value, name)` for each sorted, combined header pair.
 pub fn Headers.for_each(h: Headers, f: (str, str) -> () fails E) fails E {
-    for pair in h.entries() { f(pair.1, pair.0)? }
+    let n = h.pairs.len()
+    if n == 0 { return }
+    if n == 1 {
+        f(h.pairs[0].1, h.pairs[0].0)?
+        return
+    }
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { order.push(i) }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        std.Ord.cmp(h.pairs[a].0, h.pairs[b].0)
+    })
+    let at = 0
+    while at < n {
+        let first = order[at]
+        let name = h.pairs[first].0
+        if name == "set-cookie" || at + 1 == n || h.pairs[order[at + 1]].0 != name {
+            f(h.pairs[first].1, name)?
+            at += 1
+            continue
+        }
+        let next = at + 1
+        while next < n && h.pairs[order[next]].0 == name { next += 1 }
+        let value = h.pairs[first].1.clone()
+        let j = at + 1
+        while j < next {
+            value.push(", ")
+            value.push(h.pairs[order[j]].1)
+            j += 1
+        }
+        f(value, name)?
+        at = next
+    }
 }
 
 /// Freezes the header list so later mutations fail with [[HeaderError.Immutable]].
