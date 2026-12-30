@@ -49,12 +49,33 @@ pub fn Response.try_clone(r: Response) -> Response fails { BodyError } {
     }
 }
 
+priv fn valid_status_text(text: str) -> bool {
+    // In valid UTF-8, code points above U+00FF have a leading byte above 0xC3.
+    // Latin-1 multibyte sequences cannot contain ASCII controls or DEL.
+    let bytes: [u8] = text
+    let n = text.len()
+    let i: u64 = 0
+    if n >= 32 {
+        let space = std.simd.u8x32.splat(' ')
+        let tab = std.simd.u8x32.splat('\t')
+        let del = std.simd.u8x32.splat(0x7F)
+        let max = std.simd.u8x32.splat(0xC3)
+        while i + 32 <= n {
+            let v = std.simd.u8x32.load(bytes, i)
+            if (((v < space) & (v != tab)) | (v == del) | (v > max)).any() { return false }
+            i += 32
+        }
+    }
+    for b in bytes[i..n] {
+        if (b < ' ' && b != '\t') || b == 0x7F || b > 0xC3 { return false }
+    }
+    true
+}
+
 priv fn make_response(move body: BufferedBody, move init: ResponseInit, mime: str, worker: bool) -> Response fails { ResponseError } {
     let ResponseInit { status, status_text, headers: source } = move init
     if status < 200 || status > 599 { fail .InvalidStatus(status) }
-    for c in status_text.chars() {
-        if (c < 32 && c != '\t') || c == 127 || c > 255 { fail .InvalidStatusText }
-    }
+    if !valid_status_text(status_text) { fail .InvalidStatusText }
     if (status == 204 || status == 205 || status == 304) && !body.is_null() {
         fail .BodyNotAllowed(status)
     }
