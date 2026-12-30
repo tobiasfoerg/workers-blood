@@ -5,11 +5,21 @@ pub fn URL.set_pathname(mut url: URL, value: str) {
     if url.opaque_path() { return }
 
     let special = url_special(url.inner.scheme)
+    let file = url.inner.scheme == "file"
+    // A leading slash after the fixed authority starts the path, even for //.
+    // The parser strips tabs/newlines and the final '?' prevents trailing trim.
+    if special && !file && value.starts_with("/") && !value.contains("?") && !value.contains("#")
+        && (try std.url.parse("https://path.invalid${value}?")) is .Ok(parsed) {
+        url.inner.path = move parsed.path
+        url.refresh()
+        return
+    }
+
     let input = url_strip_tabs(value)
     if input.is_empty() && !special && url.has_authority() {
         url.inner.path = ""
     } else {
-        let base = if url.inner.scheme == "file" { "file://path.invalid/" }
+        let base = if file { "file://path.invalid/" }
             else if special { "https://path.invalid/" }
             else { "path://path.invalid/" }
         let path = input.replace("?", "%3F").replace("#", "%23")
