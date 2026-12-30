@@ -134,10 +134,8 @@ priv fn parse_mime(raw: str, a: u64, b: u64) -> Option<ParsedMime> {
     while last > first && is_http_ws(bytes[last - 1]) { last -= 1 }
     let input: view str = raw[first..last]
     let n = input.len()
-    let pos = 0
-    while pos < n && input.byte(pos) != '/' { pos += 1 }
-    if pos == 0 || !valid_name(input[0..pos]) { return .None }
-    if pos >= n { return .None }
+    let pos = std.bytes.find_byte(bytes, first, last, '/') - first
+    if pos == n || !valid_name(input[0..pos]) { return .None }
     pos += 1
     let subtype_start = pos
     while pos < n && input.byte(pos) != ';' { pos += 1 }

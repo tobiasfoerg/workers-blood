@@ -193,6 +193,21 @@ test "blob MIME extraction skips wildcard and unparsable list members" {
     assert invalid.blob()?.type_.is_empty()
 }
 
+test "blob MIME extraction skips long malformed members without losing quoted commas or charset" {
+    let junk = ""
+    for _ in 0..256 { junk.push("0123456789abcdef") }
+    let quoted = "note=\"café, \\\"x\\\\\""
+    let response = Response.new(.Bytes([0, 255]), ResponseInit {
+        headers: Headers.new([(
+            "Content-Type",
+            "Text/Plain;charset=MiXeD, ${junk} \"ignore, application/json, end\", text/plain;${quoted}, ${junk}",
+        )])?,
+    })?
+    let blob = response.blob()?
+    assert blob.type_() == "text/plain;${quoted};charset=MiXeD"
+    assert blob.bytes() == [0, 255]
+}
+
 test "discarded MIME parameter values do not allocate their bytes" {
     let raw = "text/plain;note=first;NOTE=\""
     for _ in 0..6554 { raw.push("0123456789") }
