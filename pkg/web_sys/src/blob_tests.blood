@@ -15,6 +15,28 @@ layer TestFileClock: FileClock {
     fn now_ms() -> i64 { 1736179000123 }
 }
 
+test "native Blob and File endings preserve Unicode and binary parts byte for byte" {
+    let parts: Vec<BlobPart> = [
+        .Text("é\n🌍"), .Text("tail\r"), .Text("\nleft\r\nright\r\r"), .Text(""),
+        .Bytes([13, 10, 0]), .Blob(Blob.new([13])), .File(file_from_mime([10], "nested.bin", "")),
+    ]
+    let raw = std.bytes.of_str("é\n🌍tail\r\nleft\r\nright\r\r\r\n\u{0}\r\n")
+    let normalized = std.bytes.of_str(if std.os.windows() {
+        "é\r\n🌍tail\r\n\r\nleft\r\nright\r\n\r\n\r\n\u{0}\r\n"
+    } else {
+        "é\n🌍tail\n\nleft\nright\n\n\r\n\u{0}\r\n"
+    })
+    assert Blob.from_parts(parts).bytes() == raw
+    assert Blob.from_parts(parts, "", .Native).bytes() == normalized
+    provide { TestFileClock } {
+        let file = File.from_parts(parts, "joined.bin", "APPLICATION/OCTET-STREAM", .None, .Native)
+        assert file.bytes() == normalized
+        assert file.name() == "joined.bin"
+        assert file.type_() == "application/octet-stream"
+        assert file.last_modified() == 1736179000123
+    }
+}
+
 test "File clock distinguishes an omitted timestamp from explicit epoch zero" {
     provide { TestFileClock } {
         assert File.new([], "current").last_modified() == 1736179000123
