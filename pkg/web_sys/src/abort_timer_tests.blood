@@ -128,3 +128,36 @@ test "host handoffs retain request and timer sources without giving live locals 
         }
     }
 }
+
+test "a large timeout handoff keeps independent deadlines until host cleanup" {
+    provide { TestAbortTimer } {
+        let scope = AbortScope.new()
+        defer scope.close()
+        let local = scope.controller()
+        defer local.close()
+        let sources: Vec<AbortSignal> = [local.signal.clone()]
+        let ids: Vec<u64> = []
+        for _ in 0..384 {
+            let timer = AbortSignal.timeout(0)
+            ids.push(timer.timer_ids()[0])
+            sources.push(move timer)
+        }
+        let all = AbortSignal.any(sources).for_host()
+        let last = sources[sources.len() - 1].clone()
+        assert all.timer_ids() == ids
+
+        local.abort("cancelled locally")
+        fire_timeout(ids[1])
+        fire_timeout(ids[0])
+        assert all.timed_out()
+        assert all.timer_ids().is_empty()
+        assert !last.aborted()
+        let settled = all.for_host()
+        for id in ids { release_timeout(id) }
+        fire_timeout(ids[ids.len() - 1])
+        assert last.reason() == .Some("AbortError")
+        assert !last.timed_out()
+        assert settled.reason() == .Some("TimeoutError")
+        assert settled.timed_out()
+    }
+}

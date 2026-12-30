@@ -124,7 +124,8 @@ const wasm = new WebAssembly.Instance(module, {
     blood_abort_schedule(milliseconds, id) {
       const scope = invocations.size === 1 && invocations.values().next().value;
       if (!scope?.timers) throw new TypeError("Abort timer outside a Fetch turn");
-      const timer = { controller: new AbortController(), id };
+      // Only outbound fetches need host callbacks; Wasm owns the public signal.
+      const timer = { id, listeners: undefined, fired: false };
       scope.timers.set(BigInt.asUintN(64, id).toString(), timer);
       // Avoid narrowing a long timeout to a signed 32-bit delay.
       function arm(remaining) {
@@ -133,7 +134,11 @@ const wasm = new WebAssembly.Instance(module, {
           if (!scope.timers) return;
           if (remaining > delay) return arm(remaining - delay);
           if (!retired) inScope(scope.id, scope, () => wasm.worker_abort_timer(id));
-          timer.controller.abort(new DOMException("Operation timed out", "TimeoutError"));
+          timer.fired = true;
+          if (timer.listeners) {
+            for (const expire of timer.listeners) expire();
+            timer.listeners = undefined;
+          }
         }, Number(delay));
       }
       arm(BigInt.asUintN(64, milliseconds));
@@ -648,7 +653,10 @@ async function outbound(op, body, scope, original) {
   };
   let sending = false, input, transferred = false;
   function detach() {
-    for (const source of timers) source.removeEventListener("abort", expire);
+    for (const timer of timers) {
+      const listeners = timer.listeners;
+      if (listeners?.delete(expire) && !listeners.size) timer.listeners = undefined;
+    }
     signal?.removeEventListener("abort", abort);
     scope.transfers.delete(detach);
     if (scope.handedOff && !scope.transfers.size && scope.timers) {
@@ -659,10 +667,9 @@ async function outbound(op, body, scope, original) {
     for (const id of op.timer_ids) {
       const timer = scope.timers.get(id);
       if (!timer) return { code: cacheCode.invalid };
-      const source = timer.controller.signal;
-      if (source.aborted) return { code: cacheCode.timeout };
-      source.addEventListener("abort", expire, { once: true });
-      timers.push(source);
+      if (timer.fired) return { code: cacheCode.timeout };
+      (timer.listeners ??= new Set()).add(expire);
+      timers.push(timer);
     }
     const url = new URL(op.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
@@ -1489,10 +1496,10 @@ async function handle(request, env, ctx, trace) {
     } finally {
       // Only a transferred subrequest may keep its deadline through EOF.
       scope.handedOff = true;
-      if (scope.timers && !scope.transfers.size) {
+      if (!stream) releaseSources(scope);
+      else if (scope.timers && !scope.transfers.size) {
         for (const timer of scope.timers.values()) clearTimeout(timer.handle);
       }
-      if (!stream) releaseSources(scope);
 // @readers
       scope.nativeTrace?.end("error");
       closeStreams(scope);
