@@ -206,6 +206,14 @@ test "Response.json root grouping preserves escaped, index, duplicate, and mixed
     assert Response.json_worker(raw)?.text()? == raw.text
 }
 
+test "Response.json discards a duplicate root payload without per-object allocations" {
+    let rows = eligible_long_key_rows(16)
+    let text = "{\"payload\":$rows,\"other\":1,\"payload\":0}"
+    let raw = ResponseJsonRaw { text: text.clone() }
+    render_with_budget(raw)?
+    assert Response.json(raw)?.text()? == r#"{"payload":0,"other":1}"#
+}
+
 test "Response.json discards fallback rows in a duplicate root payload without per-object allocations" {
     let rows = "["
     for i in 0..1024 {
@@ -361,6 +369,49 @@ test "Response.json renders a deep unary chain without allocating per wrapper" {
     let expected = "[$want,null,{}]"
     assert render_deep_chain_with_budget(raw)? == expected
     assert render_deep_chain_with_budget(raw)? == expected
+}
+
+test "Response.json renders eligible deep items after consecutive near misses" {
+    let chain = r#"{"2":2,"1":1}"#
+    let want_chain = r#"{"1":1,"2":2}"#
+    let near = "[$chain,false]"
+    let want_near = "[$want_chain,false]"
+    for _ in 0..16 {
+        chain = "[{\"nest\":$chain}]"
+        want_chain = "[{\"nest\":$want_chain}]"
+        near = "[{\"nest\":$near}]"
+        want_near = "[{\"nest\":$want_near}]"
+    }
+    let text = "[$chain"
+    let want = "[$want_chain"
+    for _ in 0..9 {
+        text.push(",$near")
+        want.push(",$want_near")
+    }
+    for _ in 0..8 {
+        text.push(",$chain")
+        want.push(",$want_chain")
+    }
+    text.push("]")
+    want.push("]")
+    let raw = ResponseJsonRaw { text }
+    assert Response.json(raw)?.text()? == want
+    assert Response.json(raw)?.text()? == want
+}
+
+test "Response.json enforces maximum depth for compact and whitespace-padded unary items" {
+    let compact = r#"{"2":2,"1":1}"#
+    let spaced = "{ \"2\" : 2, \"1\" : 1 }"
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..(std.json.MAX_DEPTH - 2) / 2 {
+        compact = "[{\"nest\":$compact}]"
+        spaced = "[ { \"nest\" : $spaced } ]"
+        want = "[{\"nest\":$want}]"
+    }
+    for text in ["[$compact]", " [ \n$compact \t ] ", " [ \n$spaced \t ] "] {
+        assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == "[$want]"
+        assert (try Response.json(ResponseJsonRaw { text: "[$text]" })).err() is .Some(.InvalidJson)
+    }
 }
 
 test "Response.json falls back when a validated deep item exceeds the probe prefix" {
