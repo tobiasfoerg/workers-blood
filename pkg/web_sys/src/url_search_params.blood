@@ -19,6 +19,31 @@ priv fn decode_form_part(raw: [u8]) -> str {
     if first_escape == raw.len() && raw.len() <= 64 {
         return std.text.from_utf8_lossy(raw)
     }
+    // Escaped short fields can decode into a bounded local buffer. Their
+    // decoded length cannot exceed the raw length, and lossy UTF-8 conversion
+    // preserves the same replacement behavior as the heap-backed path.
+    if raw.len() <= 64 {
+        let scratch: [u8; 64] = [0; 64]
+        let length: u64 = 0
+        let i: u64 = 0
+        while i < raw.len() {
+            let b = raw[i]
+            if b == '%' && i + 2 < raw.len() {
+                if std.enc.hex_nibble(raw[i + 1]) is .Some(high) {
+                    if std.enc.hex_nibble(raw[i + 2]) is .Some(low) {
+                        scratch[length] = high * 16 + low
+                        length += 1
+                        i += 3
+                        continue
+                    }
+                }
+            }
+            scratch[length] = if b == '+' { ' ' } else { b }
+            length += 1
+            i += 1
+        }
+        return std.text.from_utf8_lossy(scratch[0..length])
+    }
     // Reserve based on input length and validate after all byte substitutions.
     let bytes = std.bytes.Bytes.with_capacity(raw.len())
     bytes.push_bytes(raw[0..first_escape])
