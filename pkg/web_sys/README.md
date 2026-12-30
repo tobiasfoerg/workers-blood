@@ -319,6 +319,34 @@ blood test pkg/web_sys --engine native
 blood test pkg/web_sys --engine native --release
 ```
 
+### Test invocation metadata
+
+Fetch, body and resume turns use the same frame reader. Run the reader and the
+generated invocation scope with the real `Context.props` and `Context.version`
+accessors in a disposable copy. From the repository root:
+
+```sh
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/invocation.XXXXXX")
+mkdir -p "$scratch/pkg"
+cp -R worker "$scratch/worker"
+cp -R pkg/web_sys "$scratch/pkg/web_sys"
+sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
+  > "$scratch/workspace.blood"
+{
+  printf 'namespace worker\n\n'
+  sed -n '/^pub fn with_invocation</,/^}$/p' worker_build/src/bundle.blood
+  sed -n '/^priv struct Metadata {$/,/^}$/p; /^priv fn read_metadata(/,/^}$/p' \
+    worker_build/entry.blood.in
+} > "$scratch/worker/src/invocation.blood"
+cp pkg/web_sys/fixtures/invocation_metadata_tests.blood.in \
+  "$scratch/worker/src/invocation_metadata_tests.blood"
+(
+  cd "$scratch"
+  blood test worker/src/invocation_metadata_tests.blood --engine native
+  blood test worker/src/invocation_metadata_tests.blood --engine native --release
+)
+```
+
 ### Reproduce the IDNA differential
 
 The checked-in `fixtures/idna_tests.blood.in` compares the WPT `IdnaTestV2`
