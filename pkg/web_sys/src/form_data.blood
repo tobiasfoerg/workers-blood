@@ -302,33 +302,52 @@ priv fn choose_boundary(f: FormData) -> str {
     boundary_for(counter)
 }
 
-priv fn append_escaped_name(mut out: std.bytes.Bytes, value: str, normalize_newlines: bool) {
+priv fn append_escaped_name_range(mut out: std.bytes.Bytes, value: [u8], normalize_newlines: bool, start: u64, end: u64) -> u64 {
     let n = value.len()
-    let i: u64 = 0
-    while i < n {
-        let c = value.byte(i)
-        if c == 13 {
-            out.push_bytes([37, 48, 68])
-            if normalize_newlines {
-                out.push_bytes([37, 48, 65])
-                if i + 1 < n && value.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+    let i = start
+    while i < end {
+        let c = value[i]
+        i += 1
+        if c == '\r' {
+            // CRLF has the same wire representation in names and filenames.
+            let crlf = i < n && value[i] == '\n'
+            if crlf || normalize_newlines {
+                out.push_bytes(['%', '0', 'D', '%', '0', 'A'])
             } else {
-                i += 1
+                out.push_bytes(['%', '0', 'D'])
             }
-        } else if c == 10 {
+            if crlf { i += 1 }
+        } else if c == '\n' {
             if normalize_newlines {
-                out.push_bytes([37, 48, 68, 37, 48, 65])
+                out.push_bytes(['%', '0', 'D', '%', '0', 'A'])
             } else {
-                out.push_bytes([37, 48, 65])
+                out.push_bytes(['%', '0', 'A'])
             }
-            i += 1
-        } else if c == 34 {
-            out.push_bytes([37, 50, 50])
-            i += 1
+        } else if c == '"' {
+            out.push_bytes(['%', '2', '2'])
         } else {
             out.push_byte(c)
-            i += 1
         }
+    }
+    i
+}
+
+priv fn append_escaped_name(mut out: std.bytes.Bytes, value: str, normalize_newlines: bool) {
+    let data: [u8] = value
+    let n = data.len()
+    // At least n bytes will be written, even if none need escaping.
+    if n >= 4096 { out.reserve(n) }
+    let i: u64 = 0
+    while i < n {
+        let escape = std.bytes.find_byte3(data, i, n, '\r', '\n', '"')
+        out.push_bytes(data[i..escape])
+        if escape == n { return }
+        // After a long literal run, resume scanning soon. Otherwise, batch
+        // nearby escapes so dense input stays on the scalar path.
+        let window: u64 = if escape - i >= 32 { 4 } else { 128 }
+        let end = escape + std.num.min(window, n - escape)
+        // A CRLF can cross the end of the scalar window.
+        i = append_escaped_name_range(mut out, data, normalize_newlines, escape, end)
     }
 }
 
