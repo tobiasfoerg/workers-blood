@@ -11,15 +11,7 @@ pub struct URL {
 
 /// Parses `input`, resolving it against `base` when supplied.
 pub fn URL.new(input: str, base: Option<str> = .None) -> URL fails { std.Malformed } {
-    let parsed = match base {
-        .None => parse_url(input)?,
-        .Some(base_url) => {
-            let parsed_base = parse_url(base_url)?
-            let resolved = parsed_base.resolve(input)?
-            url_idna_validate_authority(input, resolved, parsed_base.scheme)?
-            resolved
-        },
-    }
+    let parsed = url_parse_with_base(input, base)?
     let authority = parsed.text.starts_with("${parsed.scheme}://")
     let params = match parsed.query {
         .Some(query) => query_list(query),
@@ -29,6 +21,18 @@ pub fn URL.new(input: str, base: Option<str> = .None) -> URL fails { std.Malform
     let url = URL { inner: move parsed, authority, params: move params }
     url.refresh()
     url
+}
+
+priv fn url_parse_with_base(input: str, base: Option<str>) -> std.url.Url fails { std.Malformed } {
+    match base {
+        .None => parse_url(input)?,
+        .Some(base_url) => {
+            let parsed_base = parse_url(base_url)?
+            let resolved = parsed_base.resolve(input)?
+            url_idna_validate_authority(input, resolved, parsed_base.scheme)?
+            resolved
+        },
+    }
 }
 
 // Shared by the URL and Fetch constructors.
@@ -87,7 +91,7 @@ pub fn URL.parse(input: str, base: Option<str> = .None) -> Option<URL> {
 
 /// Whether `input` parses against `base`.
 pub fn URL.can_parse(input: str, base: Option<str> = .None) -> bool {
-    URL.parse(input, base).is_some()
+    (try url_parse_with_base(input, base)).is_ok()
 }
 
 /// Canonical serialized URL.
