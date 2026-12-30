@@ -90,6 +90,32 @@ test "Response.json handles numeric edge tokens, escaped keys, and streamed surr
     assert Response.json(surrogate)?.text()? == r#"[{"a":"\udead","b":1}]"#
 }
 
+test "Response.json validates compact integer arrays at every SIMD boundary" {
+    for alignment in 0..16 {
+        let prefix = "["
+        // Include enough values to use the bulk path. Each additional digit
+        // moves the token under test one position in the vector block.
+        for _ in 0..150 { prefix.push("0,") }
+        prefix.push("1")
+        for _ in 0..alignment { prefix.push("2") }
+        prefix.push(",")
+
+        let compact = "${prefix}0,8999999999999999,21]"
+        assert Response.json(ResponseJsonRaw { text: compact.clone() })?.text()? == compact
+        let wrapped = "{\"values\":$compact}"
+        assert Response.json(ResponseJsonRaw { text: wrapped.clone() })?.text()? == wrapped
+
+        let exact = "${prefix}9007199254740991,9007199254740993,-0,-123.45000000,1.250,1e-6,1e-7,1e21,1e999]"
+        let expected = "${prefix}9007199254740991,9007199254740992,0,-123.45,1.25,0.000001,1e-7,1e+21,null]"
+        assert Response.json(ResponseJsonRaw { text: exact.clone() })?.text()? == expected
+        assert Response.json_worker(ResponseJsonRaw { text: exact.clone() })?.text()? == exact
+
+        for invalid in ["01,4]", ",4]", "1,]", "0x1]", "1 2]"] {
+            assert (try Response.json(ResponseJsonRaw { text: "$prefix$invalid" })).err() is .Some(.InvalidJson)
+        }
+    }
+}
+
 test "Response.json filters escaped keys before duplicate selection" {
     let duplicate = ResponseJsonRaw { text: r#"[{"a":1,"\u0061":2}]"# }
     assert Response.json(duplicate)?.text()? == r#"[{"a":2}]"#
