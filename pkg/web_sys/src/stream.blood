@@ -19,6 +19,7 @@ pub struct ReadableStream {
     priv transform_id: u64 = 0,
     priv exact_length: Option<u64> = .None,
     priv decode_output: bool = false,
+    priv decoded_length: std.cell.Cell<Option<u64>> = std.cell.Cell.new(.None),
     priv local: Option<Vec<u8>> = .None,
     priv cursor: ByteCursor = ByteCursor {},
     priv text: bool = false,
@@ -44,7 +45,7 @@ pub fn ReadableStream.with_length(move source: ReadableStream, length: u64) -> R
 /// Output bytes, after any decoding or transform, when known.
 pub fn ReadableStream.length(source: ReadableStream) -> Option<u64> {
     if source.local.is_none() { return source.exact_length }
-    if source.text { return .Some(source.remaining_text().len()) }
+    if source.text { return .Some(source.remaining_text_length()) }
     .Some(source.remaining().len())
 }
 
@@ -151,6 +152,39 @@ fn ReadableStream.remaining_text(source: ReadableStream) -> str {
     else { std.text.from_utf8_lossy(source.remaining()) }
 }
 
+// Exact byte length of lossy UTF-8 decoding, without allocating. Each malformed
+// maximal subpart decodes to one three-byte replacement character.
+priv fn lossy_utf8_length(bytes: [u8]) -> u64 {
+    let out = bytes.len()
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        let tail = bytes[pos..bytes.len()]
+        try {
+            std.bytes.validate_utf8(tail)?
+            return out
+        } catch {
+            std.Malformed { at } => {
+                let err = std.num.min(at, tail.len())
+                let bad_start = std.bytes.utf8_rewind_incomplete(tail, err)
+                let bad_end = std.num.max(err, bad_start + 1)
+                out += 3 - (bad_end - bad_start)
+                pos += bad_end
+            }
+        }
+    }
+    out
+}
+
+priv fn ReadableStream.remaining_text_length(source: ReadableStream) -> u64 {
+    let cached = source.decoded_length.get()
+    if cached is .Some(length) { return length }
+    let bytes = source.remaining()
+    let start = if source.cursor.position.get() == 0 { bom_length(bytes) } else { 0 }
+    let length = lossy_utf8_length(bytes[start..bytes.len()])
+    source.decoded_length.set(.Some(length))
+    length
+}
+
 pub linear struct ReadableStreamTextReader {
     priv source: view ReadableStream,
 }
@@ -180,13 +214,24 @@ pub fn ReadableStreamTextReader.read(reader: ReadableStreamTextReader) -> Option
     let start = source.cursor.position.get()
     source.cursor.position.set(start + end)
     let text = if start == 0 { decode_text(bytes[0..end]) } else { std.text.from_utf8_lossy(bytes[0..end]) }
+    if source.text {
+        let cached = source.decoded_length.get()
+        if cached is .Some(length) {
+            source.decoded_length.set(.Some(length - text.len()))
+        }
+    }
     if text.is_empty() { .None } else { .Some(move text) }
+}
+
+priv fn ReadableStream.finish_local(source: ReadableStream, end: u64) {
+    source.cursor.finish(end)
+    if source.text { source.decoded_length.set(.Some(0)) }
 }
 
 /// Discard the remaining text; the reader keeps its lock until release.
 pub fn ReadableStreamTextReader.cancel(reader: ReadableStreamTextReader) {
     let source = reader.source
-    source.cursor.finish(source.cursor.position.get() + source.remaining().len())
+    source.finish_local(source.cursor.position.get() + source.remaining().len())
 }
 
 /// Discard the remaining local text stream and mark it used. Fails `Locked`
@@ -194,5 +239,5 @@ pub fn ReadableStreamTextReader.cancel(reader: ReadableStreamTextReader) {
 pub fn ReadableStream.cancel(source: ReadableStream) fails { BodyError } {
     if source.locked() { fail .Locked }
     if source.local.is_none() { fail .LiveBody }
-    source.cursor.finish(source.cursor.position.get() + source.remaining().len())
+    source.finish_local(source.cursor.position.get() + source.remaining().len())
 }

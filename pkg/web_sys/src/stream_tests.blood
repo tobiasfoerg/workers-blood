@@ -218,3 +218,191 @@ test "pipe_through accepts only one transform and preserves the text decision" {
     assert out.text
     assert out.state == [5]
 }
+
+priv fn check_stream_length_differential(bytes: Vec<u8>) fails { ResponseError, BodyError } {
+    let response = Response.new(.Bytes(bytes.clone()))?
+    let stream = response.text_stream()?
+    let reader = stream.get_reader()?
+    let total: u64 = 0
+    let pos: u64 = stream.cursor.position.get()
+    loop {
+        let remaining = bytes[pos..bytes.len()]
+        let expected = if pos == 0 {
+            decode_text(remaining).len()
+        } else {
+            std.text.from_utf8_lossy(remaining).len()
+        }
+        assert stream.length() == .Some(expected)
+        let next = reader.read()
+        pos = stream.cursor.position.get()
+        let .Some(chunk) = next else { break }
+        total += chunk.len()
+    }
+    assert stream.length() == .Some(0)
+    assert total == decode_text(bytes).len()
+    reader.release_lock()
+}
+
+priv fn stream_bytes_with(sequence: [u8], at: u64, size: u64) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(size)
+    for i in 0..sequence.len() { bytes[at + i] = sequence[i] }
+    bytes
+}
+
+test "local text stream length matches lossy decoding across malformed and boundary bytes" {
+    let cases: Vec<Vec<u8>> = [
+        [], [0x41], [239, 187, 191], [239, 187, 191, 0x41],
+        [239, 187, 191, 239, 187, 191, 0x41], [0xff], [0x80], [0xbf],
+        [0xc0, 0x80], [0xc2], [0xe0, 0x80, 0x80], [0xe2, 0x82, 0x41],
+        [0xed, 0xa0, 0x80], [0xf0, 0x9f, 0x8c], [0xf4, 0x90, 0x80, 0x80],
+        [0xf5, 0x80, 0x80, 0x80], [0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, 0xf0, 0x9f],
+    ]
+    for bytes in cases { check_stream_length_differential(bytes)? }
+    for i in 0u64..65536 {
+        let bytes: Vec<u8> = [(i / 256).to_u8(), (i % 256).to_u8()]
+        check_stream_length_differential(bytes)?
+    }
+    let sequences: Vec<Vec<u8>> = [
+        [0xc3, 0xa9], [0xe6, 0x97, 0xa5], [0xf0, 0x9f, 0x8c, 0x8d],
+        [0xe2, 0x82], [0xe0, 0x80, 0x80], [0xed, 0xa0, 0x80],
+        [0xf4, 0x90, 0x80, 0x80], [0xf0, 0x9f, 0x8c], [0xc2], [0xff],
+    ]
+    for sequence in sequences {
+        for offset in 0..sequence.len() {
+            for boundary in [65536u64, 131072] {
+                let bytes = stream_bytes_with(sequence, boundary - offset, 131072 + 16)
+                check_stream_length_differential(bytes)?
+            }
+        }
+    }
+    let bom_bytes = stream_bytes_with([0xc3, 0xa9], 65536 - 1, 65536 + 8)
+    bom_bytes[0] = 239
+    bom_bytes[1] = 187
+    bom_bytes[2] = 191
+    check_stream_length_differential(bom_bytes)?
+    let dense: Vec<u8> = []
+    for i in 0u64..131072 {
+        dense.push(match i % 8 {
+            0 => 0xff, 1 => 0x80, 2 => 0xe2, 3 => 0x82, 4 => 0x41,
+            5 => 0xed, 6 => 0xa0, _ => 0x80,
+        })
+    }
+    check_stream_length_differential(dense)?
+}
+
+priv fn stream_mixed_bytes(lines: u64, invalid: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let line = "Información_日本語_Créditos_🌍\n"
+    for _i in 0..lines {
+        out.push_str(line)
+        if invalid { out.push_byte(0xff) }
+    }
+    out.into_vec()
+}
+
+test "local text stream length caches repeated queries without allocation" {
+    let bytes = stream_mixed_bytes(2000, true)
+    let response = Response.new(.Bytes(bytes.clone()))?
+    let stream = response.text_stream()?.with_length(999)
+    let expected = decode_text(bytes).len()
+    let allocs = std.perf.heap_allocs()
+    let heap = std.perf.heap_bytes()
+    assert stream.length() == .Some(expected)
+    assert std.perf.heap_allocs() == allocs && std.perf.heap_bytes() == heap
+    for _ in 0..256 { assert stream.length() == .Some(expected) }
+    assert std.perf.heap_allocs() == allocs && std.perf.heap_bytes() == heap
+    let reader = stream.get_reader()?
+    let chunks: u64 = 0
+    let consumed: u64 = 0
+    loop {
+        let before_allocs = std.perf.heap_allocs()
+        let before_heap = std.perf.heap_bytes()
+        assert stream.length() == .Some(expected - consumed)
+        assert std.perf.heap_allocs() == before_allocs && std.perf.heap_bytes() == before_heap
+        let next = reader.read()
+        let .Some(chunk) = next else { break }
+        consumed += chunk.len()
+        chunks += 1
+    }
+    assert chunks >= 2 && consumed == expected
+    assert stream.length() == .Some(0)
+    reader.release_lock()
+}
+
+test "local text stream length follows tee, cancellation and BOM position" {
+    let bytes = stream_mixed_bytes(2000, false)
+    let expected = decode_text(bytes).len()
+    let stream = Response.new(.Bytes(bytes))?.text_stream()?
+    assert stream.length() == .Some(expected)
+    let reader = stream.get_reader()?
+    let first = reader.read() ?? ""
+    assert !first.is_empty()
+    let after_first = expected - first.len()
+    assert stream.length() == .Some(after_first)
+    reader.release_lock()
+    let (left, right) = stream.tee()
+    assert left.length() == .Some(after_first) && right.length() == .Some(after_first)
+    let left_reader = left.get_reader()?
+    let next = left_reader.read() ?? ""
+    assert left.length() == .Some(after_first - next.len())
+    assert right.length() == .Some(after_first)
+    assert (try left.cancel()) is .Err(.Locked)
+    left_reader.cancel()
+    assert left.length() == .Some(0)
+    left_reader.release_lock()
+    assert left.length() == .Some(0)
+    let right_reader = right.get_reader()?
+    right_reader.cancel()
+    assert right.length() == .Some(0)
+    right_reader.release_lock()
+    let bom = Response.new(.Bytes([239, 187, 191, 239, 187, 191, 0x41]))?.text_stream()?
+    assert bom.length() == .Some(4)
+    let bom_reader = bom.get_reader()?
+    assert bom_reader.read() == .Some("\u{feff}A")
+    assert bom.length() == .Some(0)
+    assert bom_reader.read().is_none()
+    bom_reader.release_lock()
+}
+
+test "local text stream length counts BOM after partial read and isolates tee branches" {
+    let bytes = Vec.zeroed_u8(65536)
+    bytes.push(239)
+    bytes.push(187)
+    bytes.push(191)
+    bytes.push(0x41)
+    let stream = Response.new(.Bytes(bytes))?.text_stream()?
+    let reader = stream.get_reader()?
+    let first = reader.read() ?? ""
+    assert first.len() == 65536
+    assert stream.length() == .Some(4)
+    assert reader.read() == .Some("\u{feff}A")
+    assert stream.length() == .Some(0)
+    reader.release_lock()
+
+    let bytes = stream_mixed_bytes(2000, false)
+    let expected = decode_text(bytes).len()
+    let stream = Response.new(.Bytes(bytes))?.text_stream()?
+    let reader = stream.get_reader()?
+    let first = reader.read() ?? ""
+    assert !first.is_empty()
+    reader.release_lock()
+    let remaining = expected - first.len()
+    let (left, right) = stream.tee()
+    let left_reader = left.get_reader()?
+    let next = left_reader.read() ?? ""
+    let left_remaining = remaining - next.len()
+    assert left.length() == .Some(left_remaining)
+    assert right.length() == .Some(remaining)
+    left_reader.cancel()
+    assert left.length() == .Some(0)
+    assert right.length() == .Some(remaining)
+    left_reader.release_lock()
+    assert left.length() == .Some(0)
+    assert right.length() == .Some(remaining)
+    let right_reader = right.get_reader()?
+    let right_next = right_reader.read() ?? ""
+    assert right.length() == .Some(remaining - right_next.len())
+    right_reader.cancel()
+    assert right.length() == .Some(0)
+    right_reader.release_lock()
+}
