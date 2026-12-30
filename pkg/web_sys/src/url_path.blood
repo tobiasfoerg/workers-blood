@@ -43,22 +43,47 @@ pub fn URL.set_pathname(mut url: URL, value: str) {
 priv const PATH_STOPS: std.bytes.ByteSet = std.bytes.ByteSet.range(127, 255)
     .union(std.bytes.ByteSet.ascii_ctrl_or(b" \"#<>?^`{}"))
 
-priv fn relative_path(value: str, special: bool) -> Option<str> {
-    let bytes: [u8] = value
-    let at = std.bytes.find_byte3(bytes, 0, bytes.len, '.', '%', '\\')
+priv fn relative_path_needs_parser(bytes: [u8], special: bool) -> bool {
+    if bytes[0] == '.' || (bytes.len >= 3 && bytes[0] == '%' && bytes[1] == '2'
+        && (bytes[2] | 32) == 'e') { return true }
+    let at = 0u64
+    // Three extra bytes let each lane check the full "/%2e" prefix across block boundaries.
+    while bytes.len - at >= 35 {
+        let current = std.simd.u8x32.load(bytes, at)
+        // Stripping these bytes can expose a separator or form a dot segment.
+        let stripped = (current == '\t') | (current == '\r') | (current == '\n')
+        if std.simd.boolx32.any(stripped) || (special && std.simd.boolx32.any(current == '\\')) {
+            return true
+        }
+        let slash = current == '/'
+        if std.simd.boolx32.any(slash) {
+            let first = std.simd.u8x32.load(bytes, at + 1)
+            if std.simd.boolx32.any(slash & (first == '.')) { return true }
+            let percent = slash & (first == '%')
+            if std.simd.boolx32.any(percent) {
+                let second = std.simd.u8x32.load(bytes, at + 2)
+                let third = std.simd.u8x32.load(bytes, at + 3) | std.simd.u8x32.splat(32)
+                if std.simd.boolx32.any(percent & (second == '2') & (third == 'e')) { return true }
+            }
+        }
+        at += 32
+    }
     while at < bytes.len {
         let b = bytes[at]
-        if b == '\\' && special { return .None }
-        // Only a segment starting with '.' or '%2e' can be a dot segment.
-        if at == 0 || bytes[at - 1] == '/' {
-            if b == '.' || (b == '%' && bytes.len - at >= 3 && bytes[at + 1] == '2'
-                && (bytes[at + 2] | 32) == 'e') { return .None }
+        if b == '\t' || b == '\r' || b == '\n' || (b == '\\' && special) { return true }
+        if b == '/' && bytes.len - at >= 2 {
+            let first = bytes[at + 1]
+            if first == '.' || (bytes.len - at >= 4 && first == '%' && bytes[at + 2] == '2'
+                && (bytes[at + 3] | 32) == 'e') { return true }
         }
-        at = std.bytes.find_byte3(bytes, at + 1, bytes.len, '.', '%', '\\')
+        at += 1
     }
-    // Stripping a tab or newline can expose a separator or form a dot segment.
-    if std.bytes.find_byte3(bytes, 0, bytes.len, '\t', '\r', '\n') < bytes.len { return .None }
+    false
+}
 
+priv fn relative_path(value: str, special: bool) -> Option<str> {
+    let bytes: [u8] = value
+    if relative_path_needs_parser(bytes, special) { return .None }
     let .Some(first) = PATH_STOPS.find_first(bytes, 0) else {
         let path = "/"
         path.push(value)

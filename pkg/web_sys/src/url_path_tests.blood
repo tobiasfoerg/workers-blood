@@ -64,6 +64,23 @@ test "relative pathname setter preserves parser rules for structural path bytes"
     assert hostless.href() == "other:/a\\b%2f"
 }
 
+test "relative pathname setter finds dot segments at scan boundaries" {
+    let url = URL.new("https://example.test/old?#")?
+    for n in [15u64, 16, 17, 30, 31, 32, 33, 62, 63, 64, 65, 127, 128, 129, 4096] {
+        let run = std.text.repeat("A", n)
+        for parent in ["..", ".%2E", "%2e.", "%2E%2e", "%2\te%2E"] {
+            url.set_pathname("${run}/${parent}/new")
+            assert url.href() == "https://example.test/new?#"
+        }
+        url.set_pathname("${run}/%2F/a./%%/%2eX")
+        assert url.href() == "https://example.test/${run}/%2F/a./%%/%2eX?#"
+    }
+
+    let repeated = std.text.repeat("a.%41/%2F/%%/", 4096)
+    url.set_pathname("${repeated}last/..\t")
+    assert url.pathname() == "/${repeated}"
+}
+
 test "rooted special pathname setter agrees with relative path normalization" {
     let paths = [
         "/", "//", "///external.test", "//user:pass@external.test:4321/asset",
