@@ -263,28 +263,32 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
       const capacity = Math.max(1, length + extra);
       const output = allocate(capacity);
       try {
-        const present = wasm.worker_read(handle, output, length, output + length, extra);
+        const status = wasm.worker_read(handle, output, length, output + length, extra);
+        if (status === 0) throw new TypeError("Invalid buffered response read");
         const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
-        return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
+        return { body: status === 2 ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
       } finally {
         wasm.blood_free(output, capacity);
       }
     }
     const body = new Uint8Array(length);
     const extraBytes = new Uint8Array(extra);
-    for (let offset = 0; offset < length; offset += outputChunkSize) {
-      const chunk = Math.min(outputChunkSize, length - offset);
-      const hasExtra = offset === 0;
-      const capacity = Math.max(1, chunk + (hasExtra ? extra : 0));
-      const output = allocate(capacity);
-      try {
-        const present = wasm.worker_read_chunk(handle, offset, output, chunk, output + chunk, hasExtra ? extra : 0);
+    const capacity = outputChunkSize + extra;
+    const output = allocate(capacity);
+    try {
+      for (let offset = 0; offset < length; offset += outputChunkSize) {
+        const chunk = Math.min(outputChunkSize, length - offset);
+        const includeExtra = offset === 0;
+        const present = wasm.worker_read_chunk(
+          handle, offset, output, chunk, output + outputChunkSize, includeExtra ? extra : 0, includeExtra,
+        );
+        if (!present) throw new TypeError("Invalid buffered response read");
         const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
-        if (present) body.set(bytes.subarray(0, chunk), offset);
-        if (hasExtra) extraBytes.set(bytes.subarray(chunk, chunk + extra));
-      } finally {
-        wasm.blood_free(output, capacity);
+        body.set(bytes.subarray(0, chunk), offset);
+        if (includeExtra) extraBytes.set(bytes.subarray(outputChunkSize, outputChunkSize + extra));
       }
+    } finally {
+      wasm.blood_free(output, capacity);
     }
     return { body, extra: extraBytes, flags };
   } finally {
