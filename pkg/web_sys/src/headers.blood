@@ -69,12 +69,28 @@ fn is_http_ws(b: u8) -> bool {
     b == '\t' || b == '\r' || b == '\n' || b == ' '
 }
 
+@inline
+priv fn is_http_ws_block(bytes: [u8], at: u64) -> bool {
+    let v = std.simd.u8x32.load(bytes, at)
+    ((v == std.simd.u8x32.splat('\t')) | (v == std.simd.u8x32.splat('\r')) |
+        (v == std.simd.u8x32.splat('\n')) | (v == std.simd.u8x32.splat(' '))).all()
+}
+
 fn trim_http(value: str) -> str {
-    let a = 0
-    while a < value.len() && is_http_ws(value.byte(a)) { a += 1 }
-    let b = value.len()
+    let n = value.len()
+    if n == 0 || (!is_http_ws(value.byte(0)) && !is_http_ws(value.byte(n - 1))) {
+        return value.clone()
+    }
+    let a: u64 = 0
+    let b = n
+    // Skip full padding blocks at the boundaries, then trim any remaining padding byte by byte.
+    if n >= 32 {
+        let bytes: [u8] = value
+        while a + 32 <= b && is_http_ws_block(bytes, a) { a += 32 }
+        while a + 32 <= b && is_http_ws_block(bytes, b - 32) { b -= 32 }
+    }
+    while a < b && is_http_ws(value.byte(a)) { a += 1 }
     while b > a && is_http_ws(value.byte(b - 1)) { b -= 1 }
-    if a == 0 && b == value.len() { return value.clone() }
     value[a..b].clone()
 }
 
