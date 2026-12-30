@@ -16,7 +16,9 @@ fn url_idna_parse_long_http(input: str) -> Option<std.url.Url> requires input.le
     for i in start..start + 256 {
         let b = input.byte(i)
         if b == '/' {
-            if !needs_normalization { return .None }
+            // The original parser trims trailing C0 controls and spaces before
+            // allocating. Joining here could copy a large suffix it discards.
+            if !needs_normalization || input.byte(input.len() - 1) <= 0x20 { return .None }
             // Keep the slash to avoid trimming whitespace inside the host.
             let prefix = input[0..i + 1]
             let .Ok(authority) = try std.url.parse(prefix) else { return .None }

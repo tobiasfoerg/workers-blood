@@ -89,6 +89,25 @@ test "long Punycode URLs avoid allocating the tail during IDNA validation" {
     assert allocated + path.len() <= original_bytes
 }
 
+test "long trailing controls on international URLs are trimmed without copying" {
+    let repetitions = 32768u64
+    for padding in [
+        std.text.repeat(" ", repetitions),
+        std.text.repeat("\t", repetitions),
+        std.text.repeat("\u{0}", repetitions),
+        std.text.repeat("\u{1f} \r\n\t\u{0}", repetitions)
+    ] {
+        for (tail, canonical) in [("/", "/"), ("/a/..", "/"), ("/p?q=1#f", "/p?q=1#f")] {
+            let input = "https://bücher.example$tail$padding"
+            let before = std.perf.heap_bytes()
+            let request = Request.new(input)?
+            let allocated = std.perf.heap_bytes() - before
+            assert allocated < 4096
+            assert request.url == "https://xn--bcher-kva.example$canonical"
+        }
+    }
+}
+
 test "long international URLs keep IDNA failures and original error offsets" {
     let path = std.text.repeat("x", 2048)
     for (host, offset) in [("123.مثال.example", 8u64), ("a\u{200c}b.example", 8), ("bücher.xn--a", 21)] {
