@@ -34,6 +34,21 @@ pub struct BufferedBody {
     priv from_stream: bool = false,
 }
 
+priv const TEXT_BODY_MIN_REUSE_SIZE: u64 = 4096
+priv const TEXT_BODY_MAX_SLACK: u64 = 4096
+
+priv fn text_body_bytes(move text: str) -> Vec<u8> {
+    let len = text.len()
+    // Keep small text bodies compact without inspecting their capacity.
+    if len < TEXT_BODY_MIN_REUSE_SIZE { return std.bytes.of_str(text) }
+    let bytes = std.text.into_bytes(move text).into_vec()
+    // Reuse at most 1/32 of the payload in spare capacity, up to 4 KiB.
+    // A flat 4 KiB allowance alone could double the storage for a 4 KiB body.
+    let slack_limit = std.num.min(len / 32, TEXT_BODY_MAX_SLACK)
+    if bytes.cap() - len > slack_limit { return bytes.view_of().to_vec() }
+    move bytes
+}
+
 fn extract(move input: BodyInit) -> (BufferedBody, str) {
     let (data, mime) = match move input {
         .Empty => { return (BufferedBody {}, "") },
@@ -45,7 +60,7 @@ fn extract(move input: BodyInit) -> (BufferedBody, str) {
             return (BufferedBody { live: move stream }, "")
         },
         .Bytes(bytes) => (move bytes, ""),
-        .Text(text) => (std.bytes.of_str(text), "text/plain;charset=UTF-8"),
+        .Text(text) => (text_body_bytes(move text), "text/plain;charset=UTF-8"),
         .Blob(blob) => {
             let Blob { data, type_ } = move blob
             (move data, move type_)
