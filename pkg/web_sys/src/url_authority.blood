@@ -89,34 +89,61 @@ pub fn URL.set_port(mut url: URL, value: str) {
     url.refresh()
 }
 
+priv fn url_authority_skip_host_tabs(bytes: [u8], from: u64) -> u64 {
+    let i = from
+    let len = bytes.len()
+    let tab = std.simd.u8x32.splat('\t')
+    let lf = std.simd.u8x32.splat('\n')
+    let cr = std.simd.u8x32.splat('\r')
+    while len - i >= 32 {
+        let block = std.simd.u8x32.load(bytes, i)
+        if std.simd.boolx32.any((block != tab) & (block != lf) & (block != cr)) { break }
+        i += 32
+    }
+    while i < len {
+        let b = bytes[i]
+        if b != '\t' && b != '\n' && b != '\r' { break }
+        i += 1
+    }
+    i
+}
+
 priv fn url_authority_set_host(mut url: URL, input: str, hostname_only: bool) {
     if url.opaque_path() { return }
     let special = url_special(url.inner.scheme)
     let file = url.inner.scheme == "file"
-    let end = input.len()
+    let bytes: [u8] = input
+    let end = bytes.len()
+    let i: u64 = 0
+    let start: u64 = 0
     let bracketed = false
     let has_port = false
-    let has_tabs = false
-    for i in 0..input.len() {
-        let b = input.byte(i)
-        if b == '/' || b == '?' || b == '#' || (special && b == '\\') {
-            end = i
-            break
+    let clean = ""
+    while i < end {
+        match bytes[i] {
+            '/' | '?' | '#' => break,
+            '\\' if special => break,
+            '@' => return,
+            ':' if !bracketed => {
+                if hostname_only || file || i == 0 { return }
+                has_port = true
+                break
+            },
+            '[' => bracketed = true,
+            ']' => bracketed = false,
+            '\t' | '\n' | '\r' => {
+                // Copy only UTF-8 spans between ignored ASCII runs.
+                if start < i { clean.push(input[start..i]) }
+                i = url_authority_skip_host_tabs(bytes, i + 1)
+                start = i
+                continue
+            },
+            _ => (),
         }
-        if b == '@' { return }
-        if b == ':' && !bracketed {
-            if hostname_only || file || i == 0 { return }
-            end = i
-            has_port = true
-            break
-        }
-        if b == '[' { bracketed = true }
-        if b == ']' { bracketed = false }
-        if b == '\t' || b == '\n' || b == '\r' { has_tabs = true }
+        i += 1
     }
-    // Stripping tabs and newlines cannot create a delimiter. Normalize only the hostname.
-    let clean = if has_tabs { url_strip_tabs(input[0..end].clone()) } else { "" }
-    let host: view str = if has_tabs { clean[..] } else { input[0..end] }
+    if !clean.is_empty() { clean.push(input[start..i]) }
+    let host: view str = if clean.is_empty() { input[start..i] } else { clean[..] }
     if host.is_empty() {
         if has_port { return }
         if !file && (special || !url.inner.userinfo.is_empty() || url.inner.port.is_some()) { return }
@@ -131,7 +158,7 @@ priv fn url_authority_set_host(mut url: URL, input: str, hostname_only: bool) {
     url.authority = true
     if has_port {
         // A bad port leaves the old port in place after the host has changed.
-        if url_authority_port_prefix(input[end + 1..input.len()]) is .Some(port) {
+        if url_authority_port_prefix(input[i + 1..end]) is .Some(port) {
             url.inner.port = if url_authority_default_port(url.inner.scheme) == .Some(port) { .None } else { .Some(port) }
         }
     }
