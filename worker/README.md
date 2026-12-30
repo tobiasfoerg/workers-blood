@@ -105,6 +105,14 @@ Choose the input strategy **before** reading the request:
   live result. Reply with it, transfer it into the next operation or open a
   reader immediately. Unclaimed downloads are cancelled.
 
+When an untraced Worker returns an untouched upload or a live Fetch body
+with `Content-Length` above 64 KiB, the adapter can read up to 256 KiB at a
+time. It forwards short reads immediately. Each relay starts at 4 KiB;
+larger reads share an extra 8 MiB per isolate. When that space is in use,
+other relays can still read 4 KiB. This budget covers active reads only.
+Linked Fetch signals, deadlines, explicit `with_length` declarations, tee
+branches and transforms keep their existing readers.
+
 For generated bodies and live transforms, define
 `fetch_pull(mut state: Vec<u8>, input: [u8], done: bool, signal: web_api.AbortSignal) -> Option<Vec<u8>>`.
 Declare `web_api` as a direct dependency when naming its types. Return

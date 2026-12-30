@@ -7,6 +7,11 @@ const exactDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const levels = ["log", "debug", "info", "warn", "error"];
 const tracing = TRACING_ENABLED;
 const outputChunkSize = 64 * 1024;
+// Share only the extra space for large relay reads across the isolate.
+// A stalled download cannot prevent another stream from making progress.
+const initialRead = 4 * 1024;
+const maxRelayRead = 256 * 1024;
+let relayAvailable = 8 * 1024 * 1024;
 const invocations = new Map();
 let nextInvocation = 1n;
 
@@ -333,7 +338,31 @@ function liveBody(request, flags, state, trace, responseScope, source = request.
   const callback = flags & 8;
   let input = flags & 32 ? new Response(state).body : flags & 1 ? source : null;
   if (input && flags & 4) input = selectBranch(input);
-  const reader = input?.getReader();
+  let reader, readSize = 0, reserved = 0;
+  if (responseScope?.largeRead) {
+    // Keep cancellation on the reader, even while the origin is silent.
+    // BYOB allows a larger read without waiting for a minimum byte count.
+    try {
+      reader = input.getReader({ mode: "byob" });
+      readSize = initialRead;
+    } catch (error) {
+      if (!(error instanceof TypeError) || input.locked) throw error;
+    }
+  }
+  reader ??= input?.getReader();
+  function read() {
+    if (!readSize) return reader.read();
+    // Only one read is outstanding. Return its reservation on the next
+    // pull or in finish, including when a read fails or is cancelled.
+    relayAvailable += reserved;
+    reserved = Math.min(readSize - initialRead, relayAvailable);
+    relayAvailable -= reserved;
+    try {
+      return reader.read(new Uint8Array(initialRead + reserved));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
   let closed = false, controller, pending = empty, firstRead, eof = false, terminal = false;
 
   function step(chunk, done, cancelled) {
@@ -358,6 +387,9 @@ function liveBody(request, flags, state, trace, responseScope, source = request.
     signal?.removeEventListener("abort", abort);
     pending = empty;
     firstRead = undefined;
+    // Closing ends this relay's share of the read budget. Upstream
+    // cancellation can settle later, including after a disconnect.
+    relayAvailable += reserved;
     try {
       try {
         if (cancelled && !terminal) step(empty, true, true);
@@ -402,7 +434,7 @@ function liveBody(request, flags, state, trace, responseScope, source = request.
         signal?.addEventListener("abort", abort, { once: true });
         // Disturb the transferred input before returning from fetch. Otherwise
         // Wrangler's unused-body middleware tries to take a second reader.
-        if (responseScope) firstRead = reader?.read();
+        if (responseScope && reader) firstRead = read();
         firstRead?.catch((error) => {
           if (!closed) {
             target.error(error);
@@ -416,17 +448,20 @@ function liveBody(request, flags, state, trace, responseScope, source = request.
         while (!closed) {
           if (reader && !eof && !pending.length) {
             if (pressure?.input && pressureBlocked(pressure.input)) throw pressureLimitError();
-            const next = await (firstRead ?? reader.read());
+            const next = await (firstRead ?? read());
             firstRead = undefined;
             if (closed) return;
             eof = next.done;
             pending = next.value ?? empty;
+            // Back off after a short read, including a stalled origin
+            // that sends small pieces despite a large Content-Length.
+            if (readSize) readSize = Math.min(maxRelayRead, Math.max(initialRead, pending.length * 2));
             if (pressure?.input) {
               if (eof) pressure.input.done = true;
               else chargePressure(pressure.input, pending.length);
             }
           }
-          let chunk = pending.subarray(0, 65536);
+          let chunk = readSize ? pending : pending.subarray(0, 65536);
           pending = pending.length === chunk.length ? empty : pending.subarray(chunk.length);
           if (text) chunk = encoder.encode(text.decode(chunk, { stream: !eof }));
           // A truncated UTF-8 suffix flushes a replacement character. Deliver
@@ -595,8 +630,11 @@ async function boundedBody(body) {
   return bytes;
 }
 
-async function hostResponse(response, scope, live, body = response.body) {
+async function hostResponse(response, scope, live, body = response.body, plainFetch = false) {
   const source = live && body ? registerSource(scope, body) : 0;
+  if (source && plainFetch && !tracing && declaredAbove(response, 65536)) {
+    scope.largeFetch = source;
+  }
   const bytes = source ? empty : await boundedBody(response.body);
   if (!bytes) return { code: cacheCode.limit };
   const info = encoder.encode(JSON.stringify({
@@ -695,7 +733,7 @@ async function outbound(op, body, scope, original) {
       transferred = true;
       return await hostResponse(response, scope, true, tracked);
     }
-    return await hostResponse(response, scope, op.stream_response);
+    return await hostResponse(response, scope, op.stream_response, response.body, true);
   } catch (error) {
     if (controller.signal.aborted) return { code: expired ? cacheCode.timeout : cacheCode.aborted };
     return { code: sending ? cacheCode.host : cacheCode.invalid,
@@ -729,8 +767,8 @@ const bodyFlag = { buffer: 17, read: 18, more: 19 };
 const aggregateLimit = 16 * 1024 * 1024;
 let bufferedCapacity = 0;
 
-function declaredTooLarge(request, limit) {
-  const length = request.headers.get("content-length");
+function declaredAbove(message, limit) {
+  const length = message.headers.get("content-length");
   return length !== null && /^\d+$/.test(length) && Number(length) > limit;
 }
 
@@ -754,7 +792,7 @@ function watchUpload(reader, signal) {
 // survives the synchronous handoff to Blood, including error and trap paths.
 async function bufferRequest(request, scope, limit, consume) {
   if (!request.body) return consume(empty);
-  if (declaredTooLarge(request, limit)) return tooLarge();
+  if (declaredAbove(request, limit)) return tooLarge();
   const reader = request.body.getReader();
   const release = watchUpload(reader, request.signal);
   let buffer = empty, used = 0;
@@ -814,7 +852,7 @@ async function runBody(plan, id, request, scope, metadata, head, cf) {
   }
   const limit = Math.min(max, 64 * 1024 * 1024);
   if (!request.body) return turn(2);
-  if (declaredTooLarge(request, limit)) return tooLarge();
+  if (declaredAbove(request, limit)) return tooLarge();
   const reader = request.body.getReader();
   const release = watchUpload(reader, request.signal);
   let total = 0;
@@ -1481,7 +1519,25 @@ async function handle(request, env, ctx, trace) {
       }
 // @end
       const input = reply.flags & 1 ? takeSource(scope, request, reply.flags) : null;
-      stream = liveBody(request, reply.flags, reply.body, streamTrace, scope, input);
+      const sourceId = reply.flags >>> 8;
+      // Only a terminal, unmodified byte stream can use larger chunks.
+      // Linked fetches, deadlines, cache hits and binding bodies keep their readers.
+      if (!tracing && (reply.flags & 255) === 1 && request.method !== "HEAD" &&
+          scope.signal && !scope.signal.aborted && init.exact_length == null && !init.length_changed) {
+        scope.largeRead = sourceId ? sourceId === scope.largeFetch :
+          input === request.body && declaredAbove(request, 65536);
+      }
+      try {
+        stream = liveBody(request, reply.flags, reply.body, streamTrace, scope, input);
+      } catch (error) {
+        // If reader acquisition failed, let the existing request drain or
+        // download cancellation dispose of the source claimed above.
+        if (scope.largeRead && !input.locked) {
+          if (sourceId) scope.downloads.set(sourceId, input);
+          else scope.pendingBody = true;
+        }
+        throw error;
+      }
       if (request.method === "HEAD") {
         await stream.cancel();
         return new Response(null, init);
