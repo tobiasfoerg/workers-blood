@@ -54,8 +54,9 @@ fn extract(move input: BodyInit) -> (BufferedBody, str) {
         .Empty => { return (BufferedBody {}, "") },
         .Stream(stream) => {
             if stream.local.is_some() {
-                let bytes = if stream.text { std.bytes.of_str(stream.remaining_text()) } else { stream.remaining().to_vec() }
-                return (BufferedBody { data: .Some(move bytes), proxy: stream.text, from_stream: true }, "")
+                let proxy = stream.text
+                let bytes = stream.into_local_bytes()
+                return (BufferedBody { data: .Some(move bytes), proxy, from_stream: true }, "")
             }
             return (BufferedBody { live: move stream }, "")
         },
