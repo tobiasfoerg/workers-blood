@@ -1,5 +1,35 @@
 namespace web_api
 
+// Normalize a short noncanonical authority separately so a long path can
+// still use std.url's fast parser. Leave malformed and unusual input to the
+// whole-URL parser, which reports offsets in the original string.
+@inline(never)
+fn url_idna_parse_long_http(input: str) -> Option<std.url.Url> requires input.len() >= 1024 {
+    let start = if input.starts_with("https://") {
+        8u64
+    } else if input.starts_with("http://") {
+        7u64
+    } else {
+        return .None
+    }
+    let needs_normalization = false
+    for i in start..start + 256 {
+        let b = input.byte(i)
+        if b == '/' {
+            if !needs_normalization { return .None }
+            // Keep the slash to avoid trimming whitespace inside the host.
+            let prefix = input[0..i + 1]
+            let .Ok(authority) = try std.url.parse(prefix) else { return .None }
+            if (try url_idna_validate_authority(prefix, authority, "")).is_err() { return .None }
+            let canonical = std.text.concat(authority.text, input[i + 1..input.len()])
+            return (try std.url.parse(canonical)).ok()
+        }
+        if b == '\\' || b == '?' || b == '#' || b == '@' { return .None }
+        needs_normalization = needs_normalization || b >= 0x80 || b == '%' || b == '\t' || b == '\r' || b == '\n'
+    }
+    .None
+}
+
 // WHATWG URL §3.3: ASCII-only domains keep their spelling (lowercased), even
 // when strict IDNA would fail. For a Unicode domain, std.url has already mapped
 // and normalized the labels and validated their Punycode. Check the remaining

@@ -25,6 +25,52 @@ test "new exposes canonical components and normalizes defaults" {
     assert url.password() == ""
 }
 
+test "canonicalizing an international authority preserves the full URL tail" {
+    let path = "/account/${std.text.repeat("A", 4096)}"
+    let suffix = "$path?q=one+two#section"
+    for (authority, canonical) in [
+        ("b%C3%\tBCcher.xn--fiqs8s.example:00443", "xn--bcher-kva.xn--fiqs8s.example"),
+        ("مثال.example:8000", "xn--mgbh0fb.example:8000"),
+        ("xn--a.example", "xn--a.example")
+    ] {
+        let input = "https://$authority$suffix"
+        let expected = "https://$canonical$suffix"
+        let url = URL.new(input)?
+        assert url.pathname() == path
+        assert url.href() == expected
+        assert url.params.get("q") == .Some("one two")
+        assert Request.new(input)?.url == expected
+        assert Request.new_worker(input)?.url == expected
+    }
+
+    let normalized = URL.new("https://bücher.example$path/../café?q=it's#frag ")?
+    assert normalized.href() == "https://xn--bcher-kva.example/account/caf%C3%A9?q=it%27s#frag"
+}
+
+test "long international URLs keep IDNA failures and original error offsets" {
+    let path = std.text.repeat("x", 2048)
+    for (host, offset) in [("123.مثال.example", 8u64), ("a\u{200c}b.example", 8), ("bücher.xn--a", 21)] {
+        let input = "https://$host/$path"
+        URL.new(input) catch {
+            std.Malformed { at } => {
+                assert at == offset
+                assert (try Request.new(input)).err() is .Some(.InvalidUrl)
+                continue
+            },
+        }
+        assert false
+    }
+
+    let prefix = "https://bücher.example:65\t536"
+    URL.new("$prefix/$path") catch {
+        std.Malformed { at } => {
+            assert at == prefix.len() - 1
+            return
+        },
+    }
+    assert false
+}
+
 test "credentials and IPv6 components preserve standard serialization" {
     let url = URL.new("https://us%20er:p%40ss@[2001:DB8:0:0:0:0:0:1]:8443/root?q=a#top")?
     assert url.href() == "https://us%20er:p%40ss@[2001:db8::1]:8443/root?q=a#top"

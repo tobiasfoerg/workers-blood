@@ -37,6 +37,9 @@ priv fn url_parse_with_base(input: str, base: Option<str>) -> std.url.Url fails 
 
 // Shared by the URL and Fetch constructors.
 pub fn parse_url(input: str) -> std.url.Url fails { std.Malformed } {
+    if input.len() >= 1024 {
+        if url_idna_parse_long_http(input) is .Some(parsed) { return parsed }
+    }
     let parsed = std.url.parse(input)?
     url_idna_validate_authority(input, parsed, "")?
     parsed
