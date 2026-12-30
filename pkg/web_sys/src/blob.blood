@@ -49,32 +49,18 @@ pub enum Endings {
     Native,
 }
 
-priv fn push_lf_text(mut bytes: std.bytes.Bytes, text: [u8]) {
-    // Copy unchanged runs directly; LF-only text is one run.
-    let start: u64 = 0
-    while start < text.len() {
-        let cr = std.bytes.find_byte(text, start, text.len(), '\r')
-        bytes.push_bytes(text[start..cr])
-        if cr == text.len() { break }
-        bytes.push_byte('\n')
-        start = cr + 1
-        if start < text.len() && text[start] == '\n' { start += 1 }
-    }
-}
-
 priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
     let bytes = std.bytes.Bytes.new()
     for part in parts {
         match part {
             .Text(text) => {
-                if endings is .Native {
-                    if std.os.windows() {
-                        let lf = text.replace("\r\n", "\n").replace("\r", "\n")
-                        bytes.push_str(lf.replace("\n", "\r\n"))
-                    } else {
-                        push_lf_text(mut bytes, text)
-                    }
-                } else { bytes.push_str(text) }
+                if endings is .Transparent || (!std.os.windows() && std.text.find_byte_in(text, 0, text.len(), '\r') == text.len()) {
+                    bytes.push_str(text)
+                } else {
+                    let lf = text.replace("\r\n", "\n").replace("\r", "\n")
+                    if std.os.windows() { bytes.push_str(lf.replace("\n", "\r\n")) }
+                    else { bytes.push_str(lf) }
+                }
             },
             .Bytes(data) => bytes.push_bytes(data),
             .Blob(blob) => bytes.push_bytes(blob.data),
