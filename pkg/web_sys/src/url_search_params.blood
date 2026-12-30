@@ -95,26 +95,17 @@ pub fn URLSearchParams.append(mut params: URLSearchParams, name: str, value: str
 pub fn URLSearchParams.set(mut params: URLSearchParams, name: str, value: str) {
     params.original = .None
     let first: Option<u64> = .None
-    let i: u64 = 0
-    while i < params.pairs.len() {
-        if params.pairs[i].0 == name {
-            if first is .None {
-                first = .Some(i)
-                i += 1
-            } else {
-                let _ = params.pairs.try_remove(i)
-            }
-        } else {
-            i += 1
-        }
+    let index: u64 = 0
+    params.pairs.retain { pair =>
+        let keep = pair.0 != name || first.is_none()
+        if pair.0 == name && first.is_none() { first = .Some(index) }
+        index += 1
+        keep
     }
-    match first {
-        .Some(at) => {
-            params.pairs[at].1 = value.clone()
-        },
-        .None => {
-            params.pairs.push((name.clone(), value.clone()))
-        },
+    if first is .Some(at) {
+        params.pairs[at].1 = value.clone()
+    } else {
+        params.pairs.push((name.clone(), value.clone()))
     }
 }
 
@@ -157,11 +148,8 @@ pub fn URLSearchParams.delete(mut params: URLSearchParams, name: str, value: Opt
     params.original = .None
     let has_value: bool = value is .Some(_)
     let want: str = value ?? ""
-    let i: u64 = params.pairs.len()
-    while i > 0 {
-        i -= 1
-        let matched: bool = params.pairs[i].0 == name && (!has_value || params.pairs[i].1 == want)
-        if matched { let _ = params.pairs.try_remove(i) }
+    params.pairs.retain { pair =>
+        !(pair.0 == name && (!has_value || pair.1 == want))
     }
 }
 

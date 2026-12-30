@@ -159,3 +159,96 @@ test "for_each propagates callback failures" {
     }
     assert stopped
 }
+
+@budget(max_heap_allocs: 0)
+priv fn compact_existing(mut params: URLSearchParams, name: str, value: str) {
+    params.set(name, value)
+    params.delete(name)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn delete_empty_values(mut params: URLSearchParams, name: str) {
+    params.delete(name, .Some(""))
+}
+
+test "duplicate edits preserve order, first position and filtered values" {
+    let key = "duplicated-filter-name-longer-than-inline"
+    let params = URLSearchParams.new("before=kept&${key}=value-longer-than-inline&tag=&${key}=second-long-value&tag=camp-b&${key}=third-long-value&tag=")
+    params.set(key, "replacement-longer-than-inline")
+    assert params.size() == 5
+    assert params.keys()[0] == "before"
+    assert params.keys()[1] == key
+    assert params.get_all(key) == ["replacement-longer-than-inline"]
+    delete_empty_values(mut params, "tag")
+    assert params.entries() == [("before", "kept"), (key.clone(), "replacement-longer-than-inline"), ("tag", "camp-b")]
+    for i in 0..32 {
+        params.append("tag", "value-longer-than-inline-${i}")
+        params.set("tag", "value-longer-than-inline-${i}")
+        params.delete(key, .Some("missing"))
+        assert params.keys() == ["before", key.clone(), "tag"]
+        assert params.get("tag") == .Some("value-longer-than-inline-${i}")
+    }
+    let budgeted = URLSearchParams.new("${key}=value-longer-than-inline&${key}=second-long-value")
+    compact_existing(mut budgeted, key, "short")
+    assert budgeted.size() == 0
+}
+
+test "mutations keep a realistic URL href synchronized" {
+    let query = std.bytes.Bytes.new()
+    query.push_str("q=trail+running+shoes~sale&page=2")
+    for i in 0..96 {
+        query.push_str("&filter_")
+        query.push_u64(i)
+        query.push_str("=value+")
+        query.push_u64(i)
+    }
+    query.push_str("&tag=trail&tag=running")
+    let query = query.to_str()?
+    let url = URL.new("https://shop.example.org/search?${query}#results")?
+    assert url.href().len() < 16 * 1024
+    assert url.params.size() == 100
+    assert url.search() == "?${query}"
+    url.params.delete("tag", .Some("absent"))
+    assert url.params.size() == 100
+    let encoded = query.replace("~", "%7E")
+    assert url.search() == "?${encoded}"
+    let replacement = "tag-value-longer-than-inline-storage"
+    url.params.set("tag", replacement)
+    assert url.params.size() == 99
+    assert url.params.keys()[98] == "tag"
+    assert url.params.get_all("tag") == [replacement.clone()]
+    assert url.search() == "?${url.params.to_string()}"
+    assert url.href() == "https://shop.example.org/search?${url.params.to_string()}#results"
+    url.params.delete("tag", .Some(replacement))
+    assert url.params.size() == 98
+    assert url.search() == "?${url.params.to_string()}"
+    assert URL.new(url.href())?.params.entries() == url.params.entries()
+}
+
+test "4100-field form strings and URLSearchParams bodies round-trip" {
+    let query = std.bytes.Bytes.with_capacity(90000)
+    let expected: Vec<(str, str)> = Vec.with_capacity(3843)
+    for i in 0..4100 {
+        if i > 0 { query.push_byte('&') }
+        if i % 16 == 0 {
+            query.push_str("tag=camping")
+        } else {
+            query.push_str("field_")
+            query.push_u64(i)
+            query.push_str("=value_")
+            query.push_u64(i)
+            expected.push(("field_${i}", "value_${i}"))
+        }
+    }
+    let params = URLSearchParams.new(query.to_str()?)
+    params.set("tag", "replacement")
+    assert params.size() == 3844
+    assert params.get_all("tag") == ["replacement"]
+    params.delete("tag")
+    assert params.size() == 3843
+    assert params.entries() == expected
+    let serialized = params.to_string()
+    let body = Response.new(.URLSearchParams(move params))?
+    assert body.text()? == serialized
+    assert URLSearchParams.new(serialized).entries() == expected
+}
