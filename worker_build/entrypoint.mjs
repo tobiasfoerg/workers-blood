@@ -742,7 +742,13 @@ async function bufferRequest(request, scope, limit, consume) {
       const next = used + value.byteLength;
       if (next > limit) return tooLarge();
       if (next > buffer.length) {
-        const capacity = Math.min(limit, Math.max(next, 65536, buffer.length * 2));
+        // Keep tiny uploads in a small tier; once the total exceeds 4 KiB,
+        // mirror the original growth from the 64 KiB floor for a tiny prior buffer.
+        const previous = buffer.length > 0 && buffer.length <= 4096 && next > 65536
+          ? 65536 : buffer.length;
+        const capacity = next <= 4096
+          ? Math.min(limit, 4096, Math.max(next, 1024, previous * 2))
+          : Math.min(limit, Math.max(next, 65536, previous * 2));
         const growth = capacity - buffer.length;
         if (bufferedCapacity + growth > aggregateLimit) {
           return new Response("Request buffering capacity exhausted", { status: 503 });
