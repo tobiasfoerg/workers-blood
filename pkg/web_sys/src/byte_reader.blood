@@ -22,7 +22,9 @@ pub struct ReadableByteStream {
     priv proxy: bool = false,
 }
 
+/// Create an independent reader position over the blob's borrowed bytes.
 pub fn Blob.stream(blob: Blob) -> ReadableByteStream from { blob } { ReadableByteStream { data: blob.data.view_of() } }
+/// Create an independent reader position over the file's borrowed bytes.
 pub fn File.stream(file: File) -> ReadableByteStream from { file } { ReadableByteStream { data: file.data.view_of() } }
 
 pub fn ReadableByteStream.locked(stream: ReadableByteStream) -> bool { stream.cursor.lock.get() }
@@ -51,6 +53,8 @@ pub fn ReadableByteStream.tee(stream: ReadableByteStream) -> (ReadableByteStream
     (ReadableByteStream { data, proxy: stream.proxy }, ReadableByteStream { data, proxy: stream.proxy })
 }
 
+/// Lock and consume the body, returning two independently readable branches.
+/// Cancelling one branch leaves the other readable.
 pub fn BufferedBody.tee(body: BufferedBody) -> (ReadableByteStream, ReadableByteStream) from { body } fails { BodyError } {
     acquire(body)?
     body.cursor.used.set(true)
@@ -74,6 +78,9 @@ priv fn acquire(body: BufferedBody) fails { BodyError } {
     body.cursor.acquire()?
 }
 
+/// Acquire a default reader without changing `body_used()`. Release it once to
+/// preserve unread bytes for the next reader; the first read or cancellation
+/// marks the body used. Null and live bodies fail instead of acquiring.
 pub fn BufferedBody.get_reader(body: BufferedBody) -> ReadableStreamDefaultReader from { body } fails { BodyError } {
     acquire(body)?
     ReadableStreamDefaultReader { data: body.buffer(), cursor: body.cursor }
@@ -98,10 +105,15 @@ pub fn ReadableStreamDefaultReader.read(reader: ReadableStreamDefaultReader) -> 
     if bytes.is_empty() { .None } else { .Some(bytes.to_vec()) }
 }
 
+/// Discard unread bytes and mark the body or stream used; the lock remains
+/// until release.
 pub fn ReadableStreamDefaultReader.cancel(reader: ReadableStreamDefaultReader) {
     reader.cursor.finish(reader.data.len())
 }
 
+/// Discard the remaining buffered bytes and mark the body used. Fails `Locked`
+/// while a reader holds it, `LiveBody` for live sources and `UnsupportedStream`
+/// for a null body.
 pub fn BufferedBody.cancel(body: BufferedBody) fails { BodyError } {
     if body.locked() { fail .Locked }
     if body.live.active() { fail .LiveBody }
@@ -116,8 +128,15 @@ pub linear struct ReadableStreamBYOBReader {
 }
 
 @derive(Copy)
-pub enum BYOBError { EmptyView, InvalidMinimum }
+pub enum BYOBError {
+    /// The supplied destination has zero length.
+    EmptyView,
+    /// The minimum must be in `1..=destination.len()`.
+    InvalidMinimum,
+}
 
+/// Acquire a BYOB reader without changing `body_used()`. Identity proxies
+/// reject BYOB with `UnsupportedStream`. Release once; unread bytes remain.
 pub fn BufferedBody.get_byob_reader(body: BufferedBody) -> ReadableStreamBYOBReader from { body } fails { BodyError } {
     if body.locked() { fail .Locked }
     if body.proxy { fail .UnsupportedStream }
@@ -136,6 +155,8 @@ pub fn ReadableStreamBYOBReader.read(
     std.slice.copy_bytes(mut destination, bytes)
 }
 
+/// Discard unread bytes and mark the body or stream used; the lock remains
+/// until release.
 pub fn ReadableStreamBYOBReader.cancel(reader: ReadableStreamBYOBReader) {
     reader.cursor.finish(reader.data.len())
 }

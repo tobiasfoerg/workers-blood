@@ -4,6 +4,8 @@ namespace web_api
 pub struct URL {
     priv inner: std.url.Url,
     priv authority: bool,
+    /// Live query list; mutations update `search()` and `href()` immediately.
+    /// Reads preserve the original query spelling until the first list update.
     pub params: URLSearchParams,
 }
 
@@ -166,6 +168,7 @@ priv fn query_list(query: str) -> URLSearchParams {
 }
 
 /// Query state override: only a leading '?' is a delimiter; '#' is data.
+/// A bare `"?"` retains a trailing delimiter in `href()`; `""` removes it.
 pub fn URL.set_search(mut url: URL, value: str) {
     if value.is_empty() {
         url.params = URLSearchParams.new()

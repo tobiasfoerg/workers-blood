@@ -30,4 +30,4 @@ into the upstream request.
 This example assigns a short public TTL only to the fixed origin's anonymous
 200 responses without cookies, variation or cache directives. Do not apply
 that policy to an origin serving personalized data. See [typed Fetch
-steps](../../worker/HTTP.md) for the API, failure modes and size limits.
+steps](../../worker/README.md#typed-steps) for the API, failure modes and size limits.

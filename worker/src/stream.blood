@@ -8,6 +8,11 @@ pub enum Branch { Source, Left, Right, Child(u32) }
 @derive(Copy)
 pub enum ReaderMode { Default, Byob }
 
+/// One reader operation per continuation. Open uses Source; Pair accepts related
+/// branches and exposes Left and Right. Split returns two new branch identifiers.
+/// EOF and reader cancellation leave the reader locked until Release.
+/// Use CancelReader while locked and Cancel otherwise. If a tee returns
+/// Cancelling, advance or cancel its peer before checking Cancellation.
 pub enum StreamOperation {
     Open(web_api.ReadableStream),
     Pair((web_api.ReadableStream, web_api.ReadableStream)),
@@ -39,6 +44,8 @@ pub enum StreamResult {
 
 /// Read into an owned byte view. The host transfers its buffer and returns
 /// the filled range. No Wasm borrow survives the asynchronous read.
+/// Acquire a Byob reader first. `min` must fit the nonempty buffer; the last
+/// chunk can be shorter when the source ends.
 pub fn StreamOperation.read_into(branch: Branch, move buffer: Vec<u8>, min: u32 = 1) -> StreamOperation {
     .ReadInto((branch, move buffer, min))
 }

@@ -40,8 +40,14 @@ pub enum BlobPart {
     File(File),
 }
 
+/// Line ending mode for text in Blob/File parts.
 @derive(Copy)
-pub enum Endings { Transparent, Native }
+pub enum Endings {
+    /// Preserve the text's line endings.
+    Transparent,
+    /// Normalize line endings to the host convention.
+    Native,
+}
 
 priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
     let bytes = std.bytes.Bytes.new()
@@ -62,10 +68,13 @@ priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
     bytes.into_vec()
 }
 
+/// Build a Blob from BlobParts. Text parts use UTF-8 and the requested line
+/// endings; Blob and File parts contribute only their bytes.
 pub fn Blob.from_parts(parts: [BlobPart], type_: str = "", endings: Endings = .Transparent) -> Blob {
     Blob.new(process_parts(parts, endings), type_)
 }
 
+/// Build a File from BlobParts; an omitted timestamp uses `FileClock.now_ms()`.
 pub fn File.from_parts(parts: [BlobPart], name: str, type_: str = "", last_modified: Option<i64> = .None, endings: Endings = .Transparent) -> File needs { FileClock } {
     File.new(process_parts(parts, endings), name, type_, last_modified)
 }
@@ -129,10 +138,13 @@ priv fn slice_blob(data: Vec<u8>, start: i64, end: i64, mime: str) -> Blob {
     Blob.new(data.slice(first, last), mime)
 }
 
+/// Slice clamped to the content length, counting negative offsets from the end.
+/// The result is a Blob with `content_type` normalized by the constructor.
 pub fn Blob.slice(b: Blob, start: i64 = 0, end: i64 = std.i64.MAX, content_type: str = "") -> Blob {
     slice_blob(b.data, start, end, content_type)
 }
 
+/// Slice clamped like `Blob.slice`, returning a Blob.
 pub fn File.slice(f: File, start: i64 = 0, end: i64 = std.i64.MAX, content_type: str = "") -> Blob {
     slice_blob(f.data, start, end, content_type)
 }

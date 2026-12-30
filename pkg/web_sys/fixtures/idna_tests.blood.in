@@ -1,6 +1,6 @@
 namespace web_api
 
-// Run in a disposable copy using the instructions in CONFORMANCE.md.
+// Run in a disposable copy; see "Reproduce the IDNA differential" in ../README.md.
 test "WPT IdnaTestV2 raw JSON through Web IDL USVString conversion" {
     let bytes = std.enc.base64_decode_vec(b"FIXTURE_BASE64", .Standard)?
     let data = std.json.Pull.with_surrogates(bytes, .Replace)

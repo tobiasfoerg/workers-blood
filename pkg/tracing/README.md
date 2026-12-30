@@ -77,7 +77,9 @@ A response stream and each `wait_until` task retain their own child context
 and can finish later. Pulls share a stream span. Cancellation is best effort
 when the runtime terminates an invocation. No request headers, URLs, arguments,
 environment values, error messages or payloads are added automatically.
-Platform invocation logs have their own settings and data collection.
+Platform invocation logs and native spans have separate settings. They can
+record URLs, KV keys and prefixes, R2 object names and upload IDs, and D1
+SQL text and bookmarks. Bind SQL values separately and restrict trace access.
 
 ### Cloudflare native spans
 

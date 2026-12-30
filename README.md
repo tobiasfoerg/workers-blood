@@ -23,12 +23,11 @@ use local resources and need no Cloudflare credentials.
 ## Where to start
 
 - [Basic responses](examples/basic/README.md) and [a caching proxy](examples/proxy/README.md).
-- [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker/TYPES.md).
+- [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker_build/README.md#generated-bindings).
 - [Portable Web APIs](pkg/web_sys/README.md) and [tracing](pkg/tracing/README.md).
 
-For asynchronous I/O, return a [typed step](worker/HTTP.md) and handle the
-result in `fetch_resume`. Continuation state is limited to 64 KiB. For bodies
-over the 4 MiB buffered limit, use [streaming](worker/STREAMING.md).
+See the SDK for [typed steps](worker/README.md#typed-steps),
+[limits](worker/README.md#sdk-limits) and [streaming](worker/README.md#streaming).
 
 ## Verify
 

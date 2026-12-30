@@ -33,7 +33,9 @@ pub fn ReadableStream.new(move state: Vec<u8> = []) -> ReadableStream {
 }
 
 /// Declare the byte count for a live producer. The host checks it at delivery.
-/// A local stream always uses the actual remaining output size.
+/// Set it after the final transform or `text_stream()`, which clear earlier
+/// declarations. Copies and tee branches retain it; a local stream always uses
+/// the actual remaining output size.
 pub fn ReadableStream.with_length(move source: ReadableStream, length: u64) -> ReadableStream {
     if source.local.is_none() { source.exact_length = .Some(length) }
     source
@@ -55,13 +57,17 @@ pub fn ReadableStream.native_source(source: ReadableStream, invocation: u64) -> 
     .Some(source.source_id)
 }
 
+/// Declared output length for a live stream, or actual remaining size for a
+/// local stream. Returns `None` for a null body, distinct from an empty body.
 pub fn BufferedBody.stream_length(body: BufferedBody) -> Option<u64> {
     if body.data is .Some(bytes) { return .Some(bytes.len()) }
     body.live.length()
 }
 
-/// Transform a live input. The final call has an empty input and done=true
-/// so the transform can flush retained bytes. Text input is decoded first.
+/// Transform a live input, decoding text first when supplied by `text_stream`.
+/// Local, generated callback and buffered bodies fail with `UnsupportedStream`.
+/// Clears any earlier length declaration. The final call has an empty input and
+/// done=true so the transform can flush retained bytes.
 pub fn ReadableStream.pipe_through(
     move source: ReadableStream,
     move state: Vec<u8> = [],
@@ -100,6 +106,9 @@ fn ReadableStream.tee_branch(source: ReadableStream) -> ReadableStream {
 }
 
 /// The Worker can open both branches together, or forward a single branch.
+/// Branches have independent cursors and share a transform identity, so an
+/// upstream callback runs once. Attaching separate transforms after tee
+/// creates independent callbacks even when their state matches.
 pub fn ReadableStream.tee(move source: ReadableStream) -> (ReadableStream, ReadableStream) {
     let other = source.tee_branch()
     // Both branches start undisturbed at the parent's current position.
@@ -107,6 +116,8 @@ pub fn ReadableStream.tee(move source: ReadableStream) -> (ReadableStream, Reada
     (move source, move other)
 }
 
+/// Transfer a live host source; buffered or null bodies fail with
+/// `UnsupportedStream`.
 pub fn BufferedBody.stream(body: BufferedBody) -> ReadableStream fails { BodyError } {
     body.take_stream(false)?
 }
@@ -146,6 +157,9 @@ pub linear struct ReadableStreamTextReader {
 
 pub fn ReadableStream.locked(source: ReadableStream) -> bool { source.cursor.lock.get() }
 
+/// Acquire a reader for a local text stream. Release once to preserve unread
+/// text; the first read or cancellation marks it used. Live or callback
+/// streams fail with `LiveBody`; this reader is for local decoded output only.
 pub fn ReadableStream.get_reader(source: ReadableStream) -> ReadableStreamTextReader from { source } fails { BodyError } {
     if source.local.is_none() { fail .LiveBody }
     source.cursor.acquire()?
@@ -169,11 +183,14 @@ pub fn ReadableStreamTextReader.read(reader: ReadableStreamTextReader) -> Option
     if text.is_empty() { .None } else { .Some(move text) }
 }
 
+/// Discard the remaining text; the reader keeps its lock until release.
 pub fn ReadableStreamTextReader.cancel(reader: ReadableStreamTextReader) {
     let source = reader.source
     source.cursor.finish(source.cursor.position.get() + source.remaining().len())
 }
 
+/// Discard the remaining local text stream and mark it used. Fails `Locked`
+/// while a reader holds the stream and `LiveBody` for live or callback streams.
 pub fn ReadableStream.cancel(source: ReadableStream) fails { BodyError } {
     if source.locked() { fail .Locked }
     if source.local.is_none() { fail .LiveBody }

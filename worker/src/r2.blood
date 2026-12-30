@@ -21,16 +21,30 @@ pub struct R2Operation {
     priv stream: Option<web_api.ReadableStream> = .None,
 }
 
+/// Binding, validation and host failure categories. Raw exceptions stay out of
+/// responses and SDK logs.
 @derive(Copy)
 pub enum R2Error {
+    /// The named binding is absent.
     MissingBinding,
+    /// The binding is undeclared or of the wrong kind.
     WrongBinding,
+    /// The handle belongs to a stale invocation.
     Scope,
+    /// Bad options, keys, counts, duplicates or formats (native 400).
     Invalid,
+    /// A command or body size limit was exceeded (native 413).
     LimitExceeded,
+    /// The bucket or host was otherwise unavailable. Locally, exact EOF can
+    /// report native code 0, which stays here because unrelated errors share
+    /// that code.
     Unavailable,
+    /// The object or multipart upload was not found.
     NotFound,
+    /// An invalid range, including zero-length or zero-suffix requests rejected
+    /// before contacting R2.
     Range,
+    /// A supplied checksum did not match the stored object.
     Checksum,
     /// A locked object or policy/bucket conflict (native 10069).
     Conflict,
@@ -40,17 +54,23 @@ pub enum R2Error {
     Internal,
 }
 
+/// Failure formatting stored HTTP metadata. `InvalidExpiry` means
+/// `cache_expiry_ms` cannot be represented as a four-digit-year HTTP date.
 @derive(Copy)
 pub enum R2MetadataError {
     InvalidExpiry,
 }
 
+/// Storage class stored with the object. Local buckets with an empty storage
+/// class report `Standard`.
 @derive(Copy, std.Json)
 pub enum R2StorageClass {
     Standard,
     InfrequentAccess,
 }
 
+/// Which metadata a listing requests. Empty metadata on a listing can mean it
+/// was omitted rather than absent.
 @derive(Copy)
 pub enum R2Include {
     HttpMetadata,
@@ -67,8 +87,11 @@ pub enum R2Checksum {
     Sha512(str),
 }
 
-/// Write payload. `Empty` writes an empty body, `Bytes` preserves raw bytes,
-/// and `Stream` transfers a live body with a known length.
+/// Write payload. `Empty` writes an empty body, `Text` stores UTF-8 text,
+/// `Bytes` preserves raw bytes, and `Stream` transfers a live body with a known
+/// length. Give `Stream` an untouched `req.stream()` with `Content-Length` or a
+/// transform whose exact output size is declared with `source.with_length(n)`;
+/// unknown-length input is not spooled.
 pub enum R2Data {
     Empty,
     Text(str),
@@ -76,7 +99,8 @@ pub enum R2Data {
     Stream(web_api.ReadableStream),
 }
 
-/// Conditional request constraints. Dates are Unix epoch milliseconds.
+/// Conditional request constraints. Dates are Unix epoch milliseconds. Pass
+/// the unquoted `R2Object.etag` (not `http_etag`) to the ETag fields.
 pub struct R2Conditional {
     pub etag_matches: Option<str> = .None,
     pub etag_does_not_match: Option<str> = .None,
@@ -107,7 +131,10 @@ pub struct R2Checksums {
     pub sha512: Option<str> = .None,
 }
 
-/// A byte range request or the range echoed on a ranged object.
+/// A byte range request or the range echoed on a ranged object. Zero-length
+/// and zero-suffix requests return `.Error(.Range)` before contacting R2. On a
+/// result, `R2Object.size` is the full object size while `range` describes the
+/// slice actually returned.
 @derive(Copy, std.Json)
 pub struct R2Range {
     pub offset: Option<u64> = .None,
@@ -115,27 +142,34 @@ pub struct R2Range {
     pub suffix: Option<u64> = .None,
 }
 
+/// Request `length` bytes starting at `offset`.
 pub fn R2Range.offset_length(offset: u64, length: u64) -> R2Range {
     R2Range { offset: .Some(offset), length: .Some(length) }
 }
 
+/// Request from `offset` through the end of the object.
 pub fn R2Range.offset_to_end(offset: u64) -> R2Range {
     R2Range { offset: .Some(offset) }
 }
 
+/// Request the first `length` bytes.
 pub fn R2Range.prefix(length: u64) -> R2Range {
     R2Range { length: .Some(length) }
 }
 
+/// Request the final `suffix` bytes.
 pub fn R2Range.suffix(suffix: u64) -> R2Range {
     R2Range { suffix: .Some(suffix) }
 }
 
+/// Options for `R2.get`: conditional constraints, a byte range, or both.
 pub struct R2GetOptions {
     pub only_if: Option<R2Conditional> = .None,
     pub range: Option<R2Range> = .None,
 }
 
+/// Options for `R2.put`: conditions, stored HTTP and custom metadata, one
+/// checksum digest and storage class.
 pub struct R2PutOptions {
     pub only_if: Option<R2Conditional> = .None,
     pub http_metadata: Option<R2HttpMetadata> = .None,
@@ -144,6 +178,9 @@ pub struct R2PutOptions {
     pub storage_class: Option<R2StorageClass> = .None,
 }
 
+/// Options for `R2.list`. A `delimiter` groups keys into `delimited_prefixes`;
+/// pass `page.cursor` back unchanged while `page.truncated`. Request metadata
+/// with `include`; empty metadata on a listing can mean it was omitted.
 pub struct R2ListOptions {
     pub limit: Option<u32> = .None,
     pub prefix: Option<str> = .None,
@@ -153,12 +190,17 @@ pub struct R2ListOptions {
     pub include: Option<R2Include> = .None,
 }
 
+/// Metadata and storage class applied when a multipart upload is created.
 pub struct R2MultipartOptions {
     pub http_metadata: Option<R2HttpMetadata> = .None,
     pub custom_metadata: Option<Map<str, str>> = .None,
     pub storage_class: Option<R2StorageClass> = .None,
 }
 
+/// Metadata for one stored object. `size` is the full object size; `range` is
+/// the slice actually returned on a range read. `etag` is unquoted (use it in
+/// `R2Conditional`); `http_etag` is the quoted HTTP value. `uploaded_ms` is
+/// Unix epoch milliseconds.
 @derive(std.Json)
 pub struct R2Object {
     pub key: str,
@@ -174,6 +216,8 @@ pub struct R2Object {
     @std.Json(rename: "storageClass") pub storage_class: R2StorageClass,
 }
 
+/// One listing page. Pass `cursor` back unchanged while `truncated` is true;
+/// `delimited_prefixes` holds grouped prefixes when a `delimiter` was used.
 @derive(std.Json)
 pub struct R2Page {
     pub objects: Vec<R2Object>,
@@ -240,46 +284,69 @@ pub fn R2Object.write_http_metadata(
     object.http_metadata.write_headers(mut headers)?
 }
 
+/// Receipt from one uploaded part. Multipart ETags are opaque; keep the
+/// returned part number and ETag together for completion.
 @derive(std.Json)
 pub struct R2Part {
     @std.Json(rename: "partNumber") pub part_number: u32,
     pub etag: str,
 }
 
-/// An opaque multipart upload handle. Resuming one makes no storage request.
+/// An opaque multipart upload handle. Resuming one makes no storage request;
+/// the first operation on a resumed handle checks the upload at R2. Persist the
+/// key, upload ID and completed part descriptors across requests, and abort
+/// abandoned uploads explicitly.
 pub struct R2Multipart {
     priv target: BindingRef,
     priv key: str,
     priv upload_id: str,
 }
 
+/// The object key this multipart upload targets.
 pub fn R2Multipart.key(upload: R2Multipart) -> str {
     upload.key.clone()
 }
 
+/// The opaque upload identifier.
 pub fn R2Multipart.upload_id(upload: R2Multipart) -> str {
     upload.upload_id.clone()
 }
 
 /// A streaming object body. The object metadata describes the full object,
-/// including the `range` actually returned when a range was requested.
+/// including the `range` actually returned when a range was requested. An
+/// empty object has a stream that ends immediately; a missing object has no
+/// stream. Move the stream into a response body or a reader operation; a
+/// discarded download is cancelled on invocation exit.
 pub struct R2Body {
     pub object: R2Object,
     pub stream: web_api.ReadableStream,
 }
 
+/// Outcome of a staged R2 operation.
 pub enum R2Result {
+    /// The requested object was absent; a missing object has no body stream.
     Missing,
+    /// A conditional request failed; carries the current object metadata.
     PreconditionFailed(R2Object),
+    /// A conditional put did not store the object.
     NotStored,
+    /// Head result with object metadata only.
     Found(R2Object),
+    /// Get result with a streaming body.
     Body(R2Body),
+    /// Put or multipart completion succeeded.
     Stored(R2Object),
+    /// Delete succeeded, including for absent keys.
     Deleted,
+    /// One list page.
     Page(R2Page),
+    /// Created multipart upload handle.
     Upload(R2Multipart),
+    /// Uploaded part receipt.
     Part(R2Part),
+    /// Multipart upload aborted.
     Aborted,
+    /// A category rather than raw exceptions.
     Error(R2Error),
 }
 
@@ -554,8 +621,9 @@ pub fn R2.head(bucket: R2, key: str) -> R2Operation {
     }
 }
 
-/// Retrieve an object body as a streaming descriptor. Resumes with
-/// `.Body(body)`, `.PreconditionFailed(object)` or `.Missing`.
+/// Retrieve an object body as a streaming descriptor. Supports `R2GetOptions`
+/// conditions and ranges; resumes with `.Body(body)`,
+/// `.PreconditionFailed(object)` carrying the current metadata, or `.Missing`.
 pub fn R2.get(bucket: R2, key: str, options: R2GetOptions = R2GetOptions {}) -> R2Operation {
     R2Operation {
         target: bucket.target.clone(),
@@ -565,7 +633,8 @@ pub fn R2.get(bucket: R2, key: str, options: R2GetOptions = R2GetOptions {}) -> 
     }
 }
 
-/// Store a payload. Resumes with `.Stored(object)` or `.NotStored`.
+/// Store a payload. Resumes with `.Stored(object)` or `.NotStored` when a
+/// condition failed.
 pub fn R2.put(
     bucket: R2,
     key: str,
@@ -590,6 +659,7 @@ pub fn R2.put(
     }
 }
 
+/// Store one UTF-8 text value.
 pub fn R2.put_text(
     bucket: R2,
     key: str,
@@ -599,6 +669,7 @@ pub fn R2.put_text(
     R2.put(bucket, key, .Text(value.clone()), options)
 }
 
+/// Store one binary value.
 pub fn R2.put_bytes(
     bucket: R2,
     key: str,
@@ -608,6 +679,7 @@ pub fn R2.put_bytes(
     R2.put(bucket, key, .Bytes(move value), options)
 }
 
+/// Encode a typed value as JSON and store it.
 pub fn R2.put_json<T: std.Json>(
     bucket: R2,
     key: str,
@@ -618,6 +690,10 @@ pub fn R2.put_json<T: std.Json>(
     R2.put(bucket, key, .Text(move text), options)
 }
 
+/// Store a live stream. Give an untouched `req.stream()` with a known
+/// `Content-Length`; declare a transform's exact output length with
+/// `source.with_length(n)`. Workerd enforces the declared count during transfer
+/// and unknown-length input is not spooled.
 pub fn R2.put_stream(
     bucket: R2,
     key: str,
@@ -627,7 +703,8 @@ pub fn R2.put_stream(
     R2.put(bucket, key, .Stream(move source), options)
 }
 
-/// Delete one object. The host receives a JSON array even for one key.
+/// Delete one object. The host receives a JSON array even for one key; resumes
+/// with `.Deleted` even for an absent key.
 pub fn R2.delete(bucket: R2, key: str) -> R2Operation {
     let keys: Vec<str> = [key.clone()]
     R2Operation {
@@ -638,7 +715,9 @@ pub fn R2.delete(bucket: R2, key: str) -> R2Operation {
     }
 }
 
-/// Delete up to 1,000 keys in one operation.
+/// Delete 1–1,000 keys in one operation. Each key must be nonempty and at most
+/// 1,024 UTF-8 bytes; absent keys still count as deleted. Invalid counts,
+/// duplicates or formats return `.Error(.Invalid)`.
 pub fn R2.delete_many(bucket: R2, keys: Vec<str>) -> R2Operation {
     R2Operation {
         target: bucket.target.clone(),
@@ -649,6 +728,8 @@ pub fn R2.delete_many(bucket: R2, keys: Vec<str>) -> R2Operation {
 }
 
 /// List objects with optional prefix, cursor, delimiter, grouping and metadata.
+/// Resumes with `.Page(page)`; pass `page.cursor` back unchanged while
+/// `page.truncated`.
 pub fn R2.list(bucket: R2, options: R2ListOptions = R2ListOptions {}) -> R2Operation {
     R2Operation {
         target: bucket.target.clone(),
@@ -681,7 +762,9 @@ pub fn R2.resume_multipart_upload(bucket: R2, key: str, upload_id: str) -> R2Mul
     }
 }
 
-/// Upload one part (1..=10000). Resumes with `.Part(part)`.
+/// Upload one part (1..=10000). Use ascending part numbers from 1 through
+/// 10,000, with equal-sized parts of at least 5 MiB except for the final part.
+/// Resumes with `.Part(part)`.
 pub fn R2Multipart.upload_part(upload: R2Multipart, part_number: u32, move data: R2Data) -> R2Operation {
     let bytes: Option<Vec<u8>> = .None
     let stream: Option<web_api.ReadableStream> = .None
@@ -702,7 +785,8 @@ pub fn R2Multipart.upload_part(upload: R2Multipart, part_number: u32, move data:
     }
 }
 
-/// Complete a multipart upload from uploaded part receipts. Resumes with
+/// Complete a multipart upload from 1–10,000 uploaded part receipts with unique
+/// part numbers from 1 to 10,000 and nonempty ETags. Resumes with
 /// `.Stored(object)`.
 pub fn R2Multipart.complete(upload: R2Multipart, parts: Vec<R2Part>) -> R2Operation {
     let options = "{\"uploadId\":${std.json.encode(upload.upload_id)},\"parts\":${std.json.encode(parts)}}"

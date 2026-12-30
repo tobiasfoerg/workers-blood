@@ -1,95 +1,184 @@
-# Fetch execution context
+# Workers SDK
 
-For structured events and scoped spans, see [tracing](../pkg/tracing/README.md).
+Start with the [basic handler](../examples/basic/src/main.blood). Use
+`fetch(req)` for a direct response or `fetch(req, env, ctx)` for bindings
+and lifecycle hooks. `@derive(worker.Start)` runs once per Wasm instance.
+A Wasm trap retires the instance; subsequent requests start fresh. The host
+doesn't replay interrupted work.
 
-For typed resource bindings, see [Workers KV](KV.md), [R2](R2.md) and [D1](D1.md).
-Generate [app-local accessors](TYPES.md) with `worker_build types`.
-Run the local [KV](../examples/kv/README.md), [R2](../examples/r2/README.md)
-or [D1](../examples/d1/README.md) example.
+## Typed steps
 
-For the [Worker integration ledger](CONFORMANCE.md), see the linked
-standards and runtime observations. File creation and `req.form_data()` /
-`response.form_data()` use `needs { web_api.FileClock }`. The generated
-Worker layer supplies current epoch milliseconds from the runtime; pass
-`.Some(0)` to `File.new` for an explicit Unix epoch timestamp. Call
-`form_data()` on a concrete request or response: Blood trait methods
-cannot declare the clock effect.
+For asynchronous I/O, return `worker.Step<State>` and define a public
+`State` with `@derive(std.Json)` in the handler namespace. The host runs one
+operation, then calls `fetch_resume(move event, state, ctx)`. Return the next
+step or `.Reply(move response)`. The [proxy](../examples/proxy/src/main.blood)
+shows the entire cache → Fetch → reply flow.
 
-See [typed environment access](ENV.md) for variables, JSON and secret text,
-and [request body decisions](STREAMING.md) for early responses, live forwarding
-and bounded reads. Ordinary buffered requests now have a 4 MiB limit.
+Choose the narrowest event type that covers the handler. Each row includes
+the operations above it. The [builder](../worker_build/README.md) uses the
+resume signature to select host calls.
 
-For outbound HTTP and caching, see [typed Fetch steps](HTTP.md) and the
-[runnable proxy](../examples/proxy/README.md). Existing
-[CacheStep](CACHE.md) handlers continue to work.
+| Resume parameter | Additional steps | Example |
+|---|---|---|
+| `worker.Event` | `.Fetch`, `.Cache` | [Proxy](../examples/proxy/README.md) |
+| `worker.ResourceEvent` | `.Kv`, `.Stream` | [KV](../examples/kv/README.md) |
+| `worker.R2Event` | `.R2` | [R2](../examples/r2/README.md) |
+| `worker.D1Event` | `.D1` | [D1](../examples/d1/README.md) |
 
-## Porting existing handlers
+Only owned JSON data survives in state. Keep requests, streams, statements,
+binding handles and borrows in the current turn. Reacquire handles from
+`ctx.env()` on resume. A custom handler name replaces `fetch` in sibling
+names. The older `CacheStep` / `fetch_cache` interface uses byte state and
+cannot be combined with `fetch_resume`.
 
-- `worker.Response.json` validates and preserves the exact `std.Json` bytes,
-  including large signed/unsigned integers and `1.0`. Browser-compatible
-  `web_api.Response.json` keeps JavaScript number formatting (`1`). A JS
-  client that parses large integers into `Number` can still lose precision;
-  for those clients use decimal strings.
-- Select `.Manual` explicitly if a Fetch caller expects to inspect redirects.
-  The Worker now honors `.Follow`. Check [HTTP](HTTP.md) before forwarding
-  any credentials. Live response streams are opt-in.
-- Update exhaustive matches for new storage results and errors. In particular,
-  [D1](D1.md) can report successful execution with unreadable rows; a failure
-  to return those rows is not evidence that a write rolled back.
-- Ordinary typed failures keep the current instance. A Wasm runtime trap
-  retires it; the next request starts a new instance and runs `start` again.
-  Pending callbacks from the retired instance fail rather than replaying
-  work or transferring their handles to the replacement.
+### SDK limits
 
-The three-argument Fetch handler borrows Cloudflare's execution context for
-one call. Declare `worker.ExecutionContext` for lifecycle effects. Reading
-props and version metadata needs no effect. The one-argument handler is unchanged.
+| Boundary | Limit and consequence |
+|---|---|
+| Fetch, Cache and storage combined | 16 operations per invocation. Reply on the limit error; another attempt fails. |
+| Typed continuation state | 64 KiB encoded per turn. Oversize state cannot resume (500). |
+| Buffered bodies | 4 MiB each. Oversize incoming uploads return 413; oversize buffered replies on typed resume/body paths return 500. |
+| Incoming buffer reservations | 16 MiB shared per isolate; exhaustion returns 503. Copies, streams and Wasm use additional memory. |
+| Typed HTTP metadata | 128 KiB for the incoming head plus `cf` (431), each command and buffered response metadata. |
+| Storage | 4 MiB per buffered payload or encoded result. JSON escaping, arrays of BLOB bytes and metadata count. |
 
-```blood
-namespace app
+Platform quotas apply separately. For independent background work, declare
+`needs { worker.ExecutionContext }` and use [`ctx.wait_until`](src/context.blood).
+`ctx.pass_through_on_exception()` requires a fallback origin and an uncaught
+exception. Only an untouched upload can be forwarded. A normal HTTP error
+response does not trigger fallback.
 
-@derive(worker.Start)
-pub fn start() {}
+## HTTP
 
-pub fn fetch_wait_until(payload: str) needs { std.Log } {
-    std.Log.info("background: $payload")
-}
+`worker.Request` and `worker.Response` wrap [portable Web values](../pkg/web_sys/README.md)
+in `.inner`. Worker constructors use server header rules. Local workerd
+preserved separate `Set-Cookie` lines and manual gzip bytes. Worker JSON
+retains exact `std.Json` bytes (`1.0`, full-width integers); portable
+`Response.json` uses JavaScript number formatting (`1`). Use strings for
+large IDs consumed by JavaScript `Number` clients.
+For files and `form_data()` declare `needs { web_api.FileClock }`. The
+generated layer supplies the clock. Call `form_data()` on the concrete
+request or response because the portable body trait cannot declare effects.
 
-@derive(worker.Fetch)
-pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Response
-    needs { std.Log, worker.ExecutionContext } {
-    ctx.pass_through_on_exception()
-    let props = try ctx.props<std.json.Value>()
-    let version = try ctx.version<std.json.Value>()
-    std.Log.info("props decoded: ${props.is_ok()}, version decoded: ${version.is_ok()}")
-    let .Ok(_) = try ctx.wait_until(req.inner.url, 250) else {
-        return worker.Response.ok("Background work unavailable")
-    }
-    worker.Response.ok("Accepted")
-}
-```
+Build a fresh request to a trusted HTTP(S) URL. The transport omits inherited
+`Cookie` and `Authorization` even after `append`; `set` or fresh headers opt
+into forwarding them. `.Follow` can send explicit credentials across origins.
+Use `.Manual` and validate each destination for sensitive requests.
+`.Error` rejects redirect statuses even without `Location`. HTTP 4xx/5xx
+responses arrive as `.Fetched`; transport errors arrive as `.Failed`.
 
-`wait_until(value, delay_ms = 0)` copies a JSON-encoded value into an owned
-task. Each call registers a separate native `ctx.waitUntil` promise covering
-`scheduler.wait` and one synchronous call to `<handler>_wait_until` in the
-same namespace. The callback receives JSON text (including quotes for a JSON
-string); use `std.json.decode<T>` to recover your type. It may use `std.Log`.
-No context, request, borrowed memory or suspended Blood frame survives the
-handler. This supports deferred Blood work, not arbitrary futures. CPU-heavy
-callbacks still occupy the isolate. A callback trap rejects its promise.
+Pass `req.inner.signal` to follow a client disconnect. Combine it with
+`web_api.AbortSignal.timeout(ms)` via `AbortSignal.any` for a deadline
+(`needs { web_api.AbortTimer }`). A local controller is snapshotted at
+`.Fetch`. Read its reason before dispatch. Timeouts and linked disconnects
+remain active through a streamed body; after headers they fail the stream.
+Disconnect notification depends on the runtime and compatibility flags.
 
-`MissingHandler` means the sibling function was absent at build time.
-`LimitExceeded` means more than 16 tasks per invocation, more than 64 KiB
-of encoded JSON per task, or a delay above 30,000 ms. Cloudflare's
-[shared background deadline](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)
-still applies; scheduling does not guarantee completion.
+### Cache
 
-`pass_through_on_exception()` immediately asks workerd to fail open on an
-uncaught exception. It requires an origin. Returning an HTTP error response
-doesn't trigger it. Already-consumed uploads, including buffered Fetch bodies,
-cannot be sent again.
+Use `worker.caches.default()` or `worker.caches.open(name)`. The
+[Workers cache](https://developers.cloudflare.com/workers/runtime-apis/cache/)
+is local to a data center. Use GET keys with explicit freshness and all
+representation dimensions. Never put personalized data under a shared key.
+A successful put does not guarantee a hit. `Set-Cookie` normally prevents
+storage; avoid 206 responses and `Vary: *`. Preserve range and conditional
+headers for host-generated 206/304 hits.
 
-`props<T>()` and `version<T>()` decode JSON snapshots and can fail with
-`std.json.Bad`. Version returns `None` when unavailable. JSON serialization can
-omit non-data properties; RPC capabilities, `ctx.exports`, tracing and
-experimental abort are outside this HTTP adapter.
+Use `.Cache(cache.put(key, move response), move state)` to handle the result.
+For a best-effort write followed by the same buffered reply, use `.Store`.
+See [cache operations](src/cache.blood) for key handling and live hits.
+
+## Streaming
+
+Choose the input strategy **before** reading the request:
+
+- Ordinary handlers receive a buffered body. To decide from the head, return
+  [`BodyPlan<State>`](src/head.blood). `fetch_body(move event, state, env, ctx)`
+  returns `BodyStep<State>`: `.Continue` on chunks, `.Reply` to finish or
+  `.Async` to hand off to `fetch_resume`. Cancellation is best effort.
+- For direct forwarding, define `fetch_stream(req: worker.Request) -> bool`
+  as in [KV](../examples/kv/src/main.blood), or build with `--stream` for
+  all uploads. These selectors are mutually exclusive with `BodyPlan`.
+  Transfer `req.stream()` into a `.Stream` body. Set `duplex: .Some(.Half)`
+  for portable Fetch compatibility.
+- Set `stream_response: true` in `RequestInit` or `CacheQueryOptions` for a
+  live result. Reply with it, transfer it into the next operation or open a
+  reader immediately. Unclaimed downloads are cancelled.
+
+For generated bodies and live transforms, define
+`fetch_pull(mut state: Vec<u8>, input: [u8], done: bool, signal: web_api.AbortSignal) -> Option<Vec<u8>>`.
+Declare `web_api` as a direct dependency when naming its types. Return
+nonempty bytes from a producer or `.None` to close. A transform may return
+`.Some([])` to skip output and flush on empty input with `done=true`.
+Discard output on cancellation. Host input arrives in pieces of at most
+64 KiB before decoding; UTF-8 characters can span chunks.
+
+Apply a shared transform before `tee`. Set `source.with_length(n)` **after**
+transformation when the output size is known. A mismatch can fail delivery
+after headers. KV and R2 streaming writes require a known byte count.
+Use `ResponseInit.manual_encoding` when bytes already carry `Content-Encoding`.
+
+For [independent readers](src/stream.blood), return `.Stream(operation, move state)`.
+Open one source or pair, acquire a reader, read through `.End`, then release.
+Finish or cancel every leaf before opening another tree. Each invocation
+allows 65,536 reader operations, 31 splits per tree and 4 MiB per buffer
+or chunk. At 4 MiB skew, advance or cancel the lagging peer. Pressure across
+different transforms counts input bytes. A filter can exhaust that budget
+within one pull and fail its branch; release the reader.
+
+## Bindings
+
+Use [generated extensions](../worker_build/README.md#generated-bindings) or
+dynamic names. `env.DB()` and `env.d1("DB")` select the same declared D1
+binding. Handles are lazy; distinguish a missing or wrong-kind binding
+from an absent record. Use trusted names and authorize access in your app.
+
+Reading data needs `worker.Environment`. Names are 1–256 UTF-8 bytes and
+encoded values are limited to 64 KiB. Use `env.text` for public strings,
+`env.json<T>` for objects or arrays and [`env.with_secret`](src/env.blood)
+for credentials. Workerd exposes ordinary variables and traditional secrets
+as strings. Never fall back to `text` for secrets or put exposed values in
+state, errors, logs or responses. [Platform traces](../pkg/tracing/README.md)
+can include URLs, keys, SQL text and bookmarks.
+
+### KV
+
+Return `.Kv(env.STORE().get(key), move state)` and distinguish `.Found`,
+`.Missing` and `.Error`. Single-value `.Json` reads validate UTF-8 and JSON;
+bulk reads use native text. Use `stream_with_metadata` or `put_stream` for
+large values. Bulk requests accept 1–100 keys and materialize the native map
+before the encoded result limit is applied. Metadata is limited to 1,024
+bytes after compaction and uses JavaScript numbers. Store exact decimals
+and large IDs as strings. See [KV options and value types](src/kv.blood).
+
+### R2
+
+Return `.R2(env.FILES().get(key), move state)`. A failed read condition
+returns metadata without a body. For `.Body`, use the returned range for
+the slice and `object.size` for the whole object. Replay HTTP metadata with
+`write_http_metadata` and set `ETag` separately from `http_etag`. The
+[example](../examples/r2/src/main.blood) verifies size with HEAD before
+mapping ambiguous native code 0 to HTTP 416 at EOF. A concurrent write
+can change size between calls.
+
+Delete up to 1,000 keys or complete up to 10,000 unique part receipts in
+one operation. Each list travels in the 4 MiB payload. Preserve opaque
+part ETags, use equal-sized parts of at least 5 MiB except the last, and
+abort abandoned uploads. See [R2 operations](src/r2.blood).
+
+### D1
+
+Use fixed SQL with bound values, for example
+`db.prepare("SELECT name FROM demo_items WHERE id = ?1").bind([.Int(1)]).all()`.
+Use `.batch()` for a transaction; separate steps and multiline `.exec()`
+do not share that guarantee. For session continuity, carry the opaque
+`response.session_token()` and use `db.with_session_token(token, fallback)`.
+The adapter checks 100 parameters per statement, 100,000 SQL bytes and
+2,000,000 bytes per string or BLOB. Page large results.
+
+**A failed result can follow a committed write.** Local batches committed
+even when an unsafe integer or oversized result prevented row delivery.
+`ResultUnavailable` retains the safe metadata prefix and bookmark when
+available. `OutcomeUnknown` and `MissingColumn` can also follow writes.
+Reconcile before retrying. Use the [D1 error and row APIs](src/d1.blood)
+to distinguish rollback, missing columns, NULL and type mismatches.

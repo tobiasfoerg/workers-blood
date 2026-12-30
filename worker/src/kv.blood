@@ -11,8 +11,8 @@ pub fn Env.kv(env: Env, name: str) -> Kv {
     Kv { target: BindingRef { invocation: env.invocation, name: name.clone() } }
 }
 
-/// The legacy Pending.operation storage slot stays opaque so exhaustive
-/// Operation matches keep compiling when new storage families are used.
+/// Opaque storage operation shared by KV, R2 and D1. The resume event
+/// distinguishes the resource family.
 pub struct KvOperation {
     priv request: StorageRequest,
 }
@@ -32,27 +32,41 @@ priv struct NamespaceRequest {
     priv stream: Option<web_api.ReadableStream> = .None,
 }
 
+/// How a single KV read decodes the stored value. Bulk reads use native text.
+/// `Text` decodes UTF-8 with
+/// replacement for malformed sequences; `Bytes` preserves the raw bytes; `Json`
+/// requires strict UTF-8 and valid JSON, preserves the original text (including
+/// literal `null`), and reports malformed bytes or a leading BOM as
+/// `.InvalidJson`.
 @derive(Copy)
 pub enum KvReadFormat { Text, Json, Bytes }
 
-/// Read format and optional edge cache TTL in seconds (host validates >= 30).
+/// Read format and optional edge cache TTL in seconds. The minimum allowed
+/// edge cache TTL is 30 seconds; the host validates it.
 @derive(Copy)
 pub struct KvRead {
     pub format: KvReadFormat = .Text,
     pub cache_ttl: Option<u64> = .None,
 }
 
-/// Write options. `metadata` is raw JSON text; the host parses it separately.
-/// `expiration` is Unix seconds and `expiration_ttl` is relative seconds;
-/// the host validates each (>= 60) and rejects setting both.
+/// Write options. `expiration` is Unix seconds and `expiration_ttl` is relative
+/// seconds; the host requires each to be at least 60 seconds ahead (the pinned
+/// runtime accepts expiration values through 2147483647) and rejects setting
+/// both. `metadata` is raw JSON text; the host parses it separately, rejects
+/// unsafe integers and non-finite or underflowing/overflowing numbers as
+/// `.InvalidJson`, and caps the compacted metadata at 1024 bytes
+/// (`.LimitExceeded`). A write replaces prior metadata; JSON `null` reads back
+/// as absent metadata. Native metadata uses JavaScript numbers, so decimal
+/// precision and the sign of zero may change; store exact decimals as strings.
 pub struct KvPut {
     pub expiration: Option<u64> = .None,
     pub expiration_ttl: Option<u64> = .None,
     pub metadata: Option<str> = .None,
 }
 
-/// Write payload. `Json` holds raw encoded JSON text and uses kind `putJson`.
-/// `Stream` transfers a live body with a known length.
+/// Write payload. `Text` stores UTF-8 text, `Json` stores strictly validated
+/// JSON text through kind `putJson`, `Bytes` preserves raw bytes, and `Stream`
+/// transfers a live body with a known length.
 pub enum KvWrite {
     Text(str),
     Json(str),
@@ -60,25 +74,42 @@ pub enum KvWrite {
     Stream(web_api.ReadableStream),
 }
 
-/// List options; `limit` is validated by the host in 1..=1000.
+/// List options. `prefix` is at most 512 bytes; `limit` is validated by the
+/// host in 1..=1000; `cursor` is opaque and must be sent back unchanged with
+/// the same prefix until `list_complete`.
 pub struct KvList {
     pub prefix: Option<str> = .None,
     pub limit: Option<u32> = .None,
     pub cursor: Option<str> = .None,
 }
 
+/// Binding, validation and host failure categories. Raw host messages are not
+/// returned.
 @derive(Copy)
 pub enum KvError {
+    /// The named binding is absent.
     MissingBinding,
+    /// The binding is undeclared or of the wrong kind.
     WrongBinding,
+    /// Bad keys or options, or a native 400/414 failure.
     Invalid,
+    /// A size or turn limit was exceeded.
     LimitExceeded,
+    /// The binding or host was otherwise unavailable.
     Unavailable,
+    /// Strict JSON, metadata-number or result-decoding validation failed.
     InvalidJson,
+    /// The handle belongs to a stale invocation.
     Scope,
+    /// Native request rate limiting (HTTP 429); report separately from
+    /// `Unavailable`.
     Throttled,
 }
 
+/// A buffered single-key value. `metadata` is JSON text when requested; reads
+/// reject unsafe integral or non-finite numbers in native metadata, including
+/// nested list and bulk entries. `cache_status` is optional on pages, entries
+/// and values, and local observations can omit it.
 pub struct KvValue {
     pub bytes: Vec<u8>,
     pub metadata: Option<str>,
@@ -93,6 +124,8 @@ pub struct KvBody {
     pub stream: web_api.ReadableStream,
 }
 
+/// One key entry from a list page. `expiration` is optional Unix seconds;
+/// `metadata` is JSON text.
 @derive(std.Json)
 pub struct KvKey {
     pub name: str,
@@ -100,6 +133,8 @@ pub struct KvKey {
     pub metadata: Option<str>,
 }
 
+/// One list page. Pass `cursor` back unchanged while `list_complete` is false,
+/// even when the page is empty.
 @derive(std.Json)
 pub struct KvPage {
     pub keys: Vec<KvKey>,
@@ -108,6 +143,8 @@ pub struct KvPage {
     pub cache_status: Option<str> = .None,
 }
 
+/// One bulk-read entry keyed by `key`; `value` is `.None` when the key was
+/// missing. Duplicate requested keys collapse in the native map.
 @derive(std.Json)
 pub struct KvEntry {
     pub key: str,
@@ -116,14 +153,24 @@ pub struct KvEntry {
     pub cache_status: Option<str> = .None,
 }
 
+/// Outcome of a staged KV operation.
 pub enum KvResult {
+    /// Buffered single-key read.
     Found(KvValue),
+    /// Streaming single-key read; a missing key has no stream and returns
+    /// `.Missing` instead.
     Body(KvBody),
+    /// The key was absent.
     Missing,
+    /// The write succeeded.
     Stored,
+    /// The delete succeeded, including for an absent key.
     Deleted,
+    /// One list page.
     Page(KvPage),
+    /// Bulk-read entries.
     Many(Vec<KvEntry>),
+    /// A category rather than raw host messages.
     Error(KvError),
 }
 
@@ -194,8 +241,10 @@ priv fn list_options(options: KvList) -> str {
     out
 }
 
-/// Build a `get` operation. `KvReadFormat.Json` asks the host to validate and
-/// return UTF-8 JSON bytes; `Bytes` preserves the raw bytes.
+/// Build a `get` operation. `Text` decodes UTF-8 with replacement, `Json`
+/// validates strict UTF-8 and JSON while preserving the original text, and
+/// `Bytes` preserves raw bytes. An empty value is present, not `.Missing`.
+/// Use `value.bytes`, `KvValue.text` or `KvValue.json`.
 pub fn Kv.get(kv: Kv, key: str, options: KvRead = KvRead {}) -> KvOperation {
     KvOperation { request: .Namespace(NamespaceRequest {
         target: kv.target.clone(),
@@ -205,7 +254,8 @@ pub fn Kv.get(kv: Kv, key: str, options: KvRead = KvRead {}) -> KvOperation {
     }) }
 }
 
-/// Build a `getWithMetadata` operation. Metadata is returned as JSON text.
+/// Build a `getWithMetadata` operation. Resumes with `.Found(KvValue)` carrying
+/// metadata as JSON text, or `.Missing`.
 pub fn Kv.get_with_metadata(kv: Kv, key: str, options: KvRead = KvRead {}) -> KvOperation {
     KvOperation { request: .Namespace(NamespaceRequest {
         target: kv.target.clone(),
@@ -216,8 +266,9 @@ pub fn Kv.get_with_metadata(kv: Kv, key: str, options: KvRead = KvRead {}) -> Kv
 }
 
 /// Build a streaming single-key `get` operation. `options.format` is ignored;
-/// the result is `.Body(KvBody)` with raw bytes, or `.Missing`. Move the body's
-/// stream into a response or a reader operation.
+/// the result is `.Body(KvBody)` with raw bytes, or `.Missing`. A missing key
+/// has no stream. Move the body's stream into a response or a reader operation,
+/// not serialized state.
 pub fn Kv.stream(kv: Kv, key: str, options: KvRead = KvRead {}) -> KvOperation {
     KvOperation { request: .Namespace(NamespaceRequest {
         target: kv.target.clone(),
@@ -238,8 +289,9 @@ pub fn Kv.stream_with_metadata(kv: Kv, key: str, options: KvRead = KvRead {}) ->
     }) }
 }
 
-/// Build a bulk `getMany` operation. The key is a JSON array of key names;
-/// bulk reads support only text and JSON formats.
+/// Build a bulk `getMany` operation for 1–100 keys. Bulk reads support only
+/// text and JSON formats; entries are keyed by `key`, duplicate requested keys
+/// collapse, and `.None` values mean missing keys.
 pub fn Kv.get_many(kv: Kv, keys: Vec<str>, options: KvRead = KvRead {}) -> KvOperation {
     let key = std.json.encode(keys)
     KvOperation { request: .Namespace(NamespaceRequest {
@@ -250,7 +302,8 @@ pub fn Kv.get_many(kv: Kv, keys: Vec<str>, options: KvRead = KvRead {}) -> KvOpe
     }) }
 }
 
-/// Build a bulk `getManyWithMetadata` operation.
+/// Build a bulk `getManyWithMetadata` operation for 1–100 keys; entries carry
+/// metadata JSON text when present.
 pub fn Kv.get_many_with_metadata(kv: Kv, keys: Vec<str>, options: KvRead = KvRead {}) -> KvOperation {
     let key = std.json.encode(keys)
     KvOperation { request: .Namespace(NamespaceRequest {
@@ -303,7 +356,9 @@ pub fn Kv.put_bytes(kv: Kv, key: str, move value: Vec<u8>, options: KvPut = KvPu
 }
 
 /// Store a live stream. Give an untouched `req.stream()` and send a known
-/// `Content-Length`; the host rejects unknown-length or transformed streams.
+/// `Content-Length`; declare a transform's exact output length with
+/// `source.with_length(n)`. The host rejects unknown-length or transformed
+/// streams without a declared length.
 pub fn Kv.put_stream(
     kv: Kv,
     key: str,
@@ -313,7 +368,8 @@ pub fn Kv.put_stream(
     Kv.put(kv, key, .Stream(move source), options)
 }
 
-/// Build a `delete` operation.
+/// Build a `delete` operation. Deleting an absent key still resumes with
+/// `.Deleted`.
 pub fn Kv.delete(kv: Kv, key: str) -> KvOperation {
     KvOperation { request: .Namespace(NamespaceRequest {
         target: kv.target.clone(),
@@ -323,7 +379,10 @@ pub fn Kv.delete(kv: Kv, key: str) -> KvOperation {
     }) }
 }
 
-/// Build a `list` operation with optional `prefix`, `limit` and `cursor`.
+/// Build a `list` operation. Pass `prefix` (up to 512 bytes), `limit`
+/// (1–1000) and `cursor`; keep the same prefix and feed the opaque cursor back
+/// until `list_complete`, even on an empty page. Each key has a name, optional
+/// expiration and optional JSON metadata.
 pub fn Kv.list(kv: Kv, options: KvList = KvList {}) -> KvOperation {
     KvOperation { request: .Namespace(NamespaceRequest {
         target: kv.target.clone(),
@@ -338,7 +397,8 @@ pub fn KvValue.text(value: KvValue) -> str fails { std.Malformed } {
     std.text.from_utf8(value.bytes)?
 }
 
-/// Decode a typed JSON value from a found value.
+/// Decode a typed JSON value from a found value. Can still fail if the stored
+/// JSON does not match the schema.
 pub fn KvValue.json<T: std.Json>(value: KvValue) -> T fails { std.json.Bad } {
     std.json.decode_bytes<T>(value.bytes)?
 }
@@ -366,7 +426,8 @@ pub fn KvEntry.text(entry: KvEntry) -> Option<str> {
     entry.value.clone()
 }
 
-/// Decode a typed JSON value from a bulk entry, when the key was present.
+/// Decode a typed JSON value from a bulk entry, when the key was present. Can
+/// still fail if the stored JSON does not match the schema.
 pub fn KvEntry.json<T: std.Json>(entry: KvEntry) -> Option<T> fails { std.json.Bad } {
     let .Some(raw) = entry.value else { return .None }
     .Some(std.json.decode<T>(raw)?)

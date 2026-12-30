@@ -275,11 +275,18 @@ pub trait Body {
     fn headers(value: Self) -> view Headers from { value }
 
     fn body_used(value: Self) -> bool { value.body().cursor.used.get() }
+    /// Transfer a live host source; buffered and null bodies fail with
+    /// `UnsupportedStream`.
     fn stream(value: Self) -> ReadableStream fails { BodyError } { value.body().stream()? }
+    /// Decode bytes as streaming UTF-8. A live source transfers; local
+    /// buffered bodies get a local reader that consumes the body, and a null
+    /// body yields a closed local stream.
     fn text_stream(value: Self) -> ReadableStream fails { BodyError } { value.body().take_stream(true)? }
     fn bytes(value: Self) -> Vec<u8> fails { BodyError } { consume(value.body())?.to_vec() }
     fn array_buffer(value: Self) -> Vec<u8> fails { BodyError } { value.bytes()? }
     fn text(value: Self) -> str fails { BodyError } { decode_text(consume(value.body())?) }
+    /// Consume the body and extract the Fetch MIME type from `Content-Type`,
+    /// preserving parameter case and inherited charset.
     fn blob(value: Self) -> Blob fails { BodyError } {
         Blob { data: value.bytes()?, type_: mime_type(value.headers()) }
     }
@@ -289,12 +296,16 @@ pub trait Body {
     }
 }
 
-/// Consume the body as form data and timestamp any parsed files.
+/// Consume the body as form data and timestamp any parsed files. URL-encoded
+/// input keeps a leading `?` as part of the first name and percent-decodes
+/// bytes before UTF-8. Multipart input accepts a preamble and epilogue.
 pub fn Request.form_data(value: Request) -> FormData needs { FileClock } fails { BodyError } {
     decode_form(consume(value.body())?, value.headers())?
 }
 
-/// Consume the body as form data and timestamp any parsed files.
+/// Consume the body as form data and timestamp any parsed files. URL-encoded
+/// input keeps a leading `?` as part of the first name and percent-decodes
+/// bytes before UTF-8. Multipart input accepts a preamble and epilogue.
 pub fn Response.form_data(value: Response) -> FormData needs { FileClock } fails { BodyError } {
     decode_form(consume(value.body())?, value.headers())?
 }

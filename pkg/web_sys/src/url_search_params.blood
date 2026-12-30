@@ -1,7 +1,8 @@
 namespace web_api
 
 /// WHATWG URLSearchParams: an ordered list of name-value pairs parsed from and serialized to
-/// `application/x-www-form-urlencoded`.
+/// `application/x-www-form-urlencoded`. A URL query keeps its original spelling
+/// until a list mutation switches serialization to form encoding.
 pub struct URLSearchParams {
     priv pairs: Vec<(str, str)> = [],
     // URL queries retain their original spelling until the first list update,
@@ -57,7 +58,9 @@ pub fn URLSearchParams.new(input: str = "") -> URLSearchParams {
     URLSearchParams { pairs: parse_form_pairs(bytes[start..bytes.len()]) }
 }
 
-/// Builds the list from an ordered sequence of name-value pairs, preserving duplicates.
+/// Builds the list from an ordered sequence of name-value pairs, preserving
+/// duplicates. Inputs are literal strings; only `URLSearchParams.new` parses
+/// form escapes.
 pub fn URLSearchParams.from_entries(entries: [(str, str)]) -> URLSearchParams {
     let params = URLSearchParams.new()
     for pair in entries { params.append(pair.0, pair.1) }
@@ -202,6 +205,7 @@ pub fn URLSearchParams.for_each(params: URLSearchParams, f: (str, str) -> () fai
 }
 
 /// Stable-sorts pairs by name using UTF-16 code units, as WHATWG URLSearchParams.sort requires.
+/// Even a no-op sort switches a URL query to form encoding.
 pub fn URLSearchParams.sort(mut params: URLSearchParams) {
     params.original = .None
     let n: u64 = params.pairs.len()

@@ -33,6 +33,7 @@ pub struct RequestInit {
     pub referrer_policy: Option<web_api.ReferrerPolicy> = .None,
     pub mode: Option<web_api.RequestMode> = .None,
     pub credentials: Option<web_api.RequestCredentials> = .None,
+    /// Outbound Fetch accepts Default, NoStore and NoCache; other modes fail Invalid.
     pub cache: Option<web_api.RequestCache> = .None,
     pub redirect: Option<web_api.RequestRedirect> = .None,
     pub integrity: Option<str> = .None,
@@ -40,6 +41,7 @@ pub struct RequestInit {
     pub priority: Option<web_api.RequestPriority> = .None,
     pub duplex: Option<web_api.RequestDuplex> = .None,
     pub signal: Option<web_api.AbortSignal> = .None,
+    /// Explicit outgoing `cf` options fail Invalid. Incoming metadata is never forwarded.
     pub cf: Option<Cf> = .None,
     /// Receive a scoped body stream rather than waiting for the entire response.
     pub stream_response: bool = false,
@@ -63,6 +65,8 @@ impl RequestInfo for Request {
 
 /// Creates editable Workers headers. When copying a request, omitted headers
 /// inherit its list; explicitly provided headers replace it.
+/// Browser policy fields do not enforce CORS. Outbound Fetch rejects URL
+/// credentials and removes host, framing, upgrade and proxy authorization headers.
 pub fn Request.new<T: RequestInfo>(input: T, move init: RequestInit = RequestInit {}) -> Request fails { web_api.RequestError } {
     let RequestInit { method, headers, body, referrer, referrer_policy, mode, credentials,
         cache, redirect, integrity, keepalive, priority, duplex, signal, cf, stream_response } = move init
@@ -133,6 +137,8 @@ pub fn Response.new(
     Response { inner: move inner, cf: move cf, manual_encoding }
 }
 
+/// Preserve validated `std.Json` bytes, including 64-bit integers and integral
+/// float spelling. Worker headers allow separate Set-Cookie lines.
 pub fn Response.json<T: std.Json>(value: T, move init: ResponseInit = ResponseInit {}) -> Response fails { web_api.ResponseError } {
     let ResponseInit { status, status_text, headers, cf, manual_encoding } = move init
     let inner = web_api.Response.json_worker(value, web_api.ResponseInit { status, status_text: move status_text, headers: move headers })?

@@ -16,12 +16,18 @@ pub enum WaitError {
 }
 
 /// Ask the runtime to forward to the origin on an unhandled exception.
+/// Returning an HTTP error response does not trigger this fallback.
 /// A request body that has already been consumed cannot be forwarded.
 pub fn Context.pass_through_on_exception(ctx: Context) needs { ExecutionContext } {
     ExecutionContext.pass_through_on_exception(ctx)
 }
 
 /// Schedule one invocation of the handler's `_wait_until` sibling with owned JSON.
+/// The callback takes `payload: str` (encoded JSON, including quotes for strings).
+/// It runs synchronously after the delay; a trap rejects the background promise.
+/// At most 16 tasks across all turns, 64 KiB per payload and 30,000 ms delay.
+/// The host's shared background deadline can expire before a task completes.
+/// A missing sibling returns `MissingHandler`.
 pub fn Context.wait_until<T: std.Json>(ctx: Context, value: T, delay_ms: u32 = 0)
     needs { ExecutionContext } fails { WaitError } {
     ExecutionContext.wait_until(ctx, std.json.encode(value), delay_ms)?

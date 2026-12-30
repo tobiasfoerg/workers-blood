@@ -10,6 +10,7 @@ priv fn url_authority_default_port(scheme: str) -> Option<u16> {
 }
 
 /// Changes the scheme within the same special/non-special class.
+/// Infallible; impossible changes and malformed schemes are ignored.
 pub fn URL.set_protocol(mut url: URL, value: str) {
     let input = url_strip_tabs(value)
     if input.is_empty() { return }
@@ -132,6 +133,8 @@ priv fn url_authority_set_host(mut url: URL, value: str, hostname_only: bool) {
 
 /// Sets the host and, if its input includes a valid port, the port.
 /// With no valid port in the input, the existing port is preserved.
+/// Infallible; invalid hosts are ignored, and a bad port after a valid host
+/// can leave the host updated with the old port.
 pub fn URL.set_host(mut url: URL, value: str) {
     url_authority_set_host(mut url, value, false)
 }

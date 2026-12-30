@@ -40,6 +40,8 @@ impl Body for Response {
 pub fn Response.is_ok(r: Response) -> bool { r.status >= 200 && r.status <= 299 }
 
 /// Blood's built-in `.clone()` is a structural copy and cannot report failure.
+/// Retains URL, redirect history, type, status and header guard, with an
+/// independent body cursor.
 pub fn Response.try_clone(r: Response) -> Response fails { BodyError } {
     Response {
         body: r.body.try_clone()?, headers: r.headers.clone(), status: r.status,
@@ -102,12 +104,15 @@ priv fn response_from_json<T: std.Json>(value: T, move init: ResponseInit, worke
     make_response(move payload, move init, "application/json", worker)?
 }
 
+/// Network error response: status zero, error type and immutable headers.
 pub fn Response.error() -> Response {
     let headers = Headers {}
     headers.freeze()
     Response { status: 0, type_: .Error, headers: move headers }
 }
 
+/// Build a redirect response with immutable headers. Accepts 301, 302, 303,
+/// 307 and 308; parses and normalizes the URL before validating the status.
 pub fn Response.redirect(url: str, status: u16 = 302) -> Response fails { ResponseError } {
     let location = parse_url(url) catch { std.Malformed { .. } => fail .InvalidLocation }
     if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {

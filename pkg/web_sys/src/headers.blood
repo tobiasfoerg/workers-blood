@@ -22,7 +22,9 @@ priv enum HeaderGuard {
 ///
 /// Header names are stored byte-lowercased, while duplicate name/value pairs are
 /// preserved in insertion order. Iteration sorts names and combines duplicate
-/// values with ", " except `Set-Cookie`, whose values stay separate.
+/// values with ", " except `Set-Cookie`, whose values stay separate. Values
+/// follow Fetch ByteString rules; a host may restrict them further when sending
+/// over HTTP.
 pub struct Headers {
     priv guard: HeaderGuard = .None,
     priv pairs: Vec<(str, str)> = [],

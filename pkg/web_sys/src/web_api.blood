@@ -94,6 +94,7 @@ priv fn copy_head(r: Request) -> Request {
     }
 }
 
+/// Clone head metadata and guards, with an independent body cursor.
 pub fn Request.try_clone(r: Request) -> Request fails { BodyError } {
     let body = r.body.try_clone()?
     let result = copy_head(r)
@@ -237,11 +238,16 @@ impl RequestInfo for Request {
     fn request_worker(input: Self, move init: RequestInit) -> Request fails { RequestError } { from_request(input, move init, true)? }
 }
 
+/// Construct a fresh request with empty destination and default priority.
+/// Inheriting a body transfers it; validation completes before transfer so a
+/// failed construction leaves the input body available. A replacement body
+/// consumes the input body. An explicit opaque referrer becomes `about:client`.
 pub fn Request.new<T: RequestInfo>(input: T, move init: RequestInit = RequestInit {}) -> Request fails { RequestError } {
     input.request(move init)?
 }
 
-/// Worker server request policy. No changes to the URL or redirect policy.
+/// Worker server request policy: allow `Cookie` edits and ignore browser mode
+/// restrictions while leaving URL and redirect policy unchanged.
 pub fn Request.new_worker<T: RequestInfo>(input: T, move init: RequestInit = RequestInit {}) -> Request fails { RequestError } {
     input.request_worker(move init)?
 }

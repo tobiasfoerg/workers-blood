@@ -7,11 +7,15 @@ pub struct Cache {
 
 @derive(Copy)
 pub struct CacheQueryOptions {
+    /// Applies to match and delete. Search and Vary rules still apply.
     pub ignore_method: bool = false,
+    /// A hit transfers a live body for immediate use in this invocation.
     pub stream_response: bool = false,
 }
 
 /// Key metadata is independent of the request body and its disturbance flag.
+/// Request keys copy URL, method and headers. Supply an explicit CacheKey for
+/// cache-specific `cf` options; incoming `cf` and `cf-cache-namespace` are omitted.
 pub struct CacheKey {
     pub url: str,
     pub method: str = "GET",
@@ -51,6 +55,8 @@ pub enum CacheAction {
 }
 
 /// Return an HTTP response or yield one native operation with owned state.
+/// The `fetch_cache` callback receives empty state if encoded state exceeds
+/// 64 KiB. Reply on reaching the 16-operation limit.
 pub enum CacheStep {
     Reply(Response),
     Pending(CacheTask),
@@ -86,6 +92,8 @@ pub fn Cache.get<K: CacheKeyInput>(cache: Cache, key: K, options: CacheQueryOpti
     CacheOperation { cache: cache.clone(), key: key.cache_key(), action: .Match(options) }
 }
 
+/// Consume an unused buffered or live response. `.Put` acknowledges completion;
+/// cache policy can still prevent a subsequent hit.
 pub fn Cache.put<K: CacheKeyInput>(cache: Cache, key: K, move response: Response) -> CacheOperation {
     CacheOperation { cache: cache.clone(), key: key.cache_key(), action: .Put(move response) }
 }

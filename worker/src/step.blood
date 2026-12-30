@@ -46,6 +46,8 @@ pub fn Step.Stream<S>(move op: StreamOperation, move state: S) -> Step<S> {
     .Pending(Pending { operation: .Stream(move op), state: move state })
 }
 
+/// HTTP statuses resume as `Fetched` with immutable headers; transport errors
+/// resume as `Failed`. Local controller changes after this call cannot cross the wait.
 pub fn Step.Fetch<S>(move request: Request, move state: S) -> Step<S> {
     // Snapshot before the handler's deferred controller.close() runs. Live
     // invocation-owned sources survive through command serialization.
@@ -54,6 +56,8 @@ pub fn Step.Fetch<S>(move request: Request, move state: S) -> Step<S> {
 }
 
 /// Best-effort cache write followed by the same reply, without serializing its body as state.
+/// Requires an unused buffered response. Waits for the write, ignores storage
+/// errors and skips the write when the operation budget is exhausted.
 pub fn Step.Store<S>(cache: Cache, key: str, move response: Response) -> Step<S> {
     .StoreAndReply(CacheWrite { cache: cache.clone(), key: key.cache_key(), response: move response })
 }

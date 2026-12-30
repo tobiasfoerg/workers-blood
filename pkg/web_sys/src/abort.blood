@@ -91,6 +91,7 @@ priv fn abort_source(source: u64, reason: str, kind: AbortSourceKind) {
     if listeners is .Some(pending) { dispatch(pending, reason, kind == .Timer) }
 }
 
+/// Create an already-settled signal without a controller.
 pub fn AbortSignal.abort(reason: str = "AbortError") -> AbortSignal {
     AbortSignal { cause: .Some(AbortCause { reason: reason.clone() }) }
 }
@@ -129,6 +130,8 @@ pub fn release_controller(id: u64) {
     release_source(id, .InvocationController)
 }
 
+/// Schedule a host timeout. Use `timed_out()` to distinguish timer
+/// cancellation from a user reason named `"TimeoutError"`.
 pub fn AbortSignal.timeout(milliseconds: u64) -> AbortSignal needs { AbortTimer } {
     let id = std.hot.box_new(AbortState { kind: .Timer })
     AbortTimer.schedule(milliseconds, id)
@@ -200,8 +203,10 @@ pub fn AbortSignal.for_host(signal: AbortSignal) -> AbortSignal {
     AbortSignal { sources: move sources, request: signal.request, target }
 }
 
-/// Already aborted inputs win in list order. Otherwise follow each distinct
-/// source once, without retaining controllers or allocating more hot boxes.
+/// Already aborted inputs win in list order. Otherwise the first controller
+/// to abort wins, even if several abort before the first read. Nested
+/// combinations leave siblings alone; an empty list never aborts, and each
+/// distinct source is followed once. Does not retain controllers.
 pub fn AbortSignal.any(signals: [AbortSignal]) -> AbortSignal {
     let sources: Vec<u64> = []
     let seen: Set<u64> = Set.new()
