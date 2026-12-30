@@ -47,8 +47,34 @@ priv fn decode_form_part(raw: [u8]) -> str {
     // Reserve based on input length and validate after all byte substitutions.
     let bytes = std.bytes.Bytes.with_capacity(raw.len())
     bytes.push_bytes(raw[0..first_escape])
-    let i = first_escape
+    // Sample past the first few escapes before using the bulk-copy path.
+    // Dense fields stay in the scalar loop without repeated scans.
+    if raw.len() - first_escape >= 128
+        && std.bytes.find_byte2(raw, first_escape + 32, first_escape + 48, '%', '+') == first_escape + 48 {
+        decode_sparse_form(raw, first_escape, mut bytes)
+    } else {
+        let _ = decode_form_chunk(raw, first_escape, raw.len(), mut bytes)
+    }
+    bytes.into_str_lossy()
+}
+
+@inline(never)
+priv fn decode_sparse_form(raw: [u8], first_escape: u64, mut bytes: std.bytes.Bytes) {
+    let i = decode_form_chunk(raw, first_escape, first_escape + 1, mut bytes)
     while i < raw.len() {
+        let end = std.bytes.find_byte2(raw, i, raw.len(), '%', '+')
+        bytes.push_bytes(raw[i..end])
+        // After a short run, decode a block at a time to keep dense escapes cheap.
+        let step = if end - i < 16 { 128 } else { 1 }
+        i = decode_form_chunk(raw, end, end + std.num.min(step, raw.len() - end), mut bytes)
+    }
+}
+
+// The limit counts starting bytes, so an escape may consume bytes past it.
+@inline(always)
+priv fn decode_form_chunk(raw: [u8], start: u64, limit: u64, mut bytes: std.bytes.Bytes) -> u64 {
+    let i = start
+    while i < limit {
         let b = raw[i]
         if b == '%' && i + 2 < raw.len() {
             if std.enc.hex_nibble(raw[i + 1]) is .Some(high) {
@@ -62,7 +88,7 @@ priv fn decode_form_part(raw: [u8]) -> str {
         bytes.push_byte(if b == '+' { ' ' } else { b })
         i += 1
     }
-    bytes.into_str_lossy()
+    i
 }
 
 // URL Standard §5.1. A Fetch form body can mix raw and escaped UTF-8 bytes.

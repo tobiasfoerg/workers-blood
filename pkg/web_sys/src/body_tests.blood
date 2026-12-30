@@ -77,6 +77,39 @@ test "raw form values replace malformed UTF-8 at the 64-byte decode cutoff" {
     }
 }
 
+test "long form fields validate joined UTF-8 across literal and scalar runs" {
+    let headers = Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?
+    // Put the next '%' immediately before, at and after the 128-byte scalar limit.
+    for offset in 127..130 {
+        let prefix = std.text.repeat("x", offset - 3)
+        let body = std.bytes.Bytes.new()
+        body.push_str("valid=%20x+")
+        body.push_str(prefix)
+        body.push_bytes([226, 130])
+        body.push_str("%AC&invalid=%20x+")
+        body.push_str(prefix)
+        body.push_bytes([226, 130])
+        body.push_str("%2G+%E2")
+        body.push_byte(130)
+        body.push_str("&mixed=%20")
+        body.push_str(prefix)
+        body.push_str("%E2")
+        body.push_bytes([130, 172])
+        body.push_str(prefix)
+        body.push_byte(226)
+        body.push_str("%82")
+        body.push_byte(172)
+        let res = Response.new(.Bytes(body.into_vec()), ResponseInit { headers: headers.clone() })?
+        let form = provide { TestFileClock } { res.form_data()? }
+        let valid = " x ${prefix}€"
+        let invalid = " x ${prefix}�%2G �"
+        let mixed = " ${prefix}€${prefix}€"
+        assert form.get_view("valid") is .Some(.Text(value)) && value == valid
+        assert form.get_view("invalid") is .Some(.Text(value)) && value == invalid
+        assert form.get_view("mixed") is .Some(.Text(value)) && value == mixed
+    }
+}
+
 test "text strips one BOM and replaces invalid UTF-8 while binary readers preserve it" {
     let data: Vec<u8> = [239, 187, 191, 97, 255]
     let res = Response.new(.Bytes(data.clone()))?

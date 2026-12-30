@@ -118,6 +118,18 @@ test "plain query values preserve UTF-8 at the 64-byte decode cutoff" {
     }
 }
 
+test "long query decoding agrees with short decoding across literal runs" {
+    let tail = std.text.repeat("café😀", 32)
+    for len in 15..18 {
+        let run = std.text.repeat("x", len)
+        for escapes in ["%%41+%2B", "%C3%28", "%ED%A0%80", "%00", "%7F%FF"] {
+            let short = URLSearchParams.new("value=$escapes").get("value") ?? ""
+            let long = URLSearchParams.new("?%2B${tail}+key=%20${run}+${tail}${escapes}%2")
+            assert long.entries() == [("+${tail} key", " ${run} ${tail}${short}%2")]
+        }
+    }
+}
+
 @budget(max_heap_allocs: 4)
 priv fn parse_short_query(input: str) -> URLSearchParams {
     URLSearchParams.new(input)
