@@ -457,14 +457,24 @@ fn Headers.freeze(mut h: Headers) {
     h.guard = .Immutable
 }
 
-/// Reapply the guard before combining duplicates. One unsafe line must not
+// Bound spare slots even after modest edits to a large list. Keep a little
+// headroom for small lists and allocator rounding on freshly cloned lists.
+fn Headers.compact_pairs(mut h: Headers) {
+    let capacity = h.pairs.cap()
+    let length = h.pairs.len()
+    if length == 0 && capacity > 0 {
+        h.pairs = []
+    } else if capacity - length > 32 {
+        let pairs = std.mem.take(mut h.pairs)
+        let compact = Vec.with_capacity<(str, str)>(length)
+        for pair in move pairs { compact.push(move pair) }
+        h.pairs = move compact
+    }
+}
+
+/// Reapply a browser request guard before combining duplicates. One unsafe line must not
 /// discard earlier accepted values for that name.
 fn Headers.for_request(source: Headers, guard: HeaderGuard) -> Headers fails { HeaderError } {
-    if guard is .Worker {
-        let copy = source.clone()
-        copy.guard = guard
-        return copy
-    }
     let result = Headers { guard }
     for pair in source.pairs { result.append(pair.0, pair.1)? }
     result
