@@ -163,7 +163,7 @@ test "Response.json renders long-key eligible rows without per-object allocation
     assert Response.json(raw)?.text()? == rows
 }
 
-@budget(max_heap_allocs: 40)
+@budget(max_heap_allocs: 12)
 priv fn render_indexed_rows_with_budget(raw: ResponseJsonRaw) fails { ResponseError } {
     let _ = Response.json(raw)?
 }
@@ -172,17 +172,25 @@ test "Response.json renders small numeric-key rows without per-key allocations" 
     let rows = "["
     for i in 0..16 {
         if i > 0 { rows = "$rows," }
-        rows = "$rows{\"b\":\"label\",\"1\":true,\"c\":true,\"d\":\"value\"}"
+        rows = "$rows{\"1\":true,\"2\":false,\"b\":\"label\",\"c\":true,\"d\":\"value\"}"
     }
     rows = "$rows]"
     render_indexed_rows_with_budget(ResponseJsonRaw { text: rows.clone() })?
     let want = "["
     for i in 0..16 {
         if i > 0 { want = "$want," }
-        want = "$want{\"1\":true,\"b\":\"label\",\"c\":true,\"d\":\"value\"}"
+        want = "$want{\"1\":true,\"2\":false,\"b\":\"label\",\"c\":true,\"d\":\"value\"}"
     }
     want = "$want]"
     assert Response.json(ResponseJsonRaw { text: rows })?.text()? == want
+}
+
+test "Response.json falls back for disordered indices and preserves index boundaries" {
+    let raw = ResponseJsonRaw {
+        text: r#"[{"4294967295":"ordinary-first","01":"leading-zero","4294967294":"last-index","2":"two","0":"zero","1":"one"}]"#,
+    }
+    assert Response.json(raw)?.text()? ==
+        r#"[{"0":"zero","1":"one","2":"two","4294967294":"last-index","4294967295":"ordinary-first","01":"leading-zero"}]"#
 }
 
 test "Response.json root grouping preserves escaped, index, duplicate, and mixed fields" {
