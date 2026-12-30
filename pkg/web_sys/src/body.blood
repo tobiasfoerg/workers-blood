@@ -126,8 +126,13 @@ priv fn mime_quoted_token_value(value: str) -> bool {
 }
 
 // MIME Sniffing "parse a MIME type".
-priv fn parse_mime(raw: str) -> Option<ParsedMime> {
-    let input = trim_http(raw)
+priv fn parse_mime(raw: str, a: u64, b: u64) -> Option<ParsedMime> {
+    let bytes: [u8] = raw
+    let first = a
+    while first < b && is_http_ws(bytes[first]) { first += 1 }
+    let last = b
+    while last > first && is_http_ws(bytes[last - 1]) { last -= 1 }
+    let input: view str = raw[first..last]
     let n = input.len()
     let pos = 0
     while pos < n && input.byte(pos) != '/' { pos += 1 }
@@ -152,6 +157,29 @@ priv fn parse_mime(raw: str) -> Option<ParsedMime> {
         let name = std.text.ascii_lower_str(input[name_start..pos].clone())
         pos += 1
         if pos == n { break }
+        let duplicate = if params.len() <= MIME_PARAM_SCAN_LIMIT {
+            for p in params {
+                if p.0 == name { break true }
+            } else { false }
+        } else {
+            names.contains(name)
+        }
+        let keep = !duplicate && valid_name(name)
+        if !keep {
+            if input.byte(pos) == '"' {
+                pos += 1
+                while pos < n {
+                    let c = input.byte(pos)
+                    if c == '"' { pos += 1; break }
+                    pos += 1
+                    if c == '\\' && pos < n { pos += 1 }
+                }
+                while pos < n && input.byte(pos) != ';' { pos += 1 }
+            } else {
+                while pos < n && input.byte(pos) != ';' { pos += 1 }
+            }
+            continue
+        }
         let value = ""
         if input.byte(pos) == '"' {
             let out = std.bytes.Bytes.new()
@@ -185,19 +213,13 @@ priv fn parse_mime(raw: str) -> Option<ParsedMime> {
             value = input[value_start..value_end].clone()
             if value.is_empty() { continue }
         }
-        if !valid_name(name) || !mime_quoted_token_value(value) { continue }
-        if params.len() <= MIME_PARAM_SCAN_LIMIT {
-            let duplicate = for p in params {
-                if p.0 == name { break true }
-            } else { false }
-            if duplicate { continue }
-            params.push((move name, move value))
-            if params.len() > MIME_PARAM_SCAN_LIMIT {
-                for p in params { let _ = names.insert(p.0.clone()) }
-            }
-        } else if !names.contains(name) {
+        if !mime_quoted_token_value(value) { continue }
+        if params.len() > MIME_PARAM_SCAN_LIMIT {
             let _ = names.insert(name.clone())
-            params.push((move name, move value))
+        }
+        params.push((move name, move value))
+        if params.len() == MIME_PARAM_SCAN_LIMIT + 1 {
+            for p in params { let _ = names.insert(p.0.clone()) }
         }
     }
     .Some(ParsedMime { essence: move essence, params: move params })
@@ -231,16 +253,29 @@ priv fn serialize_mime(m: ParsedMime) -> str {
 // Fetch's "extract a MIME type": keep the last valid non-wildcard MIME type
 // and carry a charset parameter across adjacent values with the same essence.
 priv fn extract_mime(headers: Headers) -> Option<ParsedMime> {
-    let .Some(raw) = headers.get("content-type") ?? .None else { return .None }
+    let first: Option<u64> = .None
+    for i in 0..headers.pairs.len() {
+        if headers.pairs[i].0 != "content-type" { continue }
+        if first.is_some() {
+            let .Some(raw) = headers.get("content-type") ?? .None else { return .None }
+            return extract_mime_value(raw)
+        }
+        first = .Some(i)
+    }
+    let .Some(i) = first else { return .None }
+    extract_mime_value(headers.pairs[i].1)
+}
+
+priv fn extract_mime_value(raw: str) -> Option<ParsedMime> {
     let result: Option<ParsedMime> = .None
     let essence = ""
     let charset: Option<str> = .None
     let start = 0
     while start < raw.len() {
         let end = header_separator(raw, start, ',')
-        let value = raw[start..end].clone()
+        let value_start = start
         start = end + 1
-        let .Some(temp) = parse_mime(value) else { continue }
+        let .Some(temp) = parse_mime(raw, value_start, end) else { continue }
         if temp.essence == "*/*" { continue }
         let current: Option<str> = .None
         for p in temp.params {
