@@ -1398,10 +1398,17 @@ async function handle(request, env, ctx, trace) {
     let stream, streamTrace;
     try {
       const live = scope.pendingBody && (!!wasm.worker_body || inScope(invocation, scope, () => wantsStream(head, cf, invocation)));
-      const metadata = encoder.encode(JSON.stringify({
-        props: contextJSON(ctx.props),
-        version: ctx.version == null ? null : contextJSON(ctx.version),
-      }));
+      let metadata;
+      {
+        // Frame the JSON texts as UTF-8. Only the packet crosses an await.
+        const props = encoder.encode(contextJSON(ctx.props));
+        const version = ctx.version == null ? null : encoder.encode(contextJSON(ctx.version));
+        metadata = new Uint8Array(5 + props.length + (version?.length ?? 0));
+        new DataView(metadata.buffer).setUint32(0, props.length, true);
+        metadata[4] = version === null ? 0 : 1;
+        metadata.set(props, 5);
+        if (version !== null) metadata.set(version, 5 + props.length);
+      }
       const begin = body => inScope(invocation, scope, () =>
         exchange(head, body, cf, (a, b, c, out, d) =>
           wasm.worker_fetch(a, head.length, b, body.length, c, cf.length, d, metadata.length,

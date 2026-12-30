@@ -45,7 +45,7 @@ priv fn body_event(kind: u32, head: [u8], bytes: [u8], cf: [u8]) -> worker.BodyE
 @export("worker_body")
 pub fn body_turn(state: [u8], bytes: [u8], cf: [u8], metadata: [u8], head: [u8], kind: u32,
     invocation: u64, head_only: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
-    let .Ok(meta) = try std.json.decode_bytes<Metadata>(metadata) else { return 0 }
+    let .Ok(meta) = try read_metadata(metadata) else { return 0 }
     let .Ok(value) = try std.json.decode_bytes<APP.State>(state) else {
         return body_error("Invalid body state", invocation, head_only, mut length, mut init_length, mut flags)
     }

@@ -186,7 +186,7 @@ priv fn event(code: u32, info: [u8], bytes: [u8], family: u32, env: worker.Env, 
 @export("worker_resume")
 pub fn resume(state: [u8], info: [u8], bytes: [u8], metadata: [u8], code: u32, family: u32, invocation: u64, head_only: bool,
     mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
-    let .Ok(meta) = try std.json.decode_bytes<Metadata>(metadata) else { return 0 }
+    let .Ok(meta) = try read_metadata(metadata) else { return 0 }
     let .Ok(value) = try std.json.decode_bytes<APP.State>(state) else { return 0 }
     provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer STORAGE_PROVIDER } {
         let step = worker.with_invocation<worker.Step<APP.State>>(invocation, move meta.props, move meta.version) { env, ctx =>
