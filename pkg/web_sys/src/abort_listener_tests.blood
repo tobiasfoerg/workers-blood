@@ -18,6 +18,18 @@ priv fn record_nested_abort(event: AbortEvent) {
     }
 }
 
+priv fn listen_then_close_batch(mut scope: AbortScope, signal: AbortSignal, context: u64) -> u64
+    fails { AbortListenerError } {
+    let subscriptions = Vec.new_linear<AbortSubscription>()
+    errdefer subscriptions.drain_with { move sub => sub.close() }
+    for i in 0..32 {
+        let sub = scope.listen(signal, record_abort, context)?
+        subscriptions.push_linear(move sub)
+    }
+    subscriptions.drain_with { move sub => sub.close() }
+    scope.listeners.len()
+}
+
 test "scoped named callbacks run synchronously in source and dependent order" {
     let scope = AbortScope.new()
     defer scope.close()
@@ -70,4 +82,125 @@ test "subscriptions observe one event and never replay a settled abort" {
     let late = signal.subscribe()?
     defer late.close()
     assert late.take().is_none()
+}
+
+test "scope listener cleanup preserves order, duplicates and closed subscriptions" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let controller = scope.controller()
+    defer controller.close()
+    let signal = controller.signal.clone()
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+    let first_live = scope.listen(signal, record_abort, log)?
+    errdefer first_live.close()
+    let subscriptions = Vec.new_linear<AbortSubscription>()
+    errdefer subscriptions.drain_with { move sub => sub.close() }
+    let expected: Vec<str> = []
+    for i in 0..48 {
+        if i % 2 == 0 {
+            let sub = scope.listen(signal, record_abort, log)?
+            if i % 3 == 0 {
+                sub.close()
+            } else {
+                subscriptions.push_linear(move sub)
+                expected.push("stop")
+            }
+        } else {
+            let sub = scope.listen(signal, record_dependent_abort, log)?
+            if i % 3 == 0 {
+                sub.close()
+            } else {
+                subscriptions.push_linear(move sub)
+                expected.push("dependent: stop")
+            }
+        }
+    }
+    first_live.close()
+    controller.abort("stop")
+    scope.dispatch()
+    let events = std.hot.with_box<Vec<str>, Vec<str>>(log) { values => values.clone() }
+    assert events == expected
+    assert scope.listeners.is_empty()
+    scope.dispatch()
+    let again = std.hot.with_box<Vec<str>, Vec<str>>(log) { values => values.clone() }
+    assert again == expected
+    subscriptions.drain_with { move sub => sub.close() }
+}
+
+test "deferred scope cleanup keeps reused listener slots distinct from closed handles" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let controller = scope.controller()
+    defer controller.close()
+    let signal = controller.signal.clone()
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+    let closed = scope.listen(signal, record_abort, log)?
+    closed.close()
+    let replacement = scope.listen(signal, record_dependent_abort, log)?
+    assert scope.listeners.len() == 2
+    controller.abort("fresh")
+    scope.dispatch()
+    let events = std.hot.with_box<Vec<str>, Vec<str>>(log) { values => values.clone() }
+    assert events == ["dependent: fresh"]
+    replacement.close()
+}
+
+test "mass-closed scope listeners are swept before a reused slot registers" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let controller = scope.controller()
+    defer controller.close()
+    let signal = controller.signal.clone()
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+    assert listen_then_close_batch(mut scope, signal, log)? == 32
+    let live = scope.listen(signal, record_dependent_abort, log)?
+    errdefer live.close()
+    assert scope.listeners.len() == 1
+    controller.abort("survivor")
+    scope.dispatch()
+    let events = std.hot.with_box<Vec<str>, Vec<str>>(log) { values => values.clone() }
+    assert events == ["dependent: survivor"]
+    live.close()
+}
+
+test "scope listener storage stays bounded under register-close churn" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let controller = scope.controller()
+    defer controller.close()
+    let signal = controller.signal.clone()
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+    let live = scope.listen(signal, record_abort, log)?
+    errdefer live.close()
+    let i: u64 = 0
+    while i < 600 {
+        let closed = scope.listen(signal, record_dependent_abort, log)?
+        closed.close()
+        assert scope.listeners.len() <= 64
+        i += 1
+    }
+    let active = Vec.new_linear<AbortSubscription>()
+    errdefer active.drain_with { move sub => sub.close() }
+    for j in 0..96 {
+        let sub = scope.listen(signal, record_abort, log)?
+        active.push_linear(move sub)
+    }
+    let j: u64 = 0
+    while j < 1000 {
+        let closed = scope.listen(signal, record_dependent_abort, log)?
+        closed.close()
+        assert scope.listeners.len() <= 2 * 97 + 32
+        j += 1
+    }
+    controller.abort("stop")
+    scope.dispatch()
+    let count = std.hot.with_box<Vec<str>, u64>(log) { events => events.len() }
+    assert count == 97
+    assert scope.listeners.is_empty()
+    active.drain_with { move sub => sub.close() }
+    live.close()
 }

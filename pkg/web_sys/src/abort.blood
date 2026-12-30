@@ -24,11 +24,14 @@ priv struct AbortState {
     listeners: Vec<AbortDispatch> = [],
 }
 
+priv const ABORT_SCOPE_COMPACT_FLOOR: u64 = 32
+
 /// Keep linked signals alive after their controllers close. Close the scope
 /// after all users of its signals (including request and stream handoffs).
 pub linear struct AbortScope {
     priv sources: Vec<u64> = [],
     priv listeners: Vec<ScopedAbortListener> = [],
+    priv compact_at: u64 = ABORT_SCOPE_COMPACT_FLOOR,
     priv _pin: std.Pinned = std.Pinned {},
 }
 
