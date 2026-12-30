@@ -223,3 +223,77 @@ test "FormData value append and set stamp Blob conversions from FileClock" {
     assert second.last_modified == 1736179000123
     assert second.bytes() == [2]
 }
+
+test "FormData delete compacts mixed duplicates stably" {
+    let form = FormData.new()
+    let file = file_from_mime([4, 5], "keep.txt", "text/plain; note=A")
+    file.last_modified = 88
+    form.append_text("drop", "one")
+    form.append_file("keep", file)
+    form.append_text("drop", "two")
+    form.append_text("other", "three")
+    form.append_file("drop", file_from_mime([1, 2, 3], "drop.bin", "application/octet-stream"))
+    form.append_text("drop", "four")
+    form.delete("drop")
+    assert form.keys() == ["keep", "other"]
+    let .Some(.File(kept)) = form.get_view("keep") else { assert false; return }
+    assert kept.name == "keep.txt" && kept.type_ == "text/plain; note=A" && kept.last_modified == 88 && kept.bytes() == [4, 5]
+    assert form.get_view("other") is .Some(.Text("three"))
+    form.delete("missing")
+    assert form.keys() == ["keep", "other"]
+    let empty = FormData.new()
+    empty.delete("missing")
+    assert empty.keys().is_empty()
+}
+
+test "FormData set compacts mixed duplicates at the first position" {
+    let form = FormData.new()
+    form.append_text("lead", "zero")
+    let first = file_from_mime([9, 8], "first.dat", "application/octet-stream")
+    first.last_modified = 11
+    form.append_file("target", first)
+    let middle_file = file_from_mime([6, 7], "middle.txt", "text/plain")
+    middle_file.last_modified = 22
+    form.append_file("middle", middle_file)
+    form.append_file("target", file_from_mime([7], "dup.dat", "text/plain"))
+    form.append_text("target", "stale")
+    form.append_text("tail", "end")
+    let replacement = file_from_mime([255, 0, 1], "new.dat", "application/x-test")
+    replacement.last_modified = 44
+    form.set_file("target", replacement)
+    assert form.keys() == ["lead", "target", "middle", "tail"]
+    assert form.get_view("lead") is .Some(.Text("zero"))
+    let .Some(.File(kept)) = form.get_view("target") else { assert false; return }
+    assert kept.name == "new.dat" && kept.type_ == "application/x-test" && kept.last_modified == 44 && kept.bytes() == [255, 0, 1]
+    let .Some(.File(middle)) = form.get_view("middle") else { assert false; return }
+    assert middle.name == "middle.txt" && middle.last_modified == 22 && middle.bytes() == [6, 7]
+}
+
+test "FormData compacts large alternating workloads" {
+    let n: u64 = 4096
+    let base = FormData.new()
+    for j in 0..n {
+        if j % 2 == 0 { base.append_text("account", "$j") } else { base.append_text("role", "$j") }
+    }
+    let deleted = base.clone()
+    deleted.delete("account")
+    assert deleted.keys().len() == n / 2
+    let i: u64 = 0
+    deleted.for_each(|value: FormValue, name: str| {
+        assert name == "role"
+        if value is .Text(text) { assert text == "${i * 2 + 1}" } else { assert false }
+        i += 1
+    })
+    let replaced = base.clone()
+    replaced.set_text("account", "new")
+    assert replaced.keys().len() == n / 2 + 1 && replaced.keys()[0] == "account"
+    let j: u64 = 0
+    replaced.for_each(|value: FormValue, name: str| {
+        if j == 0 { assert name == "account" && value is .Text("new") }
+        else {
+            assert name == "role"
+            if value is .Text(text) { assert text == "${j * 2 - 1}" } else { assert false }
+        }
+        j += 1
+    })
+}

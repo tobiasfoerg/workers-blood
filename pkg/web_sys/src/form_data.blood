@@ -61,18 +61,19 @@ priv fn FormData.append_entry(mut f: FormData, name: str, move value: FormValue)
 }
 
 priv fn FormData.set_entry(mut f: FormData, name: str, move value: FormValue) {
-    for i in 0..f.entries.len() {
-        if f.entries[i].name == name {
-            f.entries[i].value = move value
-            let j = f.entries.len()
-            while j > i + 1 {
-                j -= 1
-                if f.entries[j].name == name { let _ = f.entries.try_remove(j) }
-            }
-            return
-        }
+    let first: Option<u64> = .None
+    let index: u64 = 0
+    f.entries.retain { entry =>
+        let keep = entry.name != name || first.is_none()
+        if entry.name == name && first.is_none() { first = .Some(index) }
+        index += 1
+        keep
     }
-    f.append_entry(name, move value)
+    if first is .Some(i) {
+        f.entries[i].value = move value
+    } else {
+        f.append_entry(name, move value)
+    }
 }
 
 /// Append an entry, preserving order and duplicate names. A `.Blob` becomes
@@ -122,11 +123,7 @@ pub fn FormData.get_all(f: FormData, name: str) -> Vec<FormValue> {
 }
 
 pub fn FormData.delete(mut f: FormData, name: str) {
-    let i = f.entries.len()
-    while i > 0 {
-        i -= 1
-        if f.entries[i].name == name { let _ = f.entries.try_remove(i) }
-    }
+    f.entries.retain { entry => entry.name != name }
 }
 
 /// Replace the first entry with this name and remove its duplicates, or append.
