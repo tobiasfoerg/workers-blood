@@ -56,10 +56,29 @@ priv layer RuntimeContext: worker.ExecutionContext needs { Lifecycle } {
     }
 }
 
-@derive(std.Json)
 priv struct Metadata {
-    props: str,
-    version: Option<str>,
+    props: [u8],
+    version: Option<[u8]>,
+}
+
+// u32 little-endian props length, version-present byte, then both JSON texts.
+// Borrow this turn's input only. The host retains its own packet across waits.
+priv fn read_metadata(bytes: [u8]) -> Metadata from { bytes } fails { std.Malformed } {
+    if bytes.len < 5 { fail std.Malformed { at: bytes.len } }
+    let end = 5 + std.bytes.load_u32_le(bytes, 0).to_u64()
+    if end > bytes.len { fail std.Malformed { at: bytes.len } }
+    let version: Option<[u8]> = match bytes[4] {
+        0 if end == bytes.len => .None,
+        1 => {
+            let raw = bytes[end..bytes.len]
+            std.bytes.validate_utf8(raw)?
+            .Some(raw)
+        },
+        _ => fail std.Malformed { at: 4 },
+    }
+    let props = bytes[5..end]
+    std.bytes.validate_utf8(props)?
+    Metadata { props, version: move version }
 }
 
 BACKGROUND_HANDLER
@@ -131,14 +150,14 @@ impl std.Json for HeaderPairs {
 
 @export("worker_fetch")
 pub fn fetch(head: [u8], bytes: [u8], cf: [u8], metadata: [u8], invocation: u64, live: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
-    let .Ok(meta) = try std.json.decode_bytes<Metadata>(metadata) else { return 0 }
+    let .Ok(meta) = try read_metadata(metadata) else { return 0 }
     let input = provide { TimerHost, RuntimeTimer } {
         web_api.incoming(head, bytes, if live { invocation } else { 0 })
     }
     let .Some(request) = move input else { return 0 }
     let req = worker.Request { inner: move request, cf: worker.Cf.from_json(cf) }
     provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer STORAGE_PROVIDER } {
-        let response = worker.with_invocation<OUTPUT_TYPE>(invocation, move meta.props, move meta.version) { env, ctx =>
+        let response = worker.with_invocation<OUTPUT_TYPE>(invocation, meta.props, meta.version) { env, ctx =>
             APP.Fetch_for_HANDLER(req, env, ctx)
         }
         FINISH_FETCH(move response, invocation, req.inner.method == "HEAD", mut length, mut init_length, mut flags)

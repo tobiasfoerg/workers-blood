@@ -21,8 +21,9 @@ pub service Environment {
 
 pub linear struct Context {
     priv env: Env,
-    priv props: str,
-    priv version: Option<str>,
+    // The host supplies fresh input bytes for each synchronous turn.
+    priv props: [u8],
+    priv version: Option<[u8]>,
 }
 
 priv fn named(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool {

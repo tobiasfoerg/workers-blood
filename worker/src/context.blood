@@ -35,11 +35,11 @@ pub fn Context.wait_until<T: std.Json>(ctx: Context, value: T, delay_ms: u32 = 0
 
 /// Decode the JSON-compatible portion of the invocation's props.
 pub fn Context.props<T: std.Json>(ctx: Context) -> T fails { std.json.Bad } {
-    std.json.decode<T>(ctx.props)?
+    std.json.decode_bytes<T>(ctx.props)?
 }
 
 /// Version metadata is optional even when the host enables the version API.
 pub fn Context.version<T: std.Json>(ctx: Context) -> Option<T> fails { std.json.Bad } {
     let .Some(raw) = ctx.version else { return .None }
-    .Some(std.json.decode<T>(raw)?)
+    .Some(std.json.decode_bytes<T>(raw)?)
 }
