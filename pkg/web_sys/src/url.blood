@@ -182,11 +182,42 @@ pub fn URL.set_search(mut url: URL, value: str) {
 @derive(Copy)
 enum UrlEncodeSet { Query, SpecialQuery, Fragment, Userinfo }
 
+priv const URL_COMMON_STOPS: std.bytes.ByteSet =
+    std.bytes.ByteSet.range(127, 255).union(std.bytes.ByteSet.ascii_ctrl_or(b" \"<>"))
+priv const URL_QUERY_STOPS: std.bytes.ByteSet = URL_COMMON_STOPS.union(std.bytes.ByteSet.of(b"#"))
+priv const URL_SPECIAL_QUERY_STOPS: std.bytes.ByteSet = URL_COMMON_STOPS.union(std.bytes.ByteSet.of(b"#'"))
+priv const URL_FRAGMENT_STOPS: std.bytes.ByteSet = URL_COMMON_STOPS.union(std.bytes.ByteSet.of(b"`"))
+
+priv fn url_encode_first_stop(bytes: [u8], set: UrlEncodeSet) -> u64 {
+    let stops = match set {
+        .Query => URL_QUERY_STOPS,
+        .SpecialQuery => URL_SPECIAL_QUERY_STOPS,
+        .Fragment => URL_FRAGMENT_STOPS,
+        .Userinfo => return 0,
+    }
+    stops.find_first(bytes, 0) ?? bytes.len
+}
+
+fn encode_url_part(value: str, set: UrlEncodeSet) -> str {
+    if value.len() < 32 || set is .Userinfo {
+        return encode_url_part_from(value, set, 0)
+    }
+    let start = url_encode_first_stop(value, set)
+    if start == value.len() {
+        let unchanged = std.text.Builder.from_str(value)
+        return unchanged.finish()
+    }
+    encode_url_part_from(value, set, start)
+}
+
 // Query and fragment state overrides skip tabs and newlines. Credential
 // setters encode them instead. Existing percent escapes pass through unchanged.
-fn encode_url_part(value: str, set: UrlEncodeSet) -> str {
+@inline(always)
+priv fn encode_url_part_from(value: str, set: UrlEncodeSet, start: u64) -> str {
     let out = std.bytes.Bytes.with_capacity(value.len())
-    for i in 0..value.len() {
+    // The scan stops before any byte that must be escaped or skipped.
+    if start > 0 { out.push_str_range(value, 0, start) }
+    for i in start..value.len() {
         let b = value.byte(i)
         if !(set is .Userinfo) && (b == '\t' || b == '\n' || b == '\r') { continue }
         let extra = match set {
