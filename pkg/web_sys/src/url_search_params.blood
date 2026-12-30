@@ -101,18 +101,38 @@ pub fn URLSearchParams.from_entries(entries: [(str, str)]) -> URLSearchParams {
 /// Web IDL record conversion follows OrdinaryOwnPropertyKeys: array indices
 /// first, then other names in insertion order. Use from_entries for pair order.
 pub fn URLSearchParams.from_record(init: Map<str, str>) -> URLSearchParams {
-    let params = URLSearchParams.new()
     let keys = init.keys_view()
-    let order: Vec<(u64, u64)> = []
-    for i in 0..keys.len() { order.push((property_index(keys[i]), i)) }
-    order.sort_by { a, b =>
-        if a.0 == b.0 { std.Ord.cmp(a.1, b.1) } else { std.Ord.cmp(a.0, b.0) }
+    let previous: u64 = 0
+    let ordered = true
+    // Non-indices all compare equal and follow every array index.
+    for name in keys {
+        let index = property_index(name)
+        if index < previous {
+            ordered = false
+            break
+        }
+        previous = index
     }
-    for entry in order {
-        let name = keys[entry.1]
-        if init.lookup(name) is .Some(value) { params.append(name, value) }
+    if ordered { return URLSearchParams { pairs: init.entries() } }
+
+    let not_index: u64 = 4294967295
+    let indices: Vec<(u64, u64)> = []
+    for i in 0..keys.len() {
+        let index = property_index(keys[i])
+        if index != not_index { indices.push((index, i)) }
     }
-    params
+    // Array-index names are unique in the map, so there are no ties to break.
+    indices.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let values = init.values_view()
+    let pairs: Vec<(str, str)> = Vec.with_capacity(keys.len())
+    for entry in indices {
+        let i = entry.1
+        pairs.push((keys[i].clone(), values[i].clone()))
+    }
+    for i in 0..keys.len() {
+        if property_index(keys[i]) == not_index { pairs.push((keys[i].clone(), values[i].clone())) }
+    }
+    URLSearchParams { pairs: move pairs }
 }
 
 /// Appends a new `(name, value)` pair without removing existing pairs.

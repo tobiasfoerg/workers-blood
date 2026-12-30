@@ -8,6 +8,68 @@ test "record conversion orders array indices before ordinary keys" {
     assert URLSearchParams.from_record(fields).keys() == ["0", "2", "10", "4294967294", "q", "02", "4294967295"]
 }
 
+test "record conversion preserves owned values from a map edited in place" {
+    let fields: Map<str, str> = Map.new()
+    let long_value = std.text.repeat("café & + ", 64)
+    fields.insert("0", "zero")
+    fields.insert("4294967294", "last index")
+    fields.insert("discard", "removed")
+    fields.insert("名前", "old")
+    fields.insert("4294967295", "ordinary")
+    assert fields.shift_remove("discard") == .Some("removed")
+    fields.insert("名前", long_value.clone())
+
+    let params = URLSearchParams.from_record(fields)
+    assert params.entries() == [
+        ("0", "zero"), ("4294967294", "last index"), ("名前", long_value.clone()), ("4294967295", "ordinary"),
+    ]
+    assert params.size() == fields.len()
+    fields.insert("名前", "new")
+    params.set("0", "changed")
+    assert fields.lookup("0") == .Some("zero")
+    assert params.get("名前") == .Some(long_value.clone())
+    assert URLSearchParams.from_record(fields).get("名前") == .Some("new")
+    assert URLSearchParams.from_record(Map.new()).size() == 0
+}
+
+test "record conversion matches array-index order across record permutations" {
+    let ordinary_names = [
+        "", "00", "01", "-0", "+1", "1.0", "1e2", " 1", "1 ", "4294967295",
+        "4294967296", "10000000000", "１２", "٣", "é", "é", "😀", "a\u{0}b",
+    ]
+    let index_count: u64 = 79
+    let case_count: u64 = 131
+    for step in [1u64, 130, 73, 37] {
+        let fields: Map<str, str> = Map.new()
+        let other_pairs: Vec<(str, str)> = []
+        for i in 0..case_count {
+            let slot = (i * step) % case_count
+            let name = if slot < index_count {
+                if slot == index_count - 1 { "4294967294" } else { "${slot * 619}" }
+            } else if slot - index_count < ordinary_names.len() {
+                ordinary_names[slot - index_count].clone()
+            } else {
+                "billing-config-with-a-long-key-$slot"
+            }
+            let value = "値+% & original value of field $slot"
+            fields.insert(name.clone(), value.clone())
+            if slot >= index_count { other_pairs.push((move name, move value)) }
+        }
+        fields.insert("0", "replaced first index")
+        let expected: Vec<(str, str)> = [("0", "replaced first index")]
+        for slot in 1..index_count - 1 {
+            expected.push(("${slot * 619}", "値+% & original value of field $slot"))
+        }
+        expected.push(("4294967294", "値+% & original value of field ${index_count - 1}"))
+        for pair in other_pairs { expected.push((pair.0.clone(), pair.1.clone())) }
+
+        let result = URLSearchParams.from_record(fields)
+        assert result.size() == case_count
+        assert result.entries() == expected
+        assert URLSearchParams.new(result.to_string()).entries() == expected
+    }
+}
+
 test "query parsing handles empty fields, plus and malformed escapes" {
     let input = "?a=1&&b=one+two&plus+key=plus+value&plain&empty=&=value&dup=first&dup=second"
     input = "${input}&escaped=%26%3d%2B&percent=%&short=%2&bad=%GG&double=%%41&split=%2%41"
