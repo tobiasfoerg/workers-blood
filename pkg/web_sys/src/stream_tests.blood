@@ -213,6 +213,19 @@ test "a disturbed local text stream cannot be reused as a BodyInit after release
     })).err() is .Some(.BodyUsed)
 }
 
+test "materializing a local text stream reuses valid bytes and decodes once" {
+    let payload = "\u{feff}${std.text.repeat("Aé🌍", 16384)}"
+    let stream = Response.new(.Text("\u{feff}$payload"))?.text_stream()?
+    let before = std.perf.heap_bytes()
+    let response = Response.new(.Stream(move stream))?
+    assert std.perf.heap_bytes() - before <= 64
+    assert response.body().stream_length() == .Some(payload.len())
+    assert response.bytes()? == std.bytes.of_str(payload)
+
+    let malformed = Response.new(.Bytes(b"\xEF\xBB\xBFx\xFF\xF0\x9F".to_vec()))?.text_stream()?
+    assert Response.new(.Stream(move malformed))?.bytes()? == std.bytes.of_str("x��")
+}
+
 test "buffered text streams strip only the initial BOM and decode across chunk boundaries" {
     let bytes: Vec<u8> = [239, 187, 191]
     for _i in 3..65535 { bytes.push('a') }

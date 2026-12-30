@@ -108,7 +108,7 @@ pub fn reader_pair(move a: ReadableStream, move b: ReadableStream, invocation: u
 pub fn reader_source(move source: ReadableStream, invocation: u64) -> (Option<Vec<u8>>, u32) {
     if source.locked() { return (.None, 16) }
     if source.local.is_some() {
-        let data = if source.text { std.bytes.of_str(source.remaining_text()) } else { source.remaining().to_vec() }
+        let data = source.into_local_bytes()
         return (.Some(move data), 32)
     }
     outgoing(BufferedBody { live: move source }, invocation)
