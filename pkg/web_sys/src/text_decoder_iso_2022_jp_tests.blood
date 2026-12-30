@@ -40,6 +40,20 @@ test "ISO-2022-JP streaming chunks preserve every split around shifts and replay
     }
 }
 
+test "ISO-2022-JP clean ASCII chunks still decode from non-ASCII states" {
+    let ascii = b"J\\~Clean ASCII text with no escape or shift controls"
+    // EscapeStart, Escape, LeadingByte, TrailingByte, Katakana, Roman.
+    for prefix in ["\u{1b}", "\u{1b}(", "\u{1b}\u{24}B", "\u{1b}\u{24}BP", "\u{1b}(I", "\u{1b}(J"] {
+        let bytes = std.bytes.of_str(prefix)
+        let decoder = TextDecoder.new("iso-2022-jp")?
+        let scalar = decoder
+        assert decoder.decode(bytes, true)? == ""
+        assert iso_scalar_chunk(mut scalar, bytes)? == ""
+        assert decoder.decode(ascii, true)? == iso_scalar_chunk(mut scalar, ascii)?
+        assert decoder.decode()? == scalar.decode()?
+    }
+}
+
 test "ISO-2022-JP ASCII streaming output clears the repeated-shift flag" {
     let text = "A plain ASCII body with CRLF and punctuation: \\~\r\n"
     let decoder = TextDecoder.new("iso-2022-jp", TextDecoderOptions { fatal: true })?
