@@ -116,6 +116,39 @@ test "multipart round trip keeps literal backslashes, MIME case and binary bytes
     assert parsed_file.bytes() == [0, 255, 13, 10]
 }
 
+test "multipart parses long disposition names and filenames with literal percent escapes" {
+    let prefix = ""
+    for _ in 0..512 { prefix.push("abcdeλ-") }
+    let name = "${prefix}%0D%0A%22\\"
+    let body = std.bytes.Bytes.new()
+    body.push_str("--b\r\nContent-Disposition: form-data; ignored=\"escaped\\\"quote\"; NAME=\"$name\"; Filename=\"${prefix}%22")
+    body.push_byte(0xff)
+    body.push_str("\\\" \t\r\n\r\nx\r\n--b--\r\n")
+    let response = Response.new(.Bytes(body.into_vec()), ResponseInit {
+        headers: Headers.new([("Content-Type", "multipart/form-data; boundary=b")])?,
+    })?
+    let form = provide { TestFileClock } { response.form_data()? }
+    assert form.keys() == [name.clone()]
+    let .Some(.File(file)) = form.get_view(name) else {
+        assert false
+        return
+    }
+    assert file.name() == "${prefix}%22�\\"
+    assert file.bytes() == ['x']
+}
+
+test "multipart rejects malformed disposition suffixes beyond the short header path" {
+    let prefix = ""
+    for _ in 0..512 { prefix.push("abcdefgh") }
+    let headers = Headers.new([("Content-Type", "multipart/form-data; boundary=b")])?
+    for suffix in ["", "\0\"", "\n\"", "\r\"", "\r\n \"", "\"x", "\"; NAME=dup"] {
+        let body = "--b\r\nContent-Disposition: form-data; name=\"$prefix${suffix}\r\n\r\nx\r\n--b--\r\n"
+        let response = Response.new(.Text(body), ResponseInit { headers: headers.clone() })?
+        let err = provide { TestFileClock } { (try response.form_data()).err() }
+        assert err is .Some(.InvalidFormData)
+    }
+}
+
 priv fn expected_text_multipart(boundary: str, name: str, value: str) -> Vec<u8> {
     std.bytes.of_str("--${boundary}\r\nContent-Disposition: form-data; name=\"${name}\"\r\n\r\n${value}\r\n--${boundary}--\r\n")
 }

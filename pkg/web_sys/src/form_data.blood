@@ -493,37 +493,39 @@ priv fn parse_content_disposition(data: [u8]) -> (str, Option<str>) fails { Form
         if a >= n || data[a] != 61 { fail .Malformed }
         let b = skip_ows(data, a + 1)
         if b >= n { fail .Malformed }
-        let value = ""
-        let value_end = b
-        if data[b] == 34 {
-            let cursor = b + 1
-            // HTML escapes quotes as %22 and emits backslashes literally.
-            while cursor < n && data[cursor] != '"' {
-                if data[cursor] == 13 || data[cursor] == 10 { fail .Malformed }
+        let (value_start, value_end, next) = if data[b] == '"' {
+            let start = b + 1
+            // Header scanning already excluded CR and LF. HTML escapes quotes
+            // as %22 and emits backslashes literally in name and filename.
+            let end = if is_name || is_filename {
+                std.bytes.find_byte(data, start, n, '"')
+            } else {
                 // Ignored extension parameters can still use MIME quoted-pairs.
-                if !is_name && !is_filename && data[cursor] == '\\' && cursor + 1 < n { cursor += 1 }
-                cursor += 1
+                let cursor = start
+                while cursor < n && data[cursor] != '"' {
+                    if data[cursor] == '\\' && cursor + 1 < n { cursor += 1 }
+                    cursor += 1
+                }
+                cursor
             }
-            if cursor == n { fail .Malformed }
-            value_end = cursor + 1
-            value = std.text.from_utf8_lossy(data[b + 1..cursor])
+            if end == n { fail .Malformed }
+            (start, end, end + 1)
         } else {
-            let cursor = b
-            while cursor < n && is_token_char(data[cursor]) {
-                cursor += 1
+            let end = b
+            while end < n && is_token_char(data[end]) {
+                end += 1
             }
-            if cursor == b { fail .Malformed }
-            value_end = cursor
-            value = std.text.from_utf8_lossy(data[b..cursor])
+            if end == b { fail .Malformed }
+            (b, end, end)
         }
-        let after = skip_ows(data, value_end)
+        let after = skip_ows(data, next)
         if after < n && data[after] != 59 { fail .Malformed }
         if is_name {
             if name_value.is_some() { fail .Malformed }
-            name_value = .Some(value)
+            name_value = .Some(std.text.from_utf8_lossy(data[value_start..value_end]))
         } else if is_filename {
             if filename_value.is_some() { fail .Malformed }
-            filename_value = .Some(value)
+            filename_value = .Some(std.text.from_utf8_lossy(data[value_start..value_end]))
         }
         if after >= n { break }
         pos = after
@@ -574,15 +576,12 @@ priv fn parse_part_headers(data: [u8], start: u64) -> (PartHeaders, u64) fails {
         pos += 1
         pos = skip_ows(data, pos)
         let vs = pos
-        while pos < n && data[pos] != 13 && data[pos] != 10 {
-            if data[pos] == 0 { fail .Malformed }
-            pos += 1
-        }
+        pos = std.bytes.find_byte3(data, vs, n, '\r', '\n', 0)
+        if !at_str(data, pos, "\r\n") { fail .Malformed }
         let ve = pos
         while ve > vs && (data[ve - 1] == 32 || data[ve - 1] == 9) {
             ve -= 1
         }
-        if !at_str(data, pos, "\r\n") { fail .Malformed }
         pos += 2
         if eq_ascii_lower(data[ts..te], "content-disposition") {
             if seen_disposition { fail .Malformed }
