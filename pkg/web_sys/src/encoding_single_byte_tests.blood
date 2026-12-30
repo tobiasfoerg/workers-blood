@@ -69,3 +69,19 @@ test "unmapped single-byte values interrupt ASCII runs and fatal decoders can be
     assert strict.decode(b"\0a recovered stream\xe9", true)? == "\u{0}a recovered streamé"
     assert strict.decode()? == ""
 }
+
+test "sparse single-byte UTF-8 expansion keeps one output allocation" {
+    let decoder = TextDecoder.new("windows-1252")?
+    for len in [16384u64, 16899, 24576] {
+        let input = Vec.zeroed_u8(len)
+        input[0] = 0xe9
+        input[len - 1] = 0x80
+
+        let allocs = std.perf.heap_allocs()
+        let bytes = std.perf.heap_bytes()
+        let output = decoder.decode(input)?
+        assert std.perf.heap_allocs() - allocs <= 1
+        assert std.perf.heap_bytes() - bytes <= len + len / 32 + 64
+        assert output.len() == len + 3 && output.starts_with("é") && output.ends_with("€")
+    }
+}
