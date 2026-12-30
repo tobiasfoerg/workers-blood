@@ -149,6 +149,58 @@ test "blob MIME extraction skips wildcard and unparsable list members" {
     assert invalid.blob()?.type_.is_empty()
 }
 
+test "discarded MIME parameter values do not allocate their bytes" {
+    let raw = "text/plain;note=first;NOTE=\""
+    for _ in 0..6554 { raw.push("0123456789") }
+    raw.push("\";other=a;OTHER=")
+    for _ in 0..6554 { raw.push("0123456789") }
+    raw.push(";tail=ok")
+    let res = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([("Content-Type", raw)])?,
+    })?
+    let before = std.perf.heap_bytes()
+    let blob = res.blob()?
+    let allocated = std.perf.heap_bytes() - before
+    assert blob.type_ == "text/plain;note=first;other=a;tail=ok"
+    assert allocated < 8192
+}
+
+test "discarded MIME values skip escapes and UTF-8 without breaking continuation" {
+    let res = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "Text/Plain;Note=\"first\";NOTE=\"café, \\\"quoted; \\\\\";Next=ok, */*"),
+        ])?,
+    })?
+    assert res.blob()?.type_ == "text/plain;note=first;next=ok"
+    let invalid_name = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/plain;bad name=\"café; \\\"x\\\"\";charset=utf-8"),
+        ])?,
+    })?
+    assert invalid_name.blob()?.type_ == "text/plain;charset=utf-8"
+    let truncated = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([("Content-Type", "text/plain;note=first;NOTE=\"abc\\")])?,
+    })?
+    assert truncated.blob()?.type_ == "text/plain;note=first"
+}
+
+test "repeated Content-Type lines combine before MIME extraction" {
+    let res = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/plain;charset=First;note=old"),
+            ("content-type", "text/plain;note=\"a,b\";Note=ignored"),
+        ])?,
+    })?
+    assert res.blob()?.type_ == "text/plain;note=\"a,b\";charset=First"
+    let split = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/plain;note=\"a"),
+            ("content-type", "b\";x=y"),
+        ])?,
+    })?
+    assert split.blob()?.type_ == "text/plain;note=\"a, b\";x=y"
+}
+
 test "text decodes UTF-8 regardless of Content-Type charset while blob keeps charset" {
     let res = Response.new(.Bytes([195, 169]), ResponseInit {
         headers: Headers.new([("Content-Type", "Text/Plain; Charset=ISO-8859-1")])?,
