@@ -60,18 +60,21 @@ pub fn URL.set_password(mut url: URL, value: str) {
     url.refresh()
 }
 
-// Under a setter state override, parse the initial run of digits only.
+// Parse only the initial run of digits after ignoring ASCII tabs and newlines.
 priv fn url_authority_port_prefix(value: str) -> Option<u16> {
     let port: u64 = 0
-    let i: u64 = 0
-    while i < value.len() {
+    let has_digits = false
+    for i in 0..value.len() {
         let b = value.byte(i)
-        if b < '0' || b > '9' { break }
+        if b < '0' || b > '9' {
+            if b == '\t' || b == '\n' || b == '\r' { continue }
+            break
+        }
+        has_digits = true
         port = port * 10 + (b - '0').to_u64()
         if port > 65535 { return .None }
-        i += 1
     }
-    if i == 0 { .None } else { .Some(port.to_u16()) }
+    if has_digits { .Some(port.to_u16()) } else { .None }
 }
 
 /// Sets a port from its leading decimal digits; an empty input removes it.
@@ -86,14 +89,14 @@ pub fn URL.set_port(mut url: URL, value: str) {
     url.refresh()
 }
 
-priv fn url_authority_set_host(mut url: URL, value: str, hostname_only: bool) {
+priv fn url_authority_set_host(mut url: URL, input: str, hostname_only: bool) {
     if url.opaque_path() { return }
-    let input = url_strip_tabs(value)
     let special = url_special(url.inner.scheme)
     let file = url.inner.scheme == "file"
     let end = input.len()
     let bracketed = false
     let has_port = false
+    let has_tabs = false
     for i in 0..input.len() {
         let b = input.byte(i)
         if b == '/' || b == '?' || b == '#' || (special && b == '\\') {
@@ -109,14 +112,18 @@ priv fn url_authority_set_host(mut url: URL, value: str, hostname_only: bool) {
         }
         if b == '[' { bracketed = true }
         if b == ']' { bracketed = false }
+        if b == '\t' || b == '\n' || b == '\r' { has_tabs = true }
     }
-    if end == 0 {
+    // Stripping tabs and newlines cannot create a delimiter. Normalize only the hostname.
+    let clean = if has_tabs { url_strip_tabs(input[0..end].clone()) } else { "" }
+    let host: view str = if has_tabs { clean[..] } else { input[0..end] }
+    if host.is_empty() {
+        if has_port { return }
         if !file && (special || !url.inner.userinfo.is_empty() || url.inner.port.is_some()) { return }
         url.inner.host = ""
     } else {
         // Isolate the hostname for domain, IP, and opaque host parsing.
         // Use HTTP for file hosts so that drive letters cannot become paths.
-        let host = input[0..end]
         let scheme = if special { "http" } else { "x" }
         let .Ok(parsed) = try parse_url("${scheme}://${host}/") else { return }
         url.inner.host = if file && parsed.host == "localhost" { "" } else { parsed.host.clone() }

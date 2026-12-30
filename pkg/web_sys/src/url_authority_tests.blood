@@ -50,6 +50,40 @@ test "malformed hosts are ignored and a bad host port preserves the old port" {
     assert url.href() == "https://ab.example:8443/path"
 }
 
+test "host overrides ignore suffixes after their host or port prefix" {
+    let url = URL.new("https://user:pass@old.example:8443/path?q=one+two#f")?
+    url.set_host("[2001:\rDB8::1]:\t9\n0junk12#ignored")
+    assert url.host() == "[2001:db8::1]:90"
+    url.set_hostname("\tÉ.exam\rple\\ignored@\n")
+    assert url.host() == "xn--9ca.example:90"
+    url.set_host("\t\r\n:443/path")
+    url.set_hostname("https://example.net/path?x")
+    assert url.host() == "xn--9ca.example:90"
+    url.set_host("https://example.net/path?x")
+    assert url.href() == "https://user:pass@https:90/path?q=one+two#f"
+    assert url.params.get("q") == .Some("one two")
+
+    let custom = URL.new("custom://old.example/path")?
+    custom.set_host("new.example\\ignored/path")
+    assert custom.href() == "custom://old.example/path"
+    custom.set_host("\t\r\n:80/ignored")
+    assert custom.href() == "custom://old.example/path"
+    custom.set_hostname("\t\r\n?ignored")
+    assert custom.href() == "custom:///path"
+}
+
+test "host override allocation does not scale with the ignored suffix" {
+    let suffix = std.text.repeat("A", 65536)
+    let host = "\texa\nmple.com:\r4\t43/$suffix"
+    let hostname = "other.example?\t$suffix\r\n"
+    let url = URL.new("https://old.example:8443/path")?
+    let before = std.perf.heap_bytes()
+    url.set_host(host)
+    url.set_hostname(hostname)
+    assert std.perf.heap_bytes() - before < 1024
+    assert url.href() == "https://other.example/path"
+}
+
 test "port setters accept decimal prefixes and ignore invalid numbers" {
     let url = URL.new("http://example.com:8080/")?
     for bad in ["-3", " 3", "\t\r\n", "65536", "999999999999999999999999"] {
