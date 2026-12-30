@@ -9,10 +9,33 @@ priv fn url_authority_default_port(scheme: str) -> Option<u16> {
     }
 }
 
+@inline
+priv fn url_authority_scheme_extra(b: u8) -> bool {
+    (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+}
+
 /// Changes the scheme within the same special/non-special class.
 /// Infallible; impossible changes and malformed schemes are ignored.
 pub fn URL.set_protocol(mut url: URL, value: str) {
-    let input = url_strip_tabs(value)
+    let end = value.len()
+    // Find a short scheme in a large input without normalizing its ignored suffix.
+    // Leave long schemes and long runs of controls to the bulk normalizer.
+    if end > 64 {
+        let started = false
+        let bytes: [u8] = value
+        for i in 0..16 {
+            let b = bytes[i]
+            if b == ':' {
+                end = i
+                break
+            }
+            if b == '\t' || b == '\n' || b == '\r' { continue }
+            let lower = b | 0x20
+            if (lower < 'a' || lower > 'z') && !(started && url_authority_scheme_extra(b)) { return }
+            started = true
+        }
+    }
+    let input = if end < value.len() { url_strip_tabs(value[0..end].clone()) } else { url_strip_tabs(value) }
     if input.is_empty() { return }
     let scheme_bytes = std.bytes.Bytes.new()
     for i in 0..input.len() {
@@ -22,7 +45,7 @@ pub fn URL.set_protocol(mut url: URL, value: str) {
             scheme_bytes.push_byte(b + 32)
         } else if b >= 'a' && b <= 'z' {
             scheme_bytes.push_byte(b)
-        } else if i > 0 && ((b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.') {
+        } else if i > 0 && url_authority_scheme_extra(b) {
             scheme_bytes.push_byte(b)
         } else {
             return
