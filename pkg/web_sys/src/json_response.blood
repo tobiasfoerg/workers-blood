@@ -23,6 +23,7 @@ fn json_response_bytes<T: std.Json>(value: T, worker: bool) -> Vec<u8> fails { R
 
 // None means the original bytes are valid and can be sent directly.
 fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { ResponseError } {
+    if !worker && canonical_unsigned_array(encoded) { return .None }
     if !std.bytes.is_valid_utf8(encoded) { fail .InvalidJson }
     let input = std.json.Cursor.new(encoded)
     let .Some(root) = input.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
@@ -42,6 +43,53 @@ fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { Resp
         write_response_subtree(mut out, root, root_kind) catch { _ => fail .InvalidJson }
     }
     .Some(out.into_vec())
+}
+
+// Prove that a compact array contains only nonnegative safe integers. In that
+// case its ASCII bytes are already valid JSON in JavaScript's output spelling.
+priv fn canonical_unsigned_array(raw: [u8]) -> bool {
+    if raw.len <= 256 || raw[0] != '[' || raw[raw.len - 1] != ']' { return false }
+    let end = raw.len - 1
+    if !std.text.is_ascii_digit(raw[1]) || !std.text.is_ascii_digit(raw[end - 1]) { return false }
+    let at: u64 = 1
+    let run: u32 = 0
+    let comma_simd = std.simd.u8x16.splat(',')
+    let zero_simd = std.simd.u8x16.splat('0')
+    let open_simd = std.simd.u8x16.splat('[')
+    while at + 16 <= end {
+        let current = std.simd.u8x16.load(raw, at)
+        let previous = std.simd.u8x16.load(raw, at - 1)
+        let next = std.simd.u8x16.load(raw, at + 1)
+        let comma = current == comma_simd
+        let digit = std.simd.u8x16.in_range(current, '0', '9')
+        let previous_separator = (previous == comma_simd) | (previous == open_simd)
+        let next_digit = std.simd.u8x16.in_range(next, '0', '9')
+        let leading_zero = (current == zero_simd) & previous_separator & next_digit
+        if (!(comma | digit) | (comma & previous_separator) | leading_zero).any() { return false }
+
+        // Runs between two commas in this block are at most 14 digits.
+        // Longer runs cross a boundary. Sixteen starting below 9 are safe;
+        // leave the rest, including values near 2^53, to the normal path.
+        let delimiters = comma.bitmask()
+        let width = run + std.num.min(delimiters.trailing_zeros(), 16u32)
+        if width > 16 || (width == 16 && raw[at - run.to_u64()] >= '9') { return false }
+        run = if delimiters == 0 { width } else { delimiters.leading_zeros() - 16 }
+        at += 16
+    }
+    while at < end {
+        let c = raw[at]
+        if c == ',' {
+            if run == 0 { return false }
+            run = 0
+        } else {
+            if c < '0' || c > '9' || run >= 16 { return false }
+            if run == 0 && c == '0' && raw[at + 1] != ',' && at + 1 != end { return false }
+            if run == 15 && raw[at - 15] >= '9' { return false }
+            run += 1
+        }
+        at += 1
+    }
+    run != 0
 }
 
 priv fn document_streamable(raw: [u8], last_brace: u64) -> bool fails { std.json.Bad } {
@@ -116,6 +164,10 @@ priv fn write_response_subtree(
     match kind {
         .Object | .Array => {
             let raw = value.raw()?
+            if kind is .Array && canonical_unsigned_array(raw) {
+                out.push_bytes(raw)
+                return
+            }
             let last_brace = std.bytes.rfind_byte(raw, '{')
             if last_brace is .Some(last) {
                 if !document_streamable(raw, last)? {
@@ -261,7 +313,7 @@ priv fn write_response_value(
     mut out: std.bytes.Bytes, mut pull: std.json.Pull, kind: std.json.Kind,
 ) fails { std.json.Bad, std.Malformed } {
     match kind {
-        .Number => write_response_number(mut out, std.num.parse_f64_bytes(pull.read_raw()?)?),
+        .Number => write_response_number_token(mut out, pull.read_raw()?)?,
         .Str => write_response_string(mut out, pull.read_str_raw()?),
         .Object => write_response_object(mut out, mut pull)?,
         .Array => {
@@ -277,6 +329,36 @@ priv fn write_response_value(
         },
         .Bool | .Null => out.push_bytes(pull.read_raw()?),
     }
+}
+
+// Both readers have validated the number grammar. Copy safe integer tokens
+// directly so one unusual element does not make the surrounding integers
+// pay for parsing and formatting again.
+priv fn write_response_number_token(mut out: std.bytes.Bytes, raw: [u8]) fails { std.Malformed } {
+    let start: u64 = if raw[0] == '-' { 1 } else { 0 }
+    let digits = raw.len - start
+    if digits <= 15 || (digits == 16 && raw[start] < '9') {
+        // In a valid number, only digits have a high nibble of 3.
+        let integer = if digits >= 8 {
+            let first = std.bytes.load_u64_le(raw, start)
+            let last = std.bytes.load_u64_le(raw, raw.len - 8)
+            ((first ^ 0x3030303030303030u64) | (last ^ 0x3030303030303030u64)) & 0xf0f0f0f0f0f0f0f0u64 == 0
+        } else if digits >= 4 {
+            let first = std.bytes.load_u32_le(raw, start)
+            let last = std.bytes.load_u32_le(raw, raw.len - 4)
+            ((first ^ 0x30303030u32) | (last ^ 0x30303030u32)) & 0xf0f0f0f0u32 == 0
+        } else {
+            for i in start..raw.len {
+                if !std.text.is_ascii_digit(raw[i]) { break false }
+            } else { true }
+        }
+        if integer {
+            if start == 1 && raw[1] == '0' { out.push_byte('0') }
+            else { out.push_bytes(raw) }
+            return
+        }
+    }
+    write_response_number(mut out, std.num.parse_f64_bytes(raw)?)
 }
 
 priv fn write_response_number(mut out: std.bytes.Bytes, number: f64) {
@@ -440,7 +522,7 @@ priv enum ResponseFieldMode {
 
 priv fn write_response_json_cursor(mut out: std.bytes.Bytes, value: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
     match value.kind()? {
-        .Number => write_response_number(mut out, std.num.parse_f64_bytes(value.raw()?)?),
+        .Number => write_response_number_token(mut out, value.raw()?)?,
         .Str => write_response_string(mut out, value.as_str_raw()?),
         .Object => write_response_object_cursor(mut out, value, .Cursor)?,
         .Array => {
