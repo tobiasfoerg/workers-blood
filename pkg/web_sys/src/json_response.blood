@@ -242,6 +242,13 @@ priv struct ResponseJsonField {
     index: u64,
 }
 
+priv struct ResponseJsonRawField {
+    key: [u8],
+    value: std.json.Cursor,
+    index: u64,
+    order: u64,
+}
+
 // The sentinel 2^32 - 1 cannot be an ECMAScript array index.
 fn property_index(key: str) -> u64 {
     let not_index: u64 = 4294967295
@@ -250,6 +257,19 @@ fn property_index(key: str) -> u64 {
     let index: u64 = 0
     for i in 0..len {
         let byte = key.byte(i)
+        if byte < '0' || byte > '9' { return not_index }
+        index = index * 10 + (byte - '0').to_u64()
+    }
+    std.num.min(index, not_index)
+}
+
+fn property_index_bytes(key: [u8]) -> u64 {
+    let not_index: u64 = 4294967295
+    let len = key.len
+    if len == 0 || len > 10 || (len > 1 && key[0] == '0') { return not_index }
+    let index: u64 = 0
+    for i in 0..len {
+        let byte = key[i]
         if byte < '0' || byte > '9' { return not_index }
         index = index * 10 + (byte - '0').to_u64()
     }
@@ -305,6 +325,7 @@ priv fn write_response_json_cursor(mut out: std.bytes.Bytes, value: std.json.Cur
 priv fn write_response_object_cursor(
     mut out: std.bytes.Bytes, value: std.json.Cursor, field_mode: ResponseFieldMode,
 ) fails { std.json.Bad, std.Malformed } {
+    if field_mode is .Cursor && write_response_object_unescaped(mut out, value)? { return }
     let object = value
     let fields: Vec<ResponseJsonField> = []
     while object.next_field()? is .Some(field) {
@@ -349,4 +370,56 @@ priv fn write_response_object_cursor(
         }
     }
     out.push_byte('}')
+}
+
+// Unescaped, hash-distinct keys need neither decoded key strings nor duplicate
+// grouping. Keep raw key slices while sorting fields by JavaScript property
+// order. A hash collision deliberately falls back to the full canonicalizer.
+priv fn write_response_object_unescaped(mut out: std.bytes.Bytes, value: std.json.Cursor)
+    -> bool fails { std.json.Bad, std.Malformed } {
+    let check = value
+    let hashes: [u64; 16] = [0u64; 16]
+    let count: u64 = 0
+    while check.next_field()? is .Some(field) {
+        let key = field.key_raw
+        if std.json.find_escape(key, 0) != key.len { return false }
+        let hash = std.hash.fnv1a(key)
+        for i in 0..count {
+            if hashes[i] == hash { return false }
+        }
+        if count == hashes.len { return false }
+        hashes[count] = hash
+        count += 1
+    }
+
+    let object = value
+    let fields: Vec<ResponseJsonRawField> = Vec.with_capacity(count)
+    let order: u64 = 0
+    while object.next_field()? is .Some(field) {
+        fields.push(ResponseJsonRawField {
+            key: field.key_raw,
+            value: field.value,
+            index: property_index_bytes(field.key_raw),
+            order,
+        })
+        order += 1
+    }
+    fields.sort_by { a, b =>
+        if a.index == b.index {
+            std.Ord.cmp(a.order, b.order)
+        } else {
+            std.Ord.cmp(a.index, b.index)
+        }
+    }
+    out.push_byte('{')
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte(',') }
+        let field = fields[i]
+        out.push_byte('"')
+        out.push_bytes(field.key)
+        out.push_str("\":")
+        write_response_json_cursor(mut out, field.value)?
+    }
+    out.push_byte('}')
+    true
 }
