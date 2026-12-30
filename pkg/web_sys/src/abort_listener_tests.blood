@@ -646,3 +646,84 @@ test "pending listeners skip sibling aborts without duplicate delivery" {
     pending_sibling_case(false)?
     pending_sibling_case(true)?
 }
+
+test "dispatch keeps live listeners while delivering only this scope's pending events" {
+    let owner = AbortScope.new()
+    defer owner.close()
+    let first = owner.controller()
+    defer first.close()
+    let last = owner.controller()
+    defer last.close()
+    let scope = AbortScope.new()
+    defer scope.close()
+    let second = scope.controller()
+    defer second.close()
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+    let cross_scope = owner.listen(first.signal, record_nested_abort, log)?
+    defer cross_scope.close()
+    let later = scope.listen(last.signal, record_abort, log)?
+    defer later.close()
+    let discarded = scope.listen(first.signal, record_nested_abort, log)?
+    discarded.close()
+    let b = scope.listen(second.signal, record_abort, log)?
+    defer b.close()
+    let a = scope.listen(first.signal, record_abort, log)?
+    defer a.close()
+    let taken = scope.listen(first.signal, record_dependent_abort, log)?
+    defer taken.close()
+
+    scope.dispatch()
+    assert events(log).is_empty()
+    first.abort("first")
+    assert_event(taken.take(), "first", log)
+    scope.abort(second, "second")
+    assert events(log) == ["first", "second"]
+    let late = scope.listen(first.signal, record_dependent_abort, log)?
+    defer late.close()
+    assert late.take().is_none()
+    assert a.take().is_none()
+    assert b.take().is_none()
+
+    owner.dispatch()
+    assert events(log) == ["first", "second", "nested: first"]
+    scope.abort(last, "last")
+    scope.dispatch()
+    owner.dispatch()
+    assert events(log) == ["first", "second", "nested: first", "last"]
+    assert later.take().is_none()
+    assert_live_bounded(first.owner, 0)
+    assert_live_bounded(second.owner, 0)
+    assert_live_bounded(last.owner, 0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dispatch_without_allocating(mut scope: AbortScope) {
+    scope.dispatch()
+}
+
+test "empty dispatch reuses live storage and releases a mostly drained table" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let controller = scope.controller()
+    defer controller.close()
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+    let kept = scope.listen(controller.signal, record_abort, log)?
+    defer kept.close()
+    let subscriptions = Vec.new_linear<AbortSubscription>()
+    errdefer subscriptions.drain_with { move sub => sub.close() }
+    for i in 0..96 {
+        subscriptions.push_linear(move scope.listen(controller.signal, record_dependent_abort, log)?)
+    }
+
+    dispatch_without_allocating(mut scope)
+    subscriptions.drain_with { move sub => sub.close() }
+    scope.dispatch()
+    assert scope.listeners.len() == 1
+    assert scope.listeners.cap() <= ABORT_SCOPE_COMPACT_FLOOR
+    dispatch_without_allocating(mut scope)
+    scope.abort(controller, "survivor")
+    assert events(log) == ["survivor"]
+    assert scope.listeners.is_empty()
+}
