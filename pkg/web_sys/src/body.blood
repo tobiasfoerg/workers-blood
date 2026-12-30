@@ -1,0 +1,300 @@
+namespace web_api
+
+/// Empty is a null body. Even a zero-length byte sequence is a non-null body.
+pub enum BodyInit {
+    Empty,
+    Text(str),
+    Bytes(Vec<u8>),
+    Blob(Blob),
+    File(File),
+    FormData(FormData),
+    URLSearchParams(URLSearchParams),
+    Stream(ReadableStream),
+}
+
+@derive(Copy)
+pub enum BodyError {
+    Used,
+    Locked,
+    InvalidJson,
+    InvalidFormData,
+    LiveBody,
+    UnsupportedStream,
+}
+
+/// Either owned bytes or a transferable source. The disturbance flag belongs
+/// to the body, even when the handler receives a read borrow.
+pub struct BufferedBody {
+    priv data: Option<Vec<u8>> = .None,
+    priv live: ReadableStream = ReadableStream {},
+    priv cursor: ByteCursor = ByteCursor {},
+    priv proxy: bool = false,
+    // A materialized stream still has a null Fetch source. An ordinary byte
+    // body transferred through an identity proxy retains its byte source.
+    priv from_stream: bool = false,
+}
+
+fn extract(move input: BodyInit) -> (BufferedBody, str) {
+    let (data, mime) = match move input {
+        .Empty => { return (BufferedBody {}, "") },
+        .Stream(stream) => {
+            if stream.local.is_some() {
+                let bytes = if stream.text { std.bytes.of_str(stream.remaining_text()) } else { stream.remaining().to_vec() }
+                return (BufferedBody { data: .Some(move bytes), proxy: stream.text, from_stream: true }, "")
+            }
+            return (BufferedBody { live: move stream }, "")
+        },
+        .Bytes(bytes) => (move bytes, ""),
+        .Text(text) => (std.bytes.of_str(text), "text/plain;charset=UTF-8"),
+        .Blob(blob) => {
+            let Blob { data, type_ } = move blob
+            (move data, move type_)
+        },
+        .File(file) => {
+            let File { data, type_, .. } = move file
+            (move data, move type_)
+        },
+        .FormData(form) => form.multipart(),
+        .URLSearchParams(params) => (
+            std.bytes.of_str(params.to_string()),
+            "application/x-www-form-urlencoded;charset=UTF-8",
+        ),
+    }
+    (BufferedBody { data: .Some(move data) }, move mime)
+}
+
+pub fn BufferedBody.is_null(b: BufferedBody) -> bool { b.data.is_none() && !b.live.active() }
+
+fn BufferedBody.try_clone(b: BufferedBody) -> BufferedBody fails { BodyError } {
+    b.check_available()?
+    if b.live.active() { return BufferedBody { live: b.live.tee_branch() } }
+    BufferedBody { data: b.data.clone(), proxy: b.proxy, from_stream: b.from_stream }
+}
+
+/// Request construction transfers the existing choice. Unlike try_clone,
+/// it must not mark a previously unbranched upload for a host tee.
+fn BufferedBody.transfer(b: BufferedBody) -> BufferedBody fails { BodyError } {
+    b.disturb()?
+    if b.live.active() { return BufferedBody { live: b.live.copy_source() } }
+    // The inherited stream is the readable side of an identity transform.
+    BufferedBody { data: b.data.clone(), proxy: true, from_stream: b.from_stream }
+}
+
+fn BufferedBody.check_available(b: BufferedBody) fails { BodyError } {
+    if b.cursor.used.get() { fail .Used }
+    if b.locked() { fail .Locked }
+}
+
+fn BufferedBody.disturb(b: BufferedBody) fails { BodyError } {
+    b.check_available()?
+    if b.is_null() { return }
+    b.cursor.lock.set(true)
+    b.cursor.used.set(true)
+    b.cursor.position.set(b.buffer().len())
+}
+
+priv fn consume(b: BufferedBody) -> [u8] from { b } fails { BodyError } {
+    if b.live.active() {
+        b.check_available()?
+        fail .LiveBody
+    }
+    b.disturb()?
+    b.buffer()
+}
+
+fn BufferedBody.buffer(b: BufferedBody) -> [u8] from { b } {
+    match b.data {
+        .None => b"",
+        .Some(data) => data.view_of(),
+    }
+}
+
+priv struct ParsedMime {
+    essence: str,
+    params: Vec<(str, str)>,
+}
+
+// HTTP quoted-string token code points, including TAB and 0x80..0xFF.
+priv fn mime_quoted_token_value(value: str) -> bool {
+    for c in value.chars() {
+        if (c < 32 && c != '\t') || c == 127 || c > 255 { return false }
+    }
+    true
+}
+
+// MIME Sniffing "parse a MIME type".
+priv fn parse_mime(raw: str) -> Option<ParsedMime> {
+    let input = trim_http(raw)
+    let n = input.len()
+    let pos = 0
+    while pos < n && input.byte(pos) != '/' { pos += 1 }
+    if pos == 0 || !valid_name(input[0..pos]) { return .None }
+    if pos >= n { return .None }
+    pos += 1
+    let subtype_start = pos
+    while pos < n && input.byte(pos) != ';' { pos += 1 }
+    let subtype_end = pos
+    while subtype_end > subtype_start && is_http_ws(input.byte(subtype_end - 1)) { subtype_end -= 1 }
+    if !valid_name(input[subtype_start..subtype_end]) { return .None }
+    let essence = std.text.ascii_lower_str(input[0..subtype_end].clone())
+    let params: Vec<(str, str)> = []
+    while pos < n {
+        pos += 1
+        while pos < n && is_http_ws(input.byte(pos)) { pos += 1 }
+        let name_start = pos
+        while pos < n && input.byte(pos) != ';' && input.byte(pos) != '=' { pos += 1 }
+        if pos == n { break }
+        if input.byte(pos) == ';' { continue }
+        let name = std.text.ascii_lower_str(input[name_start..pos].clone())
+        pos += 1
+        if pos == n { break }
+        let value = ""
+        if input.byte(pos) == '"' {
+            let out = std.bytes.Bytes.new()
+            pos += 1
+            while pos < n {
+                let c = input.byte(pos)
+                if c == '"' {
+                    pos += 1
+                    break
+                }
+                if c == '\\' {
+                    pos += 1
+                    if pos >= n {
+                        out.push_byte('\\')
+                        break
+                    }
+                    out.push_byte(input.byte(pos))
+                    pos += 1
+                } else {
+                    out.push_byte(c)
+                    pos += 1
+                }
+            }
+            value = out.into_str_lossy()
+            while pos < n && input.byte(pos) != ';' { pos += 1 }
+        } else {
+            let value_start = pos
+            while pos < n && input.byte(pos) != ';' { pos += 1 }
+            let value_end = pos
+            while value_end > value_start && is_http_ws(input.byte(value_end - 1)) { value_end -= 1 }
+            value = input[value_start..value_end].clone()
+            if value.is_empty() { continue }
+        }
+        if valid_name(name) && mime_quoted_token_value(value) {
+            let exists = false
+            for p in params {
+                if p.0 == name { exists = true }
+            }
+            if !exists { params.push((move name, move value)) }
+        }
+    }
+    .Some(ParsedMime { essence: move essence, params: move params })
+}
+
+// MIME Sniffing "serialize a MIME type".
+priv fn serialize_mime(m: ParsedMime) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(m.essence)
+    for p in m.params {
+        out.push_byte(';')
+        out.push_str(p.0)
+        out.push_byte('=')
+        if valid_name(p.1) {
+            out.push_str(p.1)
+        } else {
+            out.push_byte('"')
+            let i = 0
+            while i < p.1.len() {
+                let b = p.1.byte(i)
+                if b == '"' || b == '\\' { out.push_byte('\\') }
+                out.push_byte(b)
+                i += 1
+            }
+            out.push_byte('"')
+        }
+    }
+    out.into_str_lossy()
+}
+
+// Fetch's "extract a MIME type": keep the last valid non-wildcard MIME type
+// and carry a charset parameter across adjacent values with the same essence.
+priv fn extract_mime(headers: Headers) -> Option<ParsedMime> {
+    let .Some(raw) = headers.get("content-type") ?? .None else { return .None }
+    let result: Option<ParsedMime> = .None
+    let essence = ""
+    let charset: Option<str> = .None
+    let start = 0
+    while start < raw.len() {
+        let end = header_separator(raw, start, ',')
+        let value = raw[start..end].clone()
+        start = end + 1
+        let .Some(temp) = parse_mime(value) else { continue }
+        if temp.essence == "*/*" { continue }
+        let current: Option<str> = .None
+        for p in temp.params {
+            if p.0 == "charset" {
+                current = .Some(p.1.clone())
+                break
+            }
+        }
+        if temp.essence != essence {
+            charset = move current
+            essence = temp.essence.clone()
+        } else if current.is_none() {
+            if charset is .Some(saved) { temp.params.push(("charset", saved.clone())) }
+        }
+        result = .Some(move temp)
+    }
+    result
+}
+
+priv fn mime_type(headers: Headers) -> str {
+    let .Some(m) = extract_mime(headers) else { return "" }
+    serialize_mime(m)
+}
+
+priv fn decode_form(bytes: [u8], headers: Headers) -> FormData needs { FileClock } fails { BodyError } {
+    let .Some(mime) = extract_mime(headers) else { fail .InvalidFormData }
+    if mime.essence == "multipart/form-data" {
+        for param in mime.params {
+            if param.0 == "boundary" {
+                return FormData.parse_multipart(bytes, param.1) catch { _ => fail .InvalidFormData }
+            }
+        }
+        fail .InvalidFormData
+    }
+    if mime.essence != "application/x-www-form-urlencoded" { fail .InvalidFormData }
+    let form = FormData.new()
+    for pair in parse_form_pairs(bytes) { form.append_text(pair.0, pair.1.clone()) }
+    form
+}
+
+pub trait Body {
+    fn body(value: Self) -> view BufferedBody from { value }
+    fn headers(value: Self) -> view Headers from { value }
+
+    fn body_used(value: Self) -> bool { value.body().cursor.used.get() }
+    fn stream(value: Self) -> ReadableStream fails { BodyError } { value.body().stream()? }
+    fn text_stream(value: Self) -> ReadableStream fails { BodyError } { value.body().take_stream(true)? }
+    fn bytes(value: Self) -> Vec<u8> fails { BodyError } { consume(value.body())?.to_vec() }
+    fn array_buffer(value: Self) -> Vec<u8> fails { BodyError } { value.bytes()? }
+    fn text(value: Self) -> str fails { BodyError } { decode_text(consume(value.body())?) }
+    fn blob(value: Self) -> Blob fails { BodyError } {
+        Blob { data: value.bytes()?, type_: mime_type(value.headers()) }
+    }
+    fn read_json(value: Self) -> std.json.Value fails { BodyError } {
+        let text = value.text()?
+        std.json.decode<std.json.Value>(text) catch { _ => fail .InvalidJson }
+    }
+}
+
+/// Consume the body as form data and timestamp any parsed files.
+pub fn Request.form_data(value: Request) -> FormData needs { FileClock } fails { BodyError } {
+    decode_form(consume(value.body())?, value.headers())?
+}
+
+/// Consume the body as form data and timestamp any parsed files.
+pub fn Response.form_data(value: Response) -> FormData needs { FileClock } fails { BodyError } {
+    decode_form(consume(value.body())?, value.headers())?
+}

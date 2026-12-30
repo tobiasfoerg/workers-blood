@@ -1,0 +1,144 @@
+namespace worker
+
+pub struct Request {
+    pub inner: web_api.Request,
+    pub cf: Option<Cf> = .None,
+    pub stream_response: bool = false,
+    pub explicit_cf: bool = false,
+}
+
+impl web_api.Body for Request {
+    fn body(value: Self) -> view web_api.BufferedBody { value.inner.body }
+    fn headers(value: Self) -> view web_api.Headers { value.inner.headers }
+}
+
+pub fn Request.json<T: std.Json>(req: Request) -> T fails { web_api.BodyError } {
+    req.inner.json<T>()?
+}
+
+pub fn Request.form_data(req: Request) -> web_api.FormData needs { web_api.FileClock } fails { web_api.BodyError } {
+    req.inner.form_data()?
+}
+
+/// Clones the body and keeps the original header guard.
+pub fn Request.try_clone(req: Request) -> Request fails { web_api.BodyError } {
+    Request { inner: req.inner.try_clone()?, cf: req.cf.clone(), stream_response: req.stream_response, explicit_cf: req.explicit_cf }
+}
+
+pub struct RequestInit {
+    pub method: Option<str> = .None,
+    pub headers: Option<web_api.Headers> = .None,
+    pub body: web_api.BodyInit = .Empty,
+    pub referrer: Option<str> = .None,
+    pub referrer_policy: Option<web_api.ReferrerPolicy> = .None,
+    pub mode: Option<web_api.RequestMode> = .None,
+    pub credentials: Option<web_api.RequestCredentials> = .None,
+    pub cache: Option<web_api.RequestCache> = .None,
+    pub redirect: Option<web_api.RequestRedirect> = .None,
+    pub integrity: Option<str> = .None,
+    pub keepalive: Option<bool> = .None,
+    pub priority: Option<web_api.RequestPriority> = .None,
+    pub duplex: Option<web_api.RequestDuplex> = .None,
+    pub signal: Option<web_api.AbortSignal> = .None,
+    pub cf: Option<Cf> = .None,
+    /// Receive a scoped body stream rather than waiting for the entire response.
+    pub stream_response: bool = false,
+}
+
+pub trait RequestInfo {
+    fn request(input: Self, move init: web_api.RequestInit) -> Request fails { web_api.RequestError }
+}
+
+impl RequestInfo for str {
+    fn request(input: Self, move init: web_api.RequestInit) -> Request fails { web_api.RequestError } {
+        Request { inner: web_api.Request.new_worker(input, move init)? }
+    }
+}
+
+impl RequestInfo for Request {
+    fn request(input: Self, move init: web_api.RequestInit) -> Request fails { web_api.RequestError } {
+        Request { inner: web_api.Request.new_worker(input.inner, move init)?, cf: input.cf.clone(), explicit_cf: input.explicit_cf }
+    }
+}
+
+/// Creates editable Workers headers. When copying a request, omitted headers
+/// inherit its list; explicitly provided headers replace it.
+pub fn Request.new<T: RequestInfo>(input: T, move init: RequestInit = RequestInit {}) -> Request fails { web_api.RequestError } {
+    let RequestInit { method, headers, body, referrer, referrer_policy, mode, credentials,
+        cache, redirect, integrity, keepalive, priority, duplex, signal, cf, stream_response } = move init
+    let result = input.request(web_api.RequestInit {
+        method: move method, headers: move headers, body: move body, referrer: move referrer,
+        referrer_policy, mode, credentials, cache, redirect, integrity: move integrity,
+        keepalive, priority, duplex, signal: move signal,
+    })?
+    if cf.is_some() {
+        result.cf = move cf
+        result.explicit_cf = true
+    }
+    result.stream_response = stream_response
+    result
+}
+
+pub struct Response {
+    pub inner: web_api.Response,
+    pub manual_encoding: bool = false,
+    /// Informational ResponseInit.cf for Workers consumers. Never sent as HTTP headers.
+    pub cf: Option<Map<str, std.json.Value>> = .None,
+}
+
+impl web_api.Body for Response {
+    fn body(value: Self) -> view web_api.BufferedBody { value.inner.body }
+    fn headers(value: Self) -> view web_api.Headers { value.inner.headers }
+}
+
+priv fn empty_headers() -> web_api.Headers {
+    let init = web_api.ResponseInit {}
+    init.headers
+}
+
+pub struct ResponseInit {
+    /// Bytes already carry Content-Encoding. Disable workerd's automatic encoder.
+    pub manual_encoding: bool = false,
+    pub status: u16 = 200,
+    pub status_text: str = "",
+    pub headers: web_api.Headers = empty_headers(),
+    pub cf: Option<Map<str, std.json.Value>> = .None,
+}
+
+pub fn Response.is_ok(r: Response) -> bool { r.inner.is_ok() }
+
+pub fn Response.form_data(response: Response) -> web_api.FormData needs { web_api.FileClock } fails { web_api.BodyError } {
+    response.inner.form_data()?
+}
+
+pub fn Response.try_clone(r: Response) -> Response fails { web_api.BodyError } {
+    Response { inner: r.inner.try_clone()?, cf: r.cf.clone(), manual_encoding: r.manual_encoding }
+}
+
+pub fn Response.error() -> Response {
+    Response { inner: web_api.Response.error() }
+}
+
+/// Infallible shorthand for a plain text 200 response.
+pub fn Response.ok(text: str) -> Response {
+    Response.new(.Text(text.clone())) ?? Response.error()
+}
+
+pub fn Response.new(
+    move body: web_api.BodyInit = .Empty,
+    move init: ResponseInit = ResponseInit {},
+) -> Response fails { web_api.ResponseError } {
+    let ResponseInit { status, status_text, headers, cf, manual_encoding } = move init
+    let inner = web_api.Response.new_worker(move body, web_api.ResponseInit { status, status_text: move status_text, headers: move headers })?
+    Response { inner: move inner, cf: move cf, manual_encoding }
+}
+
+pub fn Response.json<T: std.Json>(value: T, move init: ResponseInit = ResponseInit {}) -> Response fails { web_api.ResponseError } {
+    let ResponseInit { status, status_text, headers, cf, manual_encoding } = move init
+    let inner = web_api.Response.json_worker(value, web_api.ResponseInit { status, status_text: move status_text, headers: move headers })?
+    Response { inner: move inner, cf: move cf, manual_encoding }
+}
+
+pub fn Response.redirect(url: str, status: u16 = 302) -> Response fails { web_api.ResponseError } {
+    Response { inner: web_api.Response.redirect(url, status)? }
+}

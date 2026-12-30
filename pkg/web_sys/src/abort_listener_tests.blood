@@ -1,0 +1,73 @@
+namespace web_api
+
+priv fn record_abort(event: AbortEvent) {
+    std.hot.with_box_mut<Vec<str>, ()>(event.context) { events =>
+        events.push(event.reason.clone())
+    }
+}
+
+priv fn record_dependent_abort(event: AbortEvent) {
+    std.hot.with_box_mut<Vec<str>, ()>(event.context) { events =>
+        events.push("dependent: ${event.reason}")
+    }
+}
+
+priv fn record_nested_abort(event: AbortEvent) {
+    std.hot.with_box_mut<Vec<str>, ()>(event.context) { events =>
+        events.push("nested: ${event.reason}")
+    }
+}
+
+test "scoped named callbacks run synchronously in source and dependent order" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let first = scope.controller()
+    defer first.close()
+    let second = scope.controller()
+    defer second.close()
+    let older = AbortSignal.any([first.signal.clone(), second.signal.clone()])
+    let newer = AbortSignal.any([older.clone()])
+    let log = std.hot.box_new<Vec<str>>([])
+    defer std.hot.box_drop<Vec<str>>(log)
+
+    let newest = scope.listen(newer, record_nested_abort, log)?
+    defer newest.close()
+    let oldest = scope.listen(older, record_dependent_abort, log)?
+    defer oldest.close()
+    let direct = scope.listen(second.signal, record_abort, log)?
+    defer direct.close()
+    let removed = scope.listen(second.signal, record_abort, log)?
+    removed.close()
+
+    scope.abort(second, "cancel")
+    let events = std.hot.with_box<Vec<str>, Vec<str>>(log) { values => values.clone() }
+    assert events == ["cancel", "dependent: cancel", "nested: cancel"]
+    scope.abort(first, "later")
+    let final_events = std.hot.with_box<Vec<str>, Vec<str>>(log) { values => values.clone() }
+    assert final_events == events
+}
+
+test "subscriptions observe one event and never replay a settled abort" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let controller = scope.controller()
+    defer controller.close()
+    let signal = AbortSignal.any([controller.signal.clone(), controller.signal.clone()])
+    let subscribed = signal.subscribe(42)?
+    defer subscribed.close()
+    assert subscribed.take().is_none()
+    controller.abort("")
+    controller.abort("later")
+    let pending = subscribed.take()
+    assert pending.is_some()
+    if pending is .Some(event) {
+        assert event.reason == ""
+        assert event.context == 42
+        assert !event.timed_out
+    }
+    assert subscribed.take().is_none()
+
+    let late = signal.subscribe()?
+    defer late.close()
+    assert late.take().is_none()
+}

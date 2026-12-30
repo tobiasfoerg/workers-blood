@@ -1,0 +1,156 @@
+namespace web_api
+
+test "no-cors checks a single MIME essence and counts combined ByteString octets" {
+    let req = Request.new("https://example.org/", RequestInit { mode: .Some(.NoCors) })?
+    req.headers.set("content-type", "text/plain\u{A0}")?
+    assert !req.headers.has("content-type")?
+    req.headers.set("content-type", "application/json, text/plain")?
+    assert !req.headers.has("content-type")?
+    req.headers.set("content-type", "TEXT/PLAIN\t; charset=utf-8")?
+    assert req.headers.has("content-type")?
+    let prefix = ""
+    for _i in 0..125 { prefix.push("é") }
+    req.headers.append("accept", prefix)?
+    req.headers.append("accept", "x")?
+    assert req.headers.get("accept")? == .Some("$prefix, x")
+    req.headers.append("accept", "y")?
+    assert req.headers.get("accept")? == .Some("$prefix, x")
+}
+
+test "deleting an absent safelisted name leaves a privileged range untouched" {
+    let h = Headers.new([("Range", "bytes=0-9")])?
+    h.guard = .RequestNoCors
+    h.delete("accept")?
+    assert h.has("range")?
+    h.set("accept", "text/plain")?
+    assert !h.has("range")?
+}
+
+test "HeadersInit records apply normal validation and combine case variants in map order" {
+    let record: Map<str, str> = Map.new()
+    record.insert("X-Test", " first ")
+    record.insert("x-test", "second")
+    record.insert("Set-Cookie", "a=1")
+    record.insert("set-cookie", "b=2")
+    let h = Headers.from_record(record)?
+    assert h.get("X-TEST")? == .Some("first, second")
+    assert h.get_set_cookie() == ["a=1", "b=2"]
+    record.insert("bad name", "bad")
+    assert (try Headers.from_record(record)).err() is .Some(.InvalidName)
+}
+
+test "header values follow Fetch ByteString and HTTP whitespace normalization" {
+    let value = std.text.from_utf8([1, 11, 127, 195, 191])?
+    let h = Headers.new([("X", "\t$value \r\n")])?
+    assert h.get("x")? == .Some(value.clone())
+    assert (try h.append("x", std.text.from_utf8([0])?)) is .Err(.InvalidValue)
+    assert (try h.append("x", "a\rb")) is .Err(.InvalidValue)
+    assert (try h.append("x", "a\nb")) is .Err(.InvalidValue)
+    assert h.get("x")? == .Some(value.clone())
+}
+
+test "method override splitting respects quoted strings and escaped quotes" {
+    let req = Request.new("https://example.org/")?
+    let name = "X-Method-Override"
+    req.headers.set(name, "\"TRACE\"")?
+    assert req.headers.get(name)? == .Some("\"TRACE\"")
+    let quoted = "\"a\\\", CONNECT, b\", PATCH"
+    req.headers.set(name, quoted)?
+    assert req.headers.get(name)? == .Some(quoted.clone())
+    req.headers.set(name, "\"a,b\", CONNECT")?
+    assert req.headers.get(name)? == .Some(quoted)
+}
+
+test "header iteration combines duplicate names but preserves cookie lines" {
+    let h = Headers.new([
+        ("Z", " \tfirst\r\n"), ("Set-Cookie", "a=1; Path=/"), ("a", ""),
+        ("z", "second"), ("set-cookie", "b=2"),
+    ])?
+    assert h.get("Z")? == .Some("first, second")
+    assert h.get("a")? == .Some("")
+    assert h.get("absent")?.is_none()
+    assert h.keys() == ["a", "set-cookie", "set-cookie", "z"]
+    assert h.get_set_cookie() == ["a=1; Path=/", "b=2"]
+    assert h.values() == ["", "a=1; Path=/", "b=2", "first, second"]
+    h.set("SET-COOKIE", "c=3")?
+    assert h.get_set_cookie() == ["c=3"]
+    h.delete("z")?
+    assert !h.has("Z")?
+}
+
+test "raw_entries keeps duplicates, empty trailing values, Set-Cookie lines and insertion order" {
+    let h = Headers.new([
+        ("X-Dup", " first, second "), ("Set-Cookie", "a=1; Path=/"),
+        ("x-dup", "third"), ("set-cookie", "b=2"), ("X-DUP", ""),
+    ])?
+    assert h.raw_entries() == [
+        ("x-dup", "first, second"), ("set-cookie", "a=1; Path=/"),
+        ("x-dup", "third"), ("set-cookie", "b=2"), ("x-dup", ""),
+    ]
+    // Fetch entries() still sorts and combines duplicates while keeping cookies separate.
+    assert h.entries() == [
+        ("set-cookie", "a=1; Path=/"), ("set-cookie", "b=2"),
+        ("x-dup", "first, second, third, "),
+    ]
+}
+
+test "raw_entries snapshots pairs independently of header and result edits" {
+    let first = "a header value longer than inline text storage"
+    let h = Headers.new([("X", first.clone()), ("X", "two")])?
+    let expected: Vec<(str, str)> = [("x", first.clone()), ("x", "two")]
+    let raw = h.raw_entries()
+    raw[0].1.push("-edited")
+    raw.push(("x-added", "added"))
+    assert h.raw_entries() == expected
+    let snapshot = h.raw_entries()
+    h.set("x", "three")?
+    h.append("x", "four")?
+    assert snapshot == expected
+    assert h.raw_entries() == [("x", "three"), ("x", "four")]
+}
+
+test "raw_entries reads through guards without bypassing filtering or freezing" {
+    let req = Request.new("https://example.org/")?
+    req.headers.set("X-Allowed", "kept")?
+    req.headers.set("Host", "filtered")?
+    assert req.headers.raw_entries() == [("x-allowed", "kept")]
+    let source = Headers.new([
+        ("Set-Cookie", "a=1"), ("Set-Cookie2", "b=2"), ("X-Trace", ""),
+    ])?
+    let browser = Response.new(.Empty, ResponseInit { headers: source.clone() })?
+    assert browser.headers.raw_entries() == [("x-trace", "")]
+    let worker = Response.new_worker(.Empty, ResponseInit { headers: source.clone() })?
+    assert worker.headers.raw_entries() == [
+        ("set-cookie", "a=1"), ("set-cookie2", "b=2"), ("x-trace", ""),
+    ]
+    let frozen = Response.redirect("https://example.org/")?
+    assert frozen.headers.raw_entries() == [("location", "https://example.org/")]
+    assert (try frozen.headers.append("x", "y")) is .Err(.Immutable)
+}
+
+test "header validation precedes mutation and immutable guards" {
+    let h = Headers.new([("safe", "original")])?
+    assert (try h.append("bad name", "x")) is .Err(.InvalidName)
+    assert (try h.set("safe", "one\r\ntwo")) is .Err(.InvalidValue)
+    assert (try h.set("safe", "☃")) is .Err(.InvalidValue)
+    assert h.get("safe")? == .Some("original")
+    let redirect = Response.redirect("https://example.org/")?
+    let copy = redirect.try_clone()?
+    assert (try copy.headers.delete("location")) is .Err(.Immutable)
+    assert (try copy.headers.set("", "x")) is .Err(.InvalidName)
+}
+
+test "request guards filter forbidden names, methods and combined no-cors values" {
+    let req = Request.new("https://example.org/")?
+    req.headers.set("Host", "elsewhere")?
+    req.headers.append("Sec-Test", "x")?
+    req.headers.append("X-HTTP-Method-Override", "post, TrAcE")?
+    assert req.headers.entries().is_empty()
+    let limited = Request.new(req, RequestInit { mode: .Some(.NoCors) })?
+    limited.headers.set("content-type", "application/json")?
+    limited.headers.append("x-custom", "value")?
+    limited.headers.append("accept", "text/plain")?
+    limited.headers.append("accept", "a:b")?
+    assert limited.headers.keys() == ["accept"]
+    assert limited.headers.get("Accept")? == .Some("text/plain")
+}

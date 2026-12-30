@@ -1,0 +1,326 @@
+@derive(std.Json)
+priv struct Outbound {
+    kind: str,
+    method: str,
+    url: str,
+    headers: Vec<Vec<str>>,
+    redirect: str,
+    cache: str,
+    mode: u32,
+    exact_length: Option<u64>,
+    stream_response: bool,
+    timer_ids: Vec<str>,
+    follows_request: bool,
+}
+
+priv fn outbound(move request: worker.Request, state: [u8], invocation: u64,
+    mut length: u32, mut init_length: u32) -> u64 {
+    let used = request.inner.body_used()
+    let worker.Request { inner, explicit_cf, stream_response, .. } = move request
+    let cache = match inner.cache {
+        .Default => "",
+        .NoStore => "no-store",
+        .NoCache => "no-cache",
+        _ => "invalid",
+    }
+    let (url, method, headers, body, signal, redirect) = web_api.outbound_parts(move inner)
+    let exact_length = body.stream_length()
+    let (bytes, mode) = web_api.outgoing(move body, invocation)
+    let timed_out = signal.timed_out()
+    let timer_ids: Vec<str> = []
+    for timer in signal.timer_ids() { timer_ids.push("${timer}") }
+    let follows_request = signal.follows_request()
+    let kind = if signal.aborted() {
+        if timed_out { "timeout" } else { "aborted" }
+    } else if used { "used" }
+        else if explicit_cf { "unsupportedCf" }
+        else if mode == 16 { "stream" } else if bytes is .Some(data) && data.len() > 4194304 { "limit" }
+        else { "fetch" }
+    let command = std.json.encode(Outbound { kind: kind.clone(), method: move method, url: move url,
+        headers: move headers, redirect: match redirect { .Follow => "follow", .Manual => "manual", .Error => "error" },
+        cache, mode, exact_length, stream_response,
+        timer_ids: move timer_ids, follows_request })
+    let payload: Option<Vec<u8>> = if kind == "fetch" { move bytes } else { .None }
+    pack_operation(state, command, move payload, mut length, mut init_length)
+}
+
+priv fn branch_number(branch: worker.Branch) -> u32 {
+    match branch { .Source => 0, .Left => 1, .Right => 2, .Child(id) => id }
+}
+
+@derive(std.Json)
+priv struct StreamCommand {
+    kind: str,
+    slot: u32 = 0,
+    mode: u32 = 0,
+    second: u32 = 0,
+    exact_length: Option<u64> = .None,
+    second_length: Option<u64> = .None,
+    reason: str = "",
+}
+
+priv fn stream_packet(move op: worker.StreamOperation, state: [u8], invocation: u64,
+    mut length: u32, mut init_length: u32) -> u64 {
+    let payload: Option<Vec<u8>> = .None
+    let cmd = match move op {
+        .Open(source) => {
+            let exact_length = source.length()
+            let (data, mode) = web_api.reader_source(move source, invocation)
+            payload = move data
+            StreamCommand { kind: "open", mode, exact_length }
+        },
+        .Pair(pair) => {
+            let (left, right) = move pair
+            let exact_length = left.length()
+            let second_length = right.length()
+            let (data, mode, second) = web_api.reader_pair(move left, move right, invocation)
+            payload = move data
+            StreamCommand { kind: "pair", mode, second, exact_length, second_length }
+        },
+        .Tee => StreamCommand { kind: "tee" },
+        .Split(branch) => StreamCommand { kind: "split", slot: branch_number(branch) },
+        .Acquire(reader) => StreamCommand { kind: if reader.1 is .Byob { "byob" } else { "acquire" }, slot: branch_number(reader.0) },
+        .Read(branch) => StreamCommand { kind: "read", slot: branch_number(branch) },
+        .ReadInto(read) => {
+            let (branch, buffer, min) = move read
+            payload = .Some(move buffer)
+            StreamCommand { kind: "into", slot: branch_number(branch), mode: min }
+        },
+        .Release(branch) => StreamCommand { kind: "release", slot: branch_number(branch) },
+        .Status(branch) => StreamCommand { kind: "status", slot: branch_number(branch) },
+        .Cancel(cancel) => StreamCommand { kind: "cancel", slot: branch_number(cancel.0), reason: move cancel.1 },
+        .CancelReader(cancel) => StreamCommand { kind: "readerCancel", slot: branch_number(cancel.0), reason: move cancel.1 },
+        .Cancellation(branch) => StreamCommand { kind: "settled", slot: branch_number(branch) },
+    }
+    let bound: u64 = if cmd.second != 0 { 8388612 } else { 4194304 }
+    if payload is .Some(data) && data.len() > bound {
+        cmd.kind = "limit"
+        payload = .None
+    }
+    pack_operation(state, std.json.encode(cmd), move payload, mut length, mut init_length)
+}
+
+priv fn stream_result(code: u32, bytes: [u8]) -> worker.StreamResult {
+    match code {
+        0 => .Ready,
+        1 => .Chunk(bytes.to_vec()),
+        2 => .End,
+        3 => .Locked(true),
+        4 => .Locked(false),
+        5 => .Cancelling,
+        6 => .Cancelled,
+        7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid),
+        10 => .Error(.Aborted),
+        11 => {
+            let .Ok(first) = try std.json.decode_bytes<u32>(bytes) else { return .Error(.Failed) }
+            .Split((.Child(first), .Child(first + 1)))
+        },
+        12 => .Error(.Locked),
+        13 => .Error(.NoReader),
+        15 => .Error(.Scope),
+        _ => .Error(.Failed),
+    }
+}
+
+priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_only: bool,
+    mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
+    match move step {
+        .Reply(response) => finish_response(move response, invocation, head_only, mut length, mut init_length, mut flags),
+        .StoreAndReply(write) => {
+            let worker.CacheWrite { cache, key, response } = move write
+            flags = 96
+            command("store", cache, key, worker.CacheQueryOptions {}, .Some(move response), [], invocation, mut length, mut init_length)
+        },
+        .Pending(task) => {
+            let worker.Pending { operation: op, state } = move task
+            let json = std.json.encode(state)
+            if json.len() > 65536 {
+                let error = worker.Response.ok("Continuation state exceeds 64 KiB")
+                error.inner.status = 500
+                return finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
+            }
+            match move op {
+                .Stream(action) => {
+                    STREAM_STEP
+                },
+                .Kv(action) => {
+                    KV_STEP
+                },
+                .Cache(action) => {
+                    flags = 32
+                    operation(move action, std.bytes.of_str(json), invocation, mut length, mut init_length)
+                },
+                .Fetch(request) => {
+                    flags = 64
+                    outbound(move request, json, invocation, mut length, mut init_length)
+                },
+            }
+        },
+    }
+}
+
+@derive(std.Json)
+priv struct KvInfo {
+    metadata: Option<str>,
+    cache_status: Option<str>,
+}
+
+priv fn kv_result(code: u32, info: [u8], bytes: [u8], invocation: u64) -> worker.KvResult {
+    match code {
+        0 => .Missing,
+        1 => {
+            let .Ok(meta) = try std.json.decode_bytes<KvInfo>(info) else { return .Error(.InvalidJson) }
+            .Found(worker.KvValue { bytes: bytes.to_vec(), metadata: move meta.metadata, cache_status: move meta.cache_status })
+        },
+        2 => .Stored,
+        3 => .Deleted,
+        4 => {
+            let .Ok(page) = try std.json.decode_bytes<worker.KvPage>(bytes) else { return .Error(.InvalidJson) }
+            .Page(move page)
+        },
+        5 => {
+            let .Ok(entries) = try std.json.decode_bytes<Vec<worker.KvEntry>>(bytes) else { return .Error(.InvalidJson) }
+            .Many(move entries)
+        },
+        6 => {
+            let .Ok(meta) = try std.json.decode_bytes<KvInfo>(info) else { return .Error(.InvalidJson) }
+            let .Ok(id) = try std.json.decode_bytes<u32>(bytes) else { return .Error(.InvalidJson) }
+            .Body(worker.KvBody { metadata: move meta.metadata, cache_status: move meta.cache_status, stream: web_api.object_source(invocation, id) })
+        },
+        7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid),
+        12 => .Error(.MissingBinding),
+        13 => .Error(.WrongBinding),
+        14 => .Error(.InvalidJson),
+        15 => .Error(.Scope),
+        16 => .Error(.Throttled),
+        _ => .Error(.Unavailable),
+    }
+}
+
+@derive(std.Json)
+priv struct Download {
+    id: u32,
+    object: worker.R2Object,
+}
+
+@derive(std.Json)
+priv struct Upload {
+    binding: str,
+    key: str,
+    @std.Json(rename: "uploadId") id: str,
+}
+
+priv fn r2_result(code: u32, bytes: [u8], env: worker.Env, invocation: u64) -> worker.R2Result {
+    match code {
+        0 => .Missing,
+        1 | 3 | 6 => {
+            let .Ok(obj) = try std.json.decode_bytes<worker.R2Object>(bytes) else { return .Error(.Unavailable) }
+            if code == 1 { return .Found(move obj) }
+            if code == 3 { return .Stored(move obj) }
+            .PreconditionFailed(move obj)
+        },
+        2 => {
+            let .Ok(download) = try std.json.decode_bytes<Download>(bytes) else { return .Error(.Unavailable) }
+            let size = download.object.size
+            let length = size
+            if download.object.range is .Some(range) {
+                let offset: u64 = range.offset ?? 0
+                let available: u64 = if offset < size { size - offset } else { 0 }
+                let requested = range.length ?? (range.suffix ?? available)
+                length = if requested < available { requested } else { available }
+            }
+            let stream = web_api.object_source(invocation, download.id).with_length(length)
+            .Body(worker.R2Body { object: move download.object, stream: move stream })
+        },
+        4 => .Deleted,
+        5 => {
+            let .Ok(page) = try std.json.decode_bytes<worker.R2Page>(bytes) else { return .Error(.Unavailable) }
+            .Page(move page)
+        },
+        7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid),
+        12 => .Error(.MissingBinding),
+        13 => .Error(.WrongBinding),
+        15 => .Error(.Scope),
+        16 => {
+            let .Ok(upload) = try std.json.decode_bytes<Upload>(bytes) else { return .Error(.Unavailable) }
+            let bucket = env.r2(upload.binding)
+            .Upload(bucket.resume_multipart_upload(upload.key, upload.id))
+        },
+        17 => {
+            let .Ok(part) = try std.json.decode_bytes<worker.R2Part>(bytes) else { return .Error(.Unavailable) }
+            .Part(move part)
+        },
+        18 => .Aborted,
+        19 => .NotStored,
+        20 => .Error(.Range),
+        21 => .Error(.Checksum),
+        22 => .Error(.NotFound),
+        23 => .Error(.Conflict),
+        24 => .Error(.Throttled),
+        25 => .Error(.Internal),
+        _ => .Error(.Unavailable),
+    }
+}
+
+priv fn d1_bookmark_only(bytes: [u8]) -> worker.D1Partial {
+    let token = std.json.decode_bytes<worker.D1SessionToken>(bytes) ?? worker.D1SessionToken {}
+    worker.D1Partial { metadata: [], bookmark: move token.bookmark }
+}
+
+priv fn d1_result(code: u32, bytes: [u8]) -> worker.D1Result {
+    match code {
+        0 => {
+            let .Ok(response) = try worker.D1Response.decode(bytes) else {
+                return .Error(.ResultUnavailable(d1_bookmark_only(bytes)))
+            }
+            .Success(move response)
+        },
+        7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid),
+        12 => .Error(.MissingBinding),
+        13 => .Error(.WrongBinding),
+        15 => .Error(.Scope),
+        16 => .Error(.Constraint),
+        17 => .Error(.Sql),
+        18 => .Error(.ResultUnavailable(worker.D1Partial.decode(bytes) ?? d1_bookmark_only(bytes))),
+        19 => .Error(.OutcomeUnknown),
+        20 => .Error(.MissingColumn),
+        _ => .Error(.Unavailable),
+    }
+}
+
+priv fn event(code: u32, info: [u8], bytes: [u8], family: u32, env: worker.Env, invocation: u64) -> EVENT_TYPE {
+    D1_EVENT
+    R2_EVENT
+    KV_EVENT
+    if family == 32 { return .Cache(cache_result(code, info, bytes, invocation)) }
+    match code {
+        1 => {
+            let .Some(response) = host_response(info, bytes, invocation) else { return .Failed(.Network("Invalid HTTP response")) }
+            .Fetched(move response)
+        },
+        5 => .Failed(.BodyUsed),
+        6 => .Failed(.UnsupportedStream),
+        7 => .Failed(.LimitExceeded),
+        8 => .Failed(.Invalid(std.text.from_utf8_slice(info) ?? "Invalid HTTP request")),
+        10 => .Failed(.Aborted),
+        11 => .Failed(.Timeout),
+        _ => .Failed(.Network(std.text.from_utf8_slice(info) ?? "HTTP request failed")),
+    }
+}
+
+@export("worker_resume")
+pub fn resume(state: [u8], info: [u8], bytes: [u8], metadata: [u8], code: u32, family: u32, invocation: u64, head_only: bool,
+    mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
+    let .Ok(meta) = try std.json.decode_bytes<Metadata>(metadata) else { return 0 }
+    let .Ok(value) = try std.json.decode_bytes<APP.State>(state) else { return 0 }
+    let step = provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer } {
+        worker.with_invocation<worker.Step<APP.State>>(invocation, meta.props, meta.version) { env, ctx =>
+            RESUME_CALLBACK(event(code, info, bytes, family, env, invocation), value, ctx)
+        }
+    }
+    finish_step(move step, invocation, head_only, mut length, mut init_length, mut flags)
+}

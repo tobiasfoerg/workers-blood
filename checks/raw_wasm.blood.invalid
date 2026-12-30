@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn raw_wasm(mut output: [u8]) -> u64 {
-    workers.write_output(200, "ok", mut output)
-}

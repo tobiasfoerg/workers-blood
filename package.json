@@ -1,0 +1,12 @@
+{
+  "name": "workers-blood",
+  "private": true,
+  "packageManager": "pnpm@10.34.7",
+  "scripts": {
+    "build": "vp run --filter './examples/*' build",
+    "dev": "vp run basic#dev"
+  },
+  "devDependencies": {
+    "vite-plus": "1.11.1"
+  }
+}

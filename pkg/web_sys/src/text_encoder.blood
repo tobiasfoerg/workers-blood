@@ -1,0 +1,38 @@
+namespace web_api
+
+/// WHATWG Encoding TextEncoder. It only produces UTF-8.
+@derive(Copy)
+pub struct TextEncoder {}
+
+/// Progress of `encode_into`: UTF-16 code units read and UTF-8 bytes written.
+@derive(Copy)
+pub struct TextEncoderEncodeIntoResult {
+    pub read: u64,
+    pub written: u64,
+}
+
+pub fn TextEncoder.new() -> TextEncoder { TextEncoder {} }
+
+pub fn TextEncoder.encoding(_encoder: TextEncoder) -> str { "utf-8" }
+
+/// Encodes `input` as UTF-8 into a fresh byte vector.
+pub fn TextEncoder.encode(_encoder: TextEncoder, input: str = "") -> Vec<u8> {
+    std.bytes.of_str(input)
+}
+
+/// Encodes complete scalar values into `destination` until the next one does
+/// not fit. Bytes after `written` are left untouched.
+pub fn TextEncoder.encode_into(
+    _encoder: TextEncoder,
+    input: str,
+    mut destination: [u8],
+) -> TextEncoderEncodeIntoResult {
+    // Blood strings are already UTF-8. Copy the largest whole-scalar prefix.
+    let prefix = input[0..input.floor_char_boundary(destination.len())]
+    let written = std.slice.copy_bytes(mut destination, prefix)
+    let read: u64 = 0
+    for scalar in prefix.chars() {
+        read += if scalar > 0xffff { 2 } else { 1 }
+    }
+    TextEncoderEncodeIntoResult { read, written }
+}

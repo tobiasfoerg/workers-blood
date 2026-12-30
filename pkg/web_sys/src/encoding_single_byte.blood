@@ -1,0 +1,25 @@
+namespace web_api
+
+priv fn decode_single_byte(encoding: Encoding, input: [u8], fatal: bool) -> str fails { TextDecoderError } {
+    let index = single_byte_index(encoding)?
+    let output = std.text.with_capacity(input.len())
+    for byte in input {
+        if byte < 0x80 {
+            std.text.push_byte(mut output, byte)
+        } else {
+            let scalar = index[byte.to_u64() - 0x80]
+            if scalar == 0 { append_decode_error(mut output, fatal)? }
+            else { std.text.push_scalar(mut output, scalar.to_u32()) }
+        }
+    }
+    output
+}
+
+priv fn decode_user_defined(input: [u8]) -> str {
+    let output = std.text.with_capacity(input.len())
+    for byte in input {
+        if byte < 0x80 { std.text.push_byte(mut output, byte) }
+        else { std.text.push_scalar(mut output, 0xf780 + byte.to_u32() - 0x80) }
+    }
+    output
+}

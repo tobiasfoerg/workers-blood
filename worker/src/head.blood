@@ -1,0 +1,34 @@
+namespace worker
+
+/// Opt-in body decision for a Fetch handler. The selected reader resumes in
+/// the sibling `fetch_body` function.
+pub enum BodyPlan<S> {
+    Reply(Response),
+    Buffer((S, u32)),
+    Read((S, u32)),
+}
+
+pub fn BodyPlan.buffer<S>(move state: S, max_bytes: u32 = 1048576) -> BodyPlan<S> {
+    .Buffer((move state, max_bytes))
+}
+
+pub fn BodyPlan.read<S>(move state: S, max_bytes: u32 = 1048576) -> BodyPlan<S> {
+    .Read((move state, max_bytes))
+}
+
+/// One body turn. `Buffered` arrives once with the complete request.
+/// `Chunk` carries a nonempty chunk of at most 64 KiB, followed by `End`.
+pub enum BodyEvent {
+    Buffered(Request),
+    Chunk(Vec<u8>),
+    End,
+    Cancelled,
+}
+
+/// The next decision after a `BodyEvent`. `Continue` is valid only on `Chunk`.
+/// `Async` hands the decision to `worker.Step<State>` via `fetch_resume`.
+pub enum BodyStep<S> {
+    Continue(S),
+    Reply(Response),
+    Async(Step<S>),
+}

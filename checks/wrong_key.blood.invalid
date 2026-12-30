@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn wrong_key(env: Env) -> Option<str> needs { workers.Kv } fails { workers.KvError } {
-    env.products.get_text(42)?
-}

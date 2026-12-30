@@ -1,0 +1,193 @@
+namespace web_api
+
+fn json_response_bytes<T: std.Json>(value: T, worker: bool) -> Vec<u8> fails { ResponseError } {
+    // Validate the writer's bytes before converting to text. std.json.encode
+    // repairs invalid UTF-8, which would silently change a custom writer's data.
+    let scratch: [u8; 256] = [0; 256]
+    let size: u64 = 0
+    std.Json.to_json(value, mut scratch, mut size)
+    if size <= scratch.len() {
+        let bytes = scratch[0..size]
+        if checked_document(bytes, worker)? is .Some(json) { return move json }
+        return bytes.to_vec()
+    }
+    let encoded = std.bytes.Bytes.new()
+    encoded.resize(size, 0)
+    let written: u64 = 0
+    let dst = encoded.slice_mut(0, size)
+    std.Json.to_json(value, mut dst, mut written)
+    if written != size { fail .InvalidJson }
+    if checked_document(encoded.view_of(), worker)? is .Some(json) { return move json }
+    encoded.into_vec()
+}
+
+// None means the original bytes are valid and can be sent directly.
+priv fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { ResponseError } {
+    if !std.bytes.is_valid_utf8(encoded) { fail .InvalidJson }
+    let input = std.json.Cursor.new(encoded)
+    let .Some(root) = input.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
+    if !input.at_end() { fail .InvalidJson }
+    if worker { return .None }
+    let out = std.bytes.Bytes.with_capacity(encoded.len())
+    write_response_json(mut out, root) catch { _ => fail .InvalidJson }
+    .Some(out.into_vec())
+}
+
+priv fn write_response_json(mut out: std.bytes.Bytes, value: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
+    match value.kind()? {
+        .Number => write_response_number(mut out, std.num.parse_f64_bytes(value.raw()?)?),
+        .Str => write_response_string(mut out, value.as_str_raw()?),
+        .Object => write_response_object(mut out, value)?,
+        .Array => {
+            out.push_byte('[')
+            let items = value
+            let first = true
+            while items.next_elem()? is .Some(item) {
+                if !first { out.push_byte(',') }
+                write_response_json(mut out, item)?
+                first = false
+            }
+            out.push_byte(']')
+        },
+        .Bool | .Null => out.push_bytes(value.raw()?),
+    }
+}
+
+priv fn write_response_number(mut out: std.bytes.Bytes, number: f64) {
+    if !std.f64.is_finite(number) {
+        out.push_str("null")
+        return
+    }
+    if number == 0.0 {
+        out.push_byte('0')
+        return
+    }
+    let shortest = ""
+    std.text.push_f64_shortest_compact(mut shortest, number)
+    let exponent_at = shortest.find("e") ?? shortest.len()
+    if exponent_at == shortest.len() {
+        out.push_str(shortest)
+        return
+    }
+    let exponent = std.num.parse_i64(shortest[exponent_at + 1..shortest.len()]) ?? 0
+    // Keep std's shortest round-tripping digits; ECMAScript lays them out in
+    // decimal for exponents -6 through 20, and signs positive exponents.
+    if exponent < -6 || exponent >= 21 {
+        out.push_str(shortest[0..exponent_at + 1])
+        if exponent >= 0 { out.push_byte('+') }
+        out.push_str(shortest[exponent_at + 1..shortest.len()])
+        return
+    }
+    let start: u64 = if shortest.starts_with("-") { 1 } else { 0 }
+    if start == 1 { out.push_byte('-') }
+    let digits = std.bytes.Bytes.new()
+    for i in start..exponent_at {
+        let digit = shortest.byte(i)
+        if digit != '.' { digits.push_byte(digit) }
+    }
+    if exponent < 0 {
+        out.push_str("0.")
+        for _ in 0..(-exponent - 1).to_u64() { out.push_byte('0') }
+        out.push_bytes(digits)
+        return
+    }
+    let point = exponent.to_u64() + 1
+    let before = std.num.min(point, digits.len())
+    let bytes = digits.view_of()
+    out.push_bytes(bytes[0..before])
+    if point < digits.len() {
+        out.push_byte('.')
+        out.push_bytes(bytes[before..digits.len()])
+    } else {
+        for _ in before..point { out.push_byte('0') }
+    }
+}
+
+// raw is the unquoted content of a validated JSON string. Preserve lone
+// surrogate escapes from custom Json encoders without turning them into U+FFFD.
+priv fn write_response_string(mut out: std.bytes.Bytes, raw: [u8]) {
+    out.push_byte('"')
+    let i: u64 = 0
+    while i < raw.len {
+        let byte = raw[i]
+        if byte != '\\' {
+            out.push_byte(byte)
+            i += 1
+        } else if std.json.decode_escape_at(raw, i, .Reject) is .Some(escape) {
+            if escape.cp < 128 {
+                std.json.push_escape_byte(mut out, escape.cp.to_u8())
+            } else {
+                let _ = out.push_scalar(escape.cp)
+            }
+            i = escape.next
+        } else {
+            let code = std.json.decode_hex4(raw, i + 2) ?? 0xfffd
+            out.push_str("\\u")
+            out.push_hex(code.to_u64(), 4, .Lower)
+            i += 6
+        }
+    }
+    out.push_byte('"')
+}
+
+priv struct ResponseJsonField {
+    key: str,
+    value: std.json.Cursor,
+    index: u64,
+}
+
+// The sentinel 2^32 - 1 cannot be an ECMAScript array index.
+fn property_index(key: str) -> u64 {
+    let not_index: u64 = 4294967295
+    let len = key.len()
+    if len == 0 || len > 10 || (len > 1 && key.byte(0) == '0') { return not_index }
+    let index: u64 = 0
+    for i in 0..len {
+        let byte = key.byte(i)
+        if byte < '0' || byte > '9' { return not_index }
+        index = index * 10 + (byte - '0').to_u64()
+    }
+    std.num.min(index, not_index)
+}
+
+priv fn write_response_object(mut out: std.bytes.Bytes, value: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
+    let object = value
+    let fields: Vec<ResponseJsonField> = []
+    while object.next_field()? is .Some(field) {
+        let key_text = std.bytes.Bytes.new()
+        write_response_string(mut key_text, field.key_raw)
+        let key = key_text.into_str_lossy()
+        let index = property_index(key[1..key.len() - 1])
+        fields.push(ResponseJsonField { key: move key, value: field.value, index })
+    }
+    // Group duplicate keys without hashing caller-controlled names. As when
+    // parsing a JS object, the last value keeps the first key's position.
+    let order: Vec<u64> = Vec.with_capacity(fields.len())
+    for i in 0..fields.len() { order.push(i) }
+    order.sort_by { a, b =>
+        if fields[a].key == fields[b].key { std.Ord.cmp(a, b) } else { std.Ord.cmp(fields[a].key, fields[b].key) }
+    }
+    let unique: Vec<(u64, u64)> = []
+    for i in order {
+        let len = unique.len()
+        if len > 0 && fields[unique[len - 1].0].key == fields[i].key {
+            unique[len - 1].1 = i
+        } else {
+            unique.push((i, i))
+        }
+    }
+    unique.sort_by { a, b =>
+        let ai = fields[a.0].index
+        let bi = fields[b.0].index
+        if ai == bi { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(ai, bi) }
+    }
+    out.push_byte('{')
+    for i in 0..unique.len() {
+        if i > 0 { out.push_byte(',') }
+        let field = fields[unique[i].1]
+        out.push_str(field.key)
+        out.push_byte(':')
+        write_response_json(mut out, field.value)?
+    }
+    out.push_byte('}')
+}

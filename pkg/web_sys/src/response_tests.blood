@@ -1,0 +1,96 @@
+namespace web_api
+
+test "redirect validates the URL before the status and keeps a fragment in Location" {
+    assert (try Response.redirect("relative", 200)).err() is .Some(.InvalidLocation)
+    let res = Response.redirect("https://example.org/path#top", 308)?
+    assert res.headers.get("location")? == .Some("https://example.org/path#top")
+    assert (try res.headers.set("location", "https://example.org/other")) is .Err(.Immutable)
+    assert res.url.is_empty()
+    assert !res.redirected
+}
+
+test "a cached partial response retains immutable metadata and independent bytes on clone" {
+    let source = Response.new(.Bytes([0, 255]), ResponseInit {
+        status: 206, status_text: "Partial Content",
+        headers: Headers.new([("Content-Range", "bytes 0-1/4"), ("ETag", "\"v1\"")])?,
+    })?
+    source.headers.freeze()
+    source.url = "https://example.org/file"
+    source.type_ = .Basic
+    source.redirected = true
+    let copy = source.try_clone()?
+    assert copy.status == 206
+    assert copy.status_text == "Partial Content"
+    assert copy.url == source.url
+    assert copy.type_ == .Basic
+    assert copy.redirected
+    assert copy.headers.get("content-range")? == .Some("bytes 0-1/4")
+    assert (try copy.headers.set("ETag", "changed")) is .Err(.Immutable)
+    assert copy.bytes()? == [0, 255]
+    assert !source.body_used()
+    let editable = Response.new(.Bytes(source.bytes()?), ResponseInit { headers: source.headers.clone() })?
+    editable.headers.delete("ETag")?
+    assert source.headers.has("ETag")?
+}
+
+test "response rejects invalid status, reason phrase and non-null bodies on bodyless statuses" {
+    assert (try Response.new(.Empty, ResponseInit { status: 199 })).err() is .Some(.InvalidStatus(199))
+    assert (try Response.new(.Empty, ResponseInit { status: 600 })).err() is .Some(.InvalidStatus(600))
+    assert (try Response.new(.Empty, ResponseInit { status_text: "ok\nbad" })).err() is .Some(.InvalidStatusText)
+    let statuses: Vec<u16> = [204, 205, 304]
+    for status in statuses {
+        assert (try Response.new(.Bytes([]), ResponseInit { status })).err() is .Some(.BodyNotAllowed(_))
+        assert Response.new(.Empty, ResponseInit { status })?.body.is_null()
+    }
+}
+
+test "redirect and network errors differ from ordinary HTTP responses" {
+    let redirect = Response.redirect("https://example.org", 307)?
+    assert redirect.status == 307
+    assert redirect.headers.get("location")? == .Some("https://example.org/")
+    assert (try Response.redirect("https://example.org/", 304)).err() is .Some(.InvalidRedirectStatus(304))
+    let network = Response.error()
+    assert network.status == 0
+    assert network.type_ == .Error
+    assert (try network.headers.append("x", "y")) is .Err(.Immutable)
+    let http = Response.new(.Text("missing"), ResponseInit { status: 404 })?
+    assert !http.is_ok()
+    assert http.type_ == .Default
+    assert http.text()? == "missing"
+}
+
+test "cloning keeps null and empty response bodies distinct and independently usable" {
+    let null = Response.new()?
+    let null_copy = null.try_clone()?
+    assert null.body.is_null()
+    assert null_copy.body.is_null()
+    assert null.text()?.is_empty()
+    assert null_copy.bytes()?.is_empty()
+    assert !null.body_used()
+    assert !null_copy.body_used()
+
+    let empty = Response.new(.Bytes([]))?
+    let empty_copy = empty.try_clone()?
+    assert !empty.body.is_null()
+    assert !empty_copy.body.is_null()
+    assert (try empty.read_json()).err() is .Some(.InvalidJson)
+    assert empty_copy.array_buffer()?.is_empty()
+    assert empty.body_used()
+    assert empty_copy.body_used()
+}
+
+test "JSON responses preserve explicit types and clones own independent headers and bodies" {
+    let res = Response.json("ok")?
+    assert res.is_ok()
+    assert res.headers.get("content-type")? == .Some("application/json")
+    let copy = res.try_clone()?
+    copy.headers.set("x", "copy")?
+    assert !res.headers.has("x")?
+    assert copy.text()? == "\"ok\""
+    assert !res.body_used()
+    let _ = res.read_json()?
+    let custom = Response.json("ok", ResponseInit {
+        headers: Headers.new([("Content-Type", "application/problem+json")])?,
+    })?
+    assert custom.headers.get("content-type")? == .Some("application/problem+json")
+}

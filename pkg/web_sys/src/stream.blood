@@ -1,0 +1,181 @@
+namespace web_api
+
+fn BodyInit.checked(move input: BodyInit) -> BodyInit fails { BodyError } {
+    match move input {
+        .Stream(source) => {
+            if source.locked() || source.cursor.used.get() { fail .Used }
+            .Stream(move source)
+        },
+        other => move other,
+    }
+}
+
+/// A transferable stream source. No references into an invocation's stack
+/// survive a return to the host. A callback owns only its explicit byte state.
+pub struct ReadableStream {
+    priv invocation: u64 = 0,
+    priv source_id: u64 = 0,
+    priv branch_id: u64 = 0,
+    priv transform_id: u64 = 0,
+    priv exact_length: Option<u64> = .None,
+    priv decode_output: bool = false,
+    priv local: Option<Vec<u8>> = .None,
+    priv cursor: ByteCursor = ByteCursor {},
+    priv text: bool = false,
+    priv branched: std.cell.Cell<bool> = std.cell.Cell.new(false),
+    priv callback: bool = false,
+    priv state: Vec<u8> = [],
+}
+
+/// The host calls pull once per demand. None closes the stream.
+pub fn ReadableStream.new(move state: Vec<u8> = []) -> ReadableStream {
+    ReadableStream { callback: true, source_id: std.sync.next_unique_id(), state: move state }
+}
+
+/// Declare the byte count for a live producer. The host checks it at delivery.
+/// A local stream always uses the actual remaining output size.
+pub fn ReadableStream.with_length(move source: ReadableStream, length: u64) -> ReadableStream {
+    if source.local.is_none() { source.exact_length = .Some(length) }
+    source
+}
+
+/// Output bytes, after any decoding or transform, when known.
+pub fn ReadableStream.length(source: ReadableStream) -> Option<u64> {
+    if source.local.is_none() { return source.exact_length }
+    if source.text { return .Some(source.remaining_text().len()) }
+    .Some(source.remaining().len())
+}
+
+/// An unmodified host source can be handed off directly in its own invocation.
+/// Zero denotes the incoming request. Only the host can claim an ID, once.
+pub fn ReadableStream.native_source(source: ReadableStream, invocation: u64) -> Option<u64> {
+    if invocation == 0 || source.invocation != invocation || source.local.is_some() ||
+        source.locked() || source.cursor.used.get() || source.branched.get() ||
+        source.text || source.callback || source.decode_output { return .None }
+    .Some(source.source_id)
+}
+
+pub fn BufferedBody.stream_length(body: BufferedBody) -> Option<u64> {
+    if body.data is .Some(bytes) { return .Some(bytes.len()) }
+    body.live.length()
+}
+
+/// Transform a live input. The final call has an empty input and done=true
+/// so the transform can flush retained bytes. Text input is decoded first.
+pub fn ReadableStream.pipe_through(
+    move source: ReadableStream,
+    move state: Vec<u8> = [],
+) -> ReadableStream fails { BodyError } {
+    if source.invocation == 0 || source.callback { fail .UnsupportedStream }
+    source.callback = true
+    // Equal callback state does not imply shared execution. Copy this token
+    // when teeing a transform; assign separate tokens after a tee.
+    source.transform_id = std.sync.next_unique_id()
+    source.exact_length = .None
+    source.state = move state
+    source
+}
+
+fn ReadableStream.active(source: ReadableStream) -> bool {
+    source.invocation != 0 || source.callback || source.local.is_some()
+}
+
+fn ReadableStream.copy_source(source: ReadableStream) -> ReadableStream {
+    ReadableStream {
+        invocation: source.invocation, text: source.text,
+        source_id: source.source_id, branch_id: source.branch_id, decode_output: source.decode_output,
+        transform_id: source.transform_id, exact_length: source.exact_length,
+        local: source.local.clone(), cursor: ByteCursor { position: std.cell.Cell.new(source.cursor.position.get()) },
+        branched: std.cell.Cell.new(source.branched.get()),
+        callback: source.callback,
+        state: source.state.clone(),
+    }
+}
+
+fn ReadableStream.tee_branch(source: ReadableStream) -> ReadableStream {
+    source.branched.set(true)
+    let other = source.copy_source()
+    other.branch_id = std.sync.next_unique_id()
+    other
+}
+
+/// The Worker can open both branches together, or forward a single branch.
+pub fn ReadableStream.tee(move source: ReadableStream) -> (ReadableStream, ReadableStream) {
+    let other = source.tee_branch()
+    // Both branches start undisturbed at the parent's current position.
+    source.cursor.used.set(false)
+    (move source, move other)
+}
+
+pub fn BufferedBody.stream(body: BufferedBody) -> ReadableStream fails { BodyError } {
+    body.take_stream(false)?
+}
+
+// The original stream is locked only after validation succeeds.
+fn BufferedBody.take_stream(body: BufferedBody, decode: bool) -> ReadableStream fails { BodyError } {
+    body.check_available()?
+    if !body.live.active() {
+        if !decode { fail .UnsupportedStream }
+        body.disturb()?
+        return ReadableStream {
+            local: .Some(body.buffer().to_vec()), text: true, source_id: std.sync.next_unique_id(),
+        }
+    }
+    body.disturb()?
+    let stream = body.live.copy_source()
+    if decode {
+        stream.exact_length = .None
+        if stream.callback { stream.decode_output = true } else { stream.text = true }
+    }
+    stream
+}
+
+fn ReadableStream.remaining(source: ReadableStream) -> [u8] from { source } {
+    let .Some(data) = source.local else { return b"" }
+    data[source.cursor.position.get()..data.len()]
+}
+
+fn ReadableStream.remaining_text(source: ReadableStream) -> str {
+    if source.cursor.position.get() == 0 { decode_text(source.remaining()) }
+    else { std.text.from_utf8_lossy(source.remaining()) }
+}
+
+pub linear struct ReadableStreamTextReader {
+    priv source: view ReadableStream,
+}
+
+pub fn ReadableStream.locked(source: ReadableStream) -> bool { source.cursor.lock.get() }
+
+pub fn ReadableStream.get_reader(source: ReadableStream) -> ReadableStreamTextReader from { source } fails { BodyError } {
+    if source.local.is_none() { fail .LiveBody }
+    source.cursor.acquire()?
+    ReadableStreamTextReader { source }
+}
+
+pub fn ReadableStreamTextReader.release_lock(move reader: ReadableStreamTextReader) {
+    let ReadableStreamTextReader { source } = move reader
+    source.cursor.lock.set(false)
+}
+
+pub fn ReadableStreamTextReader.read(reader: ReadableStreamTextReader) -> Option<str> {
+    let source = reader.source
+    source.cursor.used.set(true)
+    let bytes = source.remaining()
+    if bytes.is_empty() { return .None }
+    let end = if bytes.len() <= 65536 { bytes.len() } else { std.bytes.utf8_safe_prefix_len(bytes, 65536) }
+    let start = source.cursor.position.get()
+    source.cursor.position.set(start + end)
+    let text = if start == 0 { decode_text(bytes[0..end]) } else { std.text.from_utf8_lossy(bytes[0..end]) }
+    if text.is_empty() { .None } else { .Some(move text) }
+}
+
+pub fn ReadableStreamTextReader.cancel(reader: ReadableStreamTextReader) {
+    let source = reader.source
+    source.cursor.finish(source.cursor.position.get() + source.remaining().len())
+}
+
+pub fn ReadableStream.cancel(source: ReadableStream) fails { BodyError } {
+    if source.locked() { fail .Locked }
+    if source.local.is_none() { fail .LiveBody }
+    source.cursor.finish(source.cursor.position.get() + source.remaining().len())
+}

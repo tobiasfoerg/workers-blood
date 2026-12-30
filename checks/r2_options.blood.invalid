@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn r2_options(bucket: workers.R2Bucket, options: workers.R2PutOptions) -> workers.R2GetResult needs { workers.R2 } fails { workers.R2Error } {
-    bucket.get("item", options)?
-}

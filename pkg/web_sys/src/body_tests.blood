@@ -1,0 +1,156 @@
+namespace web_api
+
+test "form bodies percent-decode raw bytes before UTF-8 decoding" {
+    // Both halves of é can be supplied literally or via a percent escape.
+    let res = Response.new(.Bytes([
+        '%', 'C', '3', 169, '=', 195, '%', 'A', '9', '&', 'x', '=', '%', 'z', '+', 255,
+    ]), ResponseInit {
+        headers: Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?,
+    })?
+    let form = provide { TestFileClock } { res.form_data()? }
+    assert form.keys() == ["é", "x"]
+    let .Some(.Text(value)) = form.get("é") else {
+        assert false
+        return
+    }
+    assert value == "é"
+    let .Some(.Text(malformed)) = form.get("x") else {
+        assert false
+        return
+    }
+    assert malformed == "%z �"
+}
+
+test "null bodies are reusable but even empty bytes are consumed on decode failure" {
+    let none = Response.new()?
+    assert none.text()?.is_empty()
+    assert none.bytes()?.is_empty()
+    assert !none.body_used()
+    let empty = Response.new(.Bytes([]))?
+    assert (try empty.read_json()).err() is .Some(.InvalidJson)
+    assert empty.body_used()
+    assert (try empty.try_clone()).err() is .Some(.Used)
+    assert (try empty.array_buffer()).err() is .Some(.Used)
+}
+
+test "text strips one BOM and replaces invalid UTF-8 while binary readers preserve it" {
+    let data: Vec<u8> = [239, 187, 191, 97, 255]
+    let res = Response.new(.Bytes(data.clone()))?
+    assert res.try_clone()?.array_buffer()? == data
+    assert res.text()? == "a�"
+}
+
+test "form serialization preserves duplicate fields, literal plus and leading question marks" {
+    let params = URLSearchParams.new("??k=one+two&x=%2B&x=%zz")
+    assert params.get("?k") == .Some("one two")
+    assert params.get_all("x") == ["+", "%zz"]
+    assert params.to_string() == "%3Fk=one+two&x=%2B&x=%25zz"
+    let res = Response.new(.URLSearchParams(move params))?
+    let form = provide { TestFileClock } { res.form_data()? }
+    assert form.keys() == ["?k", "x", "x"]
+    let raw = Response.new(.Text("?field=value"), ResponseInit {
+        headers: Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?,
+    })?
+    assert provide { TestFileClock } { raw.form_data()?.has("?field") }
+}
+
+test "multipart round trip retains file bytes, name and normalized type" {
+    let form = FormData.new()
+    provide { TestFileClock } {
+        form.append("field", .Text("one"))
+        form.append("field", .Text("two"))
+        form.append_blob("upload", Blob.new([0, 255, 13, 10], "Application/Octet-Stream"), .Some("data.bin"))
+    }
+    let res = Response.new(.FormData(move form))?
+    let parsed = provide { TestFileClock } { res.form_data()? }
+    assert parsed.keys() == ["field", "field", "upload"]
+    assert parsed.get_all("field").len() == 2
+    let .Some(.File(file)) = parsed.get("upload") else {
+        assert false
+        return
+    }
+    assert file.name == "data.bin"
+    assert file.type_ == "application/octet-stream"
+    assert file.bytes() == [0, 255, 13, 10]
+    assert file.slice(-3, -1).bytes() == [255, 13]
+}
+
+test "blob type serializes parsed MIME parameters without quotes unless needed" {
+    let res = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", " Text/HTML ; Charset=\"UTF-8\" ; Note=\"a;b\" ; Bad Name=ignored "),
+        ])?,
+    })?
+    assert res.blob()?.type_() == "text/html;charset=UTF-8;note=\"a;b\""
+}
+
+test "blob MIME extraction keeps first duplicate parameter and ignores malformed parameters" {
+    let res = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/plain; bad name=x; charset=\"utf-8\"; charset=latin1; orphan"),
+        ])?,
+    })?
+    assert res.blob()?.type_ == "text/plain;charset=utf-8"
+}
+
+test "blob MIME extraction carries charset only across matching essences" {
+    let inherited = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/html;charset=\"shift_jis\";charset=latin1, text/html;x=y"),
+        ])?,
+    })?
+    assert inherited.blob()?.type_ == "text/html;x=y;charset=shift_jis"
+    let reset = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/html;charset=gbk, application/json; q=1"),
+        ])?,
+    })?
+    assert reset.blob()?.type_ == "application/json;q=1"
+}
+
+test "blob MIME extraction skips wildcard and unparsable list members" {
+    let wildcard = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([
+            ("Content-Type", "text/html;charset=gbk, */*"),
+        ])?,
+    })?
+    assert wildcard.blob()?.type_ == "text/html;charset=gbk"
+    let invalid = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([("Content-Type", "*/*, not/a/type, invalid")])?,
+    })?
+    assert invalid.blob()?.type_.is_empty()
+}
+
+test "text decodes UTF-8 regardless of Content-Type charset while blob keeps charset" {
+    let res = Response.new(.Bytes([195, 169]), ResponseInit {
+        headers: Headers.new([("Content-Type", "Text/Plain; Charset=ISO-8859-1")])?,
+    })?
+    let copy = res.try_clone()?
+    assert copy.text()? == "é"
+    assert res.blob()?.type_() == "text/plain;charset=ISO-8859-1"
+}
+
+test "Fetch blobs retain case-sensitive parameters through Request and Response reuse" {
+    let form = FormData.new()
+    provide { TestFileClock } {
+        form.append("name", .Text("Amir"))
+        form.append_blob("upload", Blob.new([0, 255, 13, 10]), .Some("file.bin"))
+    }
+    let response = Response.new(.FormData(move form))?
+    let blob = response.blob()?
+    assert blob.type_().contains("BloodFormDataBoundary")
+    let request = Request.new("https://example.org/", RequestInit {
+        method: .Some("POST"), body: .Blob(blob.clone()),
+    })?
+    assert provide { TestFileClock } { request.form_data()?.keys() == ["name", "upload"] }
+    let parsed = provide { TestFileClock } { Response.new(.Blob(move blob))?.form_data()? }
+    let .Some(.File(file)) = parsed.get("upload") else {
+        assert false
+        return
+    }
+    assert file.bytes() == [0, 255, 13, 10]
+    let params = Response.new(.URLSearchParams(URLSearchParams.new("x=1")))?
+    assert params.blob()?.type_() == "application/x-www-form-urlencoded;charset=UTF-8"
+    let made = Blob.new([], "Text/Plain;Charset=UTF-8")
+    assert made.type_() == "text/plain;charset=utf-8"
+}

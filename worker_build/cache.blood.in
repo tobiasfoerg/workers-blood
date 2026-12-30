@@ -1,0 +1,138 @@
+// Shared by the original CacheStep and typed HTTP continuations.
+@derive(std.Json)
+priv struct CacheCommand {
+    kind: str,
+    name: Option<str>,
+    url: str,
+    method: str,
+    headers: Vec<Vec<str>>,
+    cf: Option<std.json.Value>,
+    ignore_method: bool,
+    mode: u32,
+    stream_response: bool,
+    response: Option<ResponseInit>,
+}
+
+priv fn finish_cache(move step: worker.CacheStep, invocation: u64, head_only: bool,
+    mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
+    match move step {
+        .Reply(response) => finish_response(move response, invocation, head_only, mut length, mut init_length, mut flags),
+        .Pending(task) => {
+            let worker.CacheTask { operation: op, state } = move task
+            flags = 32
+            operation(move op, move state, invocation, mut length, mut init_length)
+        },
+    }
+}
+
+priv fn operation(move op: worker.CacheOperation, move state: Vec<u8>, invocation: u64,
+    mut length: u32, mut init_length: u32) -> u64 {
+    let worker.CacheOperation { cache, key, action } = move op
+    match move action {
+        .Match(options) => command("match", cache, key, options, .None, move state, invocation, mut length, mut init_length),
+        .Delete(options) => command("delete", cache, key, options, .None, move state, invocation, mut length, mut init_length),
+        .Put(value) => command("put", cache, key, worker.CacheQueryOptions {}, .Some(move value), move state, invocation, mut length, mut init_length),
+    }
+}
+
+priv fn command(action: str, cache: worker.Cache, key: worker.CacheKey, options: worker.CacheQueryOptions,
+    move response: Option<worker.Response>, move state: Vec<u8>, invocation: u64,
+    mut length: u32, mut init_length: u32) -> u64 {
+    let kind = if action == "store" { "put" } else { action.clone() }
+    let source_mode: u32 = 0
+    let payload: Option<Vec<u8>> = .None
+    let init: Option<ResponseInit> = .None
+    if state.len() > 65536 {
+        kind = "limit"
+        state.clear()
+    } else {
+        match move response {
+            .None => (),
+            .Some(value) => {
+                let used = value.inner.body_used()
+                let worker.Response { inner, cf, manual_encoding } = move value
+                let web_api.Response { status, status_text, body, headers, .. } = move inner
+                let exact_length = body.stream_length()
+                let (bytes, mode) = web_api.outgoing(move body, invocation)
+                if used {
+                    kind = "used"
+                } else if mode == 16 || (mode != 0 && action == "store") {
+                    kind = "stream"
+                } else if bytes is .Some(data) && data.len() > 4194304 {
+                    kind = "limit"
+                } else {
+                    payload = move bytes
+                    source_mode = mode
+                    init = .Some(ResponseInit { status, status_text: move status_text,
+                        encoding: if manual_encoding { "manual" } else { "automatic" }, exact_length,
+                        headers: header_pairs(headers), cf: move cf })
+                }
+            },
+        }
+    }
+    let command = std.json.encode(CacheCommand {
+        kind, name: cache.name.clone(), url: key.url.clone(), method: key.method.clone(),
+        headers: header_pairs(key.headers), cf: key.cf.clone(), ignore_method: options.ignore_method,
+        stream_response: options.stream_response, mode: source_mode, response: move init,
+    })
+    pack_operation(state, command, move payload, mut length, mut init_length)
+}
+
+// Keep state and binary bodies out of the JSON envelope.
+priv fn pack_operation(state: [u8], command: str, move payload: Option<Vec<u8>>,
+    mut length: u32, mut init_length: u32) -> u64 {
+    let packet = std.bytes.Bytes.new()
+    packet.push_u32_le(state.len.to_u32())
+    packet.push_bytes(state)
+    packet.push_str(command)
+    length = match payload { .Some(data) => data.len().to_u32(), .None => 0 }
+    init_length = packet.len().to_u32()
+    std.hot.box_new(Reply { body: move payload, init: std.bytes.Bytes.into_vec(move packet) })
+}
+
+@derive(std.Json)
+priv struct HostResponse {
+    source: u32 = 0,
+    status: u16,
+    status_text: str,
+    url: str,
+    redirected: bool,
+    type_: str,
+    headers: Vec<Vec<str>>,
+    present: bool,
+    cf: Option<Map<str, std.json.Value>>,
+}
+
+priv fn cache_result(code: u32, info: [u8], bytes: [u8], invocation: u64) -> worker.CacheResult {
+    match code {
+        0 => .Miss,
+        1 => {
+            let .Some(response) = host_response(info, bytes, invocation) else { return .Error(.Host("Invalid cache response")) }
+            .Hit(move response)
+        },
+        2 => .Put,
+        3 => .Deleted(false),
+        4 => .Deleted(true),
+        5 => .Error(.BodyUsed),
+        6 => .Error(.UnsupportedStream),
+        7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid(std.text.from_utf8_slice(info) ?? "Invalid cache operation")),
+        _ => .Error(.Host(std.text.from_utf8_slice(info) ?? "Cache operation failed")),
+    }
+}
+
+priv fn host_response(info: [u8], bytes: [u8], invocation: u64) -> Option<worker.Response> {
+    let .Ok(hit) = try std.json.decode_bytes<HostResponse>(info) else { return .None }
+    let .Some(inner) = web_api.host_response(hit.status, hit.status_text, hit.url, hit.headers, bytes, hit.present, invocation, hit.source)
+        else { return .None }
+    inner.redirected = hit.redirected
+    inner.type_ = match hit.type_ {
+        "basic" => .Basic,
+        "cors" => .Cors,
+        "opaque" => .Opaque,
+        "opaqueredirect" => .OpaqueRedirect,
+        "error" => .Error,
+        _ => .Default,
+    }
+    .Some(worker.Response { inner: move inner, cf: hit.cf.clone() })
+}

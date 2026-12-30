@@ -1,0 +1,832 @@
+namespace worker_build.bundle
+
+// Normalized, value-free binding view of one selected Wrangler configuration
+// target. Only binding names, families and Blood method aliases are retained;
+// variable values, resource IDs, bucket/database names and paths are discarded.
+
+priv struct Binding {
+    priv name: str,
+    priv family: str,
+    priv alias: str,
+}
+
+priv struct Alias {
+    priv name: str,
+    priv alias: str,
+}
+
+pub struct Manifest {
+    pub valid: bool,
+    pub error: str,
+    pub warnings: Vec<str>,
+    priv bindings: Vec<Binding>,
+    priv stamp: u64 = 0,
+    priv type_error: str = "",
+}
+
+priv struct ParseState {
+    priv bindings: Vec<Binding>,
+    priv warnings: Vec<str>,
+    priv aliases: Vec<Alias>,
+    priv error: str,
+    priv type_error: str = "",
+}
+
+priv fn invalid_manifest(message: str) -> Manifest {
+    let warnings: Vec<str> = []
+    let bindings: Vec<Binding> = []
+    Manifest { valid: false, error: message.clone(), warnings: move warnings, bindings: move bindings }
+}
+
+priv fn bytes_less(a: str, b: str) -> bool {
+    let n = if a.len < b.len { a.len } else { b.len }
+    let i: u64 = 0
+    while i < n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x != y { return x < y }
+        i += 1
+    }
+    a.len < b.len
+}
+
+priv fn name_order(a: Binding, b: Binding) -> std.Ordering {
+    if bytes_less(a.name, b.name) { return .Less }
+    if bytes_less(b.name, a.name) { return .Greater }
+    .Equal
+}
+
+priv fn text_order(a: str, b: str) -> std.Ordering {
+    if bytes_less(a, b) { return .Less }
+    if bytes_less(b, a) { return .Greater }
+    .Equal
+}
+
+priv fn valid_identifier(name: str) -> bool {
+    if name.len == 0 || name.len > 128 { return false }
+    for i in 0..name.len {
+        let c = name.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        let digit = c >= '0' && c <= '9'
+        if i == 0 {
+            if !letter { return false }
+        } else if !(letter || digit) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn reserved_word(name: str) -> bool {
+    for word in ["_", "namespace", "priv", "fn", "struct", "enum", "const", "test", "requires", "ensures",
+        "view", "mut", "move", "let", "if", "else", "match", "loop", "for", "recur", "continue", "while",
+        "return", "break", "region", "self", "Self", "true", "false", "assert", "fail", "try", "provide",
+        "scope", "fork", "all", "race", "quote", "race_ok", "with_timeout", "dyn", "buf", "simd",
+        "String", "Substring", "is", "as", "in", "where", "from", "needs", "fails", "catch", "extern",
+        "service", "layer", "bundle", "default", "trait", "impl", "type", "linear", "defer", "copy",
+        "errdefer", "shareable", "pub", "prop"] {
+        if name == word { return true }
+    }
+    false
+}
+
+priv fn usable_name(name: str) -> bool {
+    for member in ["vars", "text", "json", "with_secret", "kv", "r2", "d1", "env"] {
+        if name == member { return false }
+    }
+    valid_identifier(name) && !reserved_word(name)
+}
+
+// Printable, bounded label for diagnostics. Binding names are data, never source.
+priv fn safe_label(name: str) -> str {
+    if name.is_empty() { return "<empty>" }
+    let out = std.bytes.Bytes.new()
+    let limit = if name.len > 64 { 64 } else { name.len }
+    let i: u64 = 0
+    while i < limit {
+        let c = name.byte(i)
+        if c >= 0x20 && c <= 0x7e && c != '"' && c != '\\' {
+            out.push_byte(c)
+        } else {
+            out.push_byte('?')
+        }
+        i += 1
+    }
+    if name.len > 64 { out.push_str("...") }
+    out.to_str() catch { std.Malformed { .. } => "<name>" }
+}
+
+// Blood string literal for a value, never interpolated as source. `$` is doubled
+// because Blood strings interpolate it; control bytes use Unicode escapes.
+priv fn blood_string(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..value.len {
+        let c = value.byte(i)
+        if c == '"' { out.push_str("\\\"") }
+        else if c == '\\' { out.push_str("\\\\") }
+        else if c == '$' { out.push_str("$$") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c < 0x20 || c == 0x7f {
+            out.push_str("\\u{")
+            push_hex_byte(mut out, c)
+            out.push_byte('}')
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+priv fn push_hex_byte(mut out: std.bytes.Bytes, c: u8) {
+    let hi = c / 16
+    let lo = c % 16
+    out.push_byte(if hi < 10 { '0' + hi } else { 'a' + hi - 10 })
+    out.push_byte(if lo < 10 { '0' + lo } else { 'a' + lo - 10 })
+}
+
+// JSONC to strict JSON: strip // and /* */ comments and trailing commas while
+// preserving string contents and escapes. Rejects unterminated comments/strings
+// and doubled commas instead of silently accepting malformed input.
+priv fn jsonc_clean(src: [u8]) -> (Vec<u8>, str) {
+    let out = std.bytes.Bytes.new()
+    let quoted = false
+    let pending_comma = false
+    let last_emitted: u8 = 0
+    let i: u64 = 0
+    if src.len >= 3 && src[0] == 0xef && src[1] == 0xbb && src[2] == 0xbf { i = 3 }
+    while i < src.len {
+        let c = src[i]
+        if quoted {
+            out.push_byte(c)
+            if c == '\\' {
+                if i + 1 >= src.len { return (std.bytes.Bytes.into_vec(move out), "unterminated string escape") }
+                out.push_byte(src[i + 1])
+                i += 2
+                continue
+            }
+            if c == '"' {
+                quoted = false
+                last_emitted = c
+            }
+            i += 1
+            continue
+        }
+        if c == '/' && i + 1 < src.len && src[i + 1] == '/' {
+            out.push_byte(' ')
+            i += 2
+            while i < src.len && src[i] != '\n' && src[i] != '\r' { i += 1 }
+            continue
+        }
+        if c == '/' && i + 1 < src.len && src[i + 1] == '*' {
+            out.push_byte(' ')
+            i += 2
+            let closed = false
+            while i + 1 < src.len {
+                if src[i] == '*' && src[i + 1] == '/' {
+                    i += 2
+                    closed = true
+                    break
+                }
+                i += 1
+            }
+            if !closed { return (std.bytes.Bytes.into_vec(move out), "unterminated block comment") }
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+        if c == ',' {
+            if pending_comma || last_emitted == 0 || last_emitted == '{' || last_emitted == '[' ||
+                last_emitted == ',' || last_emitted == ':' {
+                return (std.bytes.Bytes.into_vec(move out), "unexpected comma")
+            }
+            pending_comma = true
+            i += 1
+            continue
+        }
+        if c == '}' || c == ']' {
+            pending_comma = false
+            out.push_byte(c)
+            last_emitted = c
+            i += 1
+            continue
+        }
+        if pending_comma {
+            out.push_byte(',')
+            pending_comma = false
+        }
+        out.push_byte(c)
+        last_emitted = c
+        if c == '"' { quoted = true }
+        i += 1
+    }
+    if quoted { return (std.bytes.Bytes.into_vec(move out), "unterminated string") }
+    if pending_comma { return (std.bytes.Bytes.into_vec(move out), "unexpected final comma") }
+    (std.bytes.Bytes.into_vec(move out), "")
+}
+
+priv fn alias_lookup(aliases: Vec<Alias>, name: str) -> Option<str> {
+    for entry in aliases {
+        if entry.name == name { return .Some(entry.alias.clone()) }
+    }
+    .None
+}
+
+priv fn has_binding(bindings: Vec<Binding>, name: str) -> bool {
+    for entry in bindings {
+        if entry.name == name { return true }
+    }
+    false
+}
+
+priv fn method_collision(bindings: Vec<Binding>, scope: str, method: str) -> bool {
+    for entry in bindings {
+        let entry_scope = if entry.family == "var" { "vars" } else { "env" }
+        if entry_scope == scope && entry.alias == method { return true }
+    }
+    false
+}
+
+priv fn add_binding(mut state: ParseState, name: str, family: str) {
+    if !state.error.is_empty() { return }
+    if name.is_empty() || name.len > 256 {
+        state.error = "binding name must be 1 to 256 UTF-8 bytes"
+        return
+    }
+    if has_binding(state.bindings, name) {
+        state.error = "duplicate binding name ${safe_label(name)}"
+        return
+    }
+    let method = ""
+    let alias = alias_lookup(state.aliases, name)
+    if alias is .Some(value) {
+        method = value
+    } else {
+        if !usable_name(name) {
+            state.type_error = "binding ${safe_label(name)} requires an explicit stable alias"
+        }
+        method = name.clone()
+    }
+    let scope = if family == "var" { "vars" } else { "env" }
+    if method_collision(state.bindings, scope, method) {
+        state.type_error = "binding method collision in $scope: ${safe_label(method)}"
+    }
+    state.bindings.push(Binding { name: name.clone(), family: family.clone(), alias: move method })
+}
+
+priv fn add_aliases_from_object(node: std.json.DocNode, mut aliases: Vec<Alias>) -> str {
+    if !node.is_object() { return "aliases must be an object" }
+    let wrapper = node
+    let outer = node.fields()
+    let wrapped = false
+    let count: u64 = 0
+    while outer.next(node) is .Some(f) {
+        count += 1
+        if f.key_eq("aliases") && f.value.is_object() {
+            wrapper = f.value
+            wrapped = true
+        }
+    }
+    if wrapped && count != 1 { return "aliases wrapper must be the only property" }
+    let fields = wrapper.fields()
+    while fields.next(wrapper) is .Some(f) {
+        let key = f.key_str()
+        let value = f.value.as_str()
+        let .Some(alias) = value else {
+            return "alias for binding ${safe_label(key)} must be a string"
+        }
+        if !usable_name(alias) {
+            return "invalid alias for binding ${safe_label(key)}"
+        }
+        if alias_lookup(aliases, key).is_some() {
+            return "duplicate alias for binding ${safe_label(key)}"
+        }
+        aliases.push(Alias { name: key.clone(), alias: move alias })
+    }
+    ""
+}
+
+priv fn collect_extension_aliases(node: std.json.DocNode, mut aliases: Vec<Alias>) -> str {
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if f.key_eq("blood_bindings") || f.key_eq("bindings_aliases") {
+            let message = add_aliases_from_object(f.value, mut aliases)
+            if !message.is_empty() { return message }
+        }
+    }
+    ""
+}
+
+priv fn read_alias_file(path: str) -> (Vec<Alias>, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let (clean, clean_error) = jsonc_clean(bytes)
+    if !clean_error.is_empty() { return ([], "invalid alias file: ${clean_error}") }
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(clean) catch {
+        std.json.Bad { .. } => return ([], "invalid alias file"),
+    }
+    let aliases: Vec<Alias> = []
+    let message = add_aliases_from_object(doc.root(), mut aliases)
+    (move aliases, move message)
+}
+
+priv fn alias_path(dir: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for candidate in ["bindings.aliases.jsonc", "bindings.aliases.json"] {
+        let path = std.path.join(dir, candidate)
+        if std.sys.Fs.exists(path)? { return .Some(path) }
+    }
+    .None
+}
+
+priv fn json_kind_label(node: std.json.DocNode) -> str {
+    if node.is_null() { return "null" }
+    if node.is_bool() { return "boolean" }
+    if node.is_number() { return "number" }
+    if node.is_array() { return "array" }
+    if node.is_object() { return "object" }
+    "JSON"
+}
+
+priv fn duplicate_key(node: std.json.DocNode, key: str) -> bool {
+    let fields = node.fields()
+    let found = false
+    while fields.next(node) is .Some(field) {
+        if field.key_eq(key) {
+            if found { return true }
+            found = true
+        }
+    }
+    false
+}
+
+priv fn parse_vars(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "vars must be an object" }
+        return
+    }
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        let name = f.key_str()
+        if duplicate_key(node, name) {
+            state.error = "duplicate variable ${safe_label(name)}"
+            return
+        }
+        if f.value.is_str() {
+            add_binding(mut state, name, "var")
+        } else {
+            state.warnings.push("unsupported var ${safe_label(name)} (${json_kind_label(f.value)})")
+        }
+    }
+}
+
+priv fn parse_binding_array(node: std.json.DocNode, family: str, key: str, mut state: ParseState) {
+    if !node.is_array() {
+        if state.error.is_empty() { state.error = "${key} must be an array" }
+        return
+    }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if !state.error.is_empty() { return }
+        if !elem.is_object() {
+            state.error = "${key} entries must be objects"
+            return
+        }
+        let binding: Option<str> = .None
+        let seen_binding = false
+        let fields = elem.fields()
+        while fields.next(elem) is .Some(f) {
+            if f.key_eq("binding") {
+                if seen_binding {
+                    state.error = "${key} entry has duplicate binding fields"
+                    return
+                }
+                seen_binding = true
+                let value = f.value.as_str()
+                let .Some(name) = value else {
+                    state.error = "${key} binding must be a string"
+                    return
+                }
+                binding = .Some(move name)
+            }
+        }
+        if binding is .None {
+            state.error = "${key} entry requires a string binding"
+            return
+        }
+        let .Some(name) = binding else { return }
+        add_binding(mut state, name, family)
+    }
+}
+
+priv fn warn_family(mut state: ParseState, kind: str, name: Option<str>) {
+    if name is .Some(value) {
+        state.warnings.push("unsupported binding family $kind (${safe_label(value)})")
+    } else {
+        state.warnings.push("unsupported binding family $kind")
+    }
+}
+
+priv fn first_field_string(node: std.json.DocNode, key: str) -> Option<str> {
+    if !node.is_object() { return .None }
+    let value = node.get(key)
+    let .Some(field) = value else { return .None }
+    field.as_str()
+}
+
+priv fn warn_named_array(mut state: ParseState, kind: str, node: std.json.DocNode, field: str) {
+    if !node.is_array() {
+        warn_family(mut state, kind, .None)
+        return
+    }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        let name = first_field_string(elem, field)
+        if name is .None {
+            let fallback = first_field_string(elem, if field == "binding" { "name" } else { "binding" })
+            warn_family(mut state, kind, fallback)
+        } else {
+            warn_family(mut state, kind, name)
+        }
+    }
+}
+
+priv fn warn_nested_array(mut state: ParseState, kind: str, node: std.json.DocNode, container: str, field: str) {
+    if node.is_object() {
+        let nested = node.get(container)
+        if nested is .Some(items) {
+            if items.is_array() {
+                warn_named_array(mut state, kind, items, field)
+                return
+            }
+        }
+    }
+    warn_family(mut state, kind, .None)
+}
+
+priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseState) {
+    if key == "durable_objects" {
+        warn_nested_array(mut state, key, node, "bindings", "name")
+    } else if key == "queues" {
+        warn_nested_array(mut state, key, node, "producers", "binding")
+    } else if key == "unsafe" {
+        warn_nested_array(mut state, key, node, "bindings", "name")
+    } else if key == "logfwdr" {
+        warn_nested_array(mut state, key, node, "bindings", "name")
+    } else if key == "ai" || key == "browser" || key == "version_metadata" {
+        let name = first_field_string(node, "binding")
+        if name is .None && key == "version_metadata" {
+            warn_family(mut state, key, first_field_string(node, "name"))
+        } else {
+            warn_family(mut state, key, name)
+        }
+    } else if key == "ratelimits" {
+        if node.is_array() {
+            warn_named_array(mut state, key, node, "name")
+        } else {
+            let name = first_field_string(node, "name")
+            if name is .None {
+                warn_family(mut state, key, first_field_string(node, "binding"))
+            } else {
+                warn_family(mut state, key, name)
+            }
+        }
+    } else if key == "assets" {
+        let name = first_field_string(node, "binding")
+        if name is .Some(value) { warn_family(mut state, key, .Some(value)) }
+    } else if key == "send_email" {
+        warn_named_array(mut state, key, node, "name")
+    } else if key == "unsafe_bindings" {
+        warn_named_array(mut state, key, node, "name")
+    } else if node.is_array() {
+        warn_named_array(mut state, key, node, "binding")
+    } else {
+        warn_family(mut state, key, first_field_string(node, "binding"))
+    }
+}
+
+priv fn is_unsupported_key(key: str) -> bool {
+    for name in ["durable_objects", "queues", "services", "ai", "vectorize", "hyperdrive", "browser",
+        "mtls_certificates", "send_email", "analytics_engine_datasets", "dispatch_namespaces", "workflows",
+        "pipelines", "secrets_store_secrets", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
+        "ratelimits", "logfwdr", "assets", "worker_loaders", "agent_memory", "images", "ai_search",
+        "k2", "artifacts", "vpc_services", "vpc_networks", "realtimekit", "otlp"] {
+        if key == name { return true }
+    }
+    false
+}
+
+priv fn valid_date(value: str) -> bool {
+    if value.len != 10 { return false }
+    for i in 0..value.len {
+        let c = value.byte(i)
+        if i == 4 || i == 7 {
+            if c != '-' { return false }
+        } else if c < '0' || c > '9' {
+            return false
+        }
+    }
+    let year: u32 = 0
+    for i in 0..4 { year = year * 10 + (value.byte(i) - '0').to_u32() }
+    let month = (value.byte(5) - '0') * 10 + (value.byte(6) - '0')
+    let day = (value.byte(8) - '0') * 10 + (value.byte(9) - '0')
+    if year == 0 || month == 0 || month > 12 || day == 0 { return false }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let last: u8 = match month {
+        2 => if leap { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+    day <= last
+}
+
+priv fn validate_compatibility(node: std.json.DocNode, mut state: ParseState) {
+    if !state.error.is_empty() { return }
+    if !node.is_object() { return }
+    if duplicate_key(node, "compatibility_date") || duplicate_key(node, "compatibility_flags") {
+        state.error = "duplicate compatibility setting"
+        return
+    }
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if f.key_eq("compatibility_date") {
+            let value = f.value.as_str()
+            let .Some(date) = value else {
+                state.error = "compatibility_date must be a string"
+                return
+            }
+            if !valid_date(date) {
+                state.error = "invalid compatibility_date"
+                return
+            }
+        } else if f.key_eq("compatibility_flags") {
+            if !f.value.is_array() {
+                state.error = "compatibility_flags must be an array"
+                return
+            }
+            let elems = f.value.elems()
+            while elems.next(f.value) is .Some(flag) {
+                if !flag.is_str() {
+                    state.error = "compatibility_flags must contain strings"
+                    return
+                }
+            }
+        }
+    }
+}
+
+priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> Manifest {
+    let state = ParseState { bindings: [], warnings: [], aliases: move aliases, error: "" }
+    validate_compatibility(selected, mut state)
+    let seen: Vec<str> = []
+    let fields = selected.fields()
+    while fields.next(selected) is .Some(f) {
+        if !state.error.is_empty() { break }
+        let key = f.key_str()
+        let binding_key = key == "vars" || key == "kv_namespaces" || key == "r2_buckets" ||
+            key == "d1_databases" || is_unsupported_key(key)
+        if binding_key {
+            if seen.contains(key) {
+                state.error = "duplicate configuration key ${safe_label(key)}"
+                break
+            }
+            seen.push(key.clone())
+        }
+        if key == "vars" {
+            parse_vars(f.value, mut state)
+        } else if key == "kv_namespaces" {
+            parse_binding_array(f.value, "kv", key, mut state)
+        } else if key == "r2_buckets" {
+            parse_binding_array(f.value, "r2", key, mut state)
+        } else if key == "d1_databases" {
+            parse_binding_array(f.value, "d1", key, mut state)
+        } else if is_unsupported_key(key) {
+            report_unsupported(key, f.value, mut state)
+        }
+    }
+    if !state.error.is_empty() {
+        let empty: Vec<Binding> = []
+        return Manifest { valid: false, error: state.error.clone(), warnings: state.warnings, bindings: move empty }
+    }
+    state.bindings.sort_by { a, b => name_order(a, b) }
+    state.warnings.sort_by { a, b => text_order(a, b) }
+    Manifest { valid: true, error: "", warnings: state.warnings, bindings: state.bindings, type_error: state.type_error }
+}
+
+// Drift marker only. Do not include variables, resource IDs, or file paths.
+@overflow(wrap)
+priv fn target_stamp(root: std.json.DocNode, selected: std.json.DocNode, target: str) -> u64 {
+    let flags: Vec<str> = []
+    let date = ""
+    for node in [root, selected] {
+        if node.get("compatibility_date") is .Some(d) { date = d.as_str() ?? "" }
+        if node.get("compatibility_flags") is .Some(list) {
+            flags.clear()
+            let iter = list.elems()
+            while iter.next(list) is .Some(item) { flags.push(item.as_str() ?? "") }
+        }
+    }
+    flags.sort_by { a, b => text_order(a, b) }
+    let fields: Vec<str> = [target.clone(), date, std.json.encode(flags)]
+    let encoded = std.json.encode(fields)
+    let hash: u64 = 5381
+    for i in 0..encoded.len { hash = hash * 33 + encoded.byte(i).to_u64() }
+    hash
+}
+
+pub fn manifest(cwd: str, config: str, target: str) -> Manifest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = ""
+    if config.is_empty() {
+        for candidate in ["wrangler.jsonc", "wrangler.json"] {
+            let candidate_path = std.path.join(cwd, candidate)
+            if std.sys.Fs.exists(candidate_path)? {
+                path = move candidate_path
+                break
+            }
+        }
+        if path.is_empty() {
+            if std.sys.Fs.exists(std.path.join(cwd, "wrangler.toml"))? {
+                return invalid_manifest("wrangler.toml is not supported; use wrangler.jsonc or wrangler.json")
+            }
+            return invalid_manifest("no Wrangler configuration found")
+        }
+    } else {
+        if !config.ends_with(".json") && !config.ends_with(".jsonc") {
+            return invalid_manifest("only JSON and JSONC configuration files are supported; TOML is unsupported")
+        }
+        let candidate_path = if config.starts_with("/") { config.clone() } else { std.path.join(cwd, config) }
+        if !std.sys.Fs.exists(candidate_path)? { return invalid_manifest("configuration file not found") }
+        path = move candidate_path
+    }
+    let bytes = std.sys.Fs.read(path)?
+    let (clean, clean_error) = jsonc_clean(bytes)
+    if !clean_error.is_empty() { return invalid_manifest("invalid JSONC configuration: ${clean_error}") }
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(clean) catch {
+        std.json.Bad { .. } => return invalid_manifest("invalid JSONC configuration"),
+    }
+    let root = doc.root()
+    if !root.is_object() { return invalid_manifest("configuration root must be an object") }
+
+    let aliases: Vec<Alias> = []
+    let dir = std.path.parent(path) ?? cwd.clone()
+    if std.sys.Fs.exists(std.path.join(dir, "bindings.aliases.jsonc"))? &&
+        std.sys.Fs.exists(std.path.join(dir, "bindings.aliases.json"))? {
+        return invalid_manifest("choose a single bindings.aliases.json or bindings.aliases.jsonc")
+    }
+    let sidecar = alias_path(dir)?
+    if sidecar is .Some(alias_file) {
+        let (loaded, message) = read_alias_file(alias_file)?
+        if !message.is_empty() { return invalid_manifest(message) }
+        aliases = move loaded
+    }
+    let root_alias_error = collect_extension_aliases(root, mut aliases)
+    if !root_alias_error.is_empty() { return invalid_manifest(root_alias_error) }
+
+    let selected = root
+    if duplicate_key(root, "env") { return invalid_manifest("duplicate env configuration") }
+    if !target.is_empty() {
+        let env_node = root.get("env")
+        let .Some(env) = env_node else {
+            return invalid_manifest("environment not found: ${safe_label(target)}")
+        }
+        if !env.is_object() { return invalid_manifest("env must be an object") }
+        if duplicate_key(env, target) { return invalid_manifest("duplicate selected environment") }
+        let target_node = env.get(target)
+        let .Some(selected_node) = target_node else {
+            return invalid_manifest("environment not found: ${safe_label(target)}")
+        }
+        if !selected_node.is_object() {
+            return invalid_manifest("environment ${safe_label(target)} must be an object")
+        }
+        selected = selected_node
+        let target_alias_error = collect_extension_aliases(selected, mut aliases)
+        if !target_alias_error.is_empty() { return invalid_manifest(target_alias_error) }
+    }
+
+    let compat = ParseState { bindings: [], warnings: [], aliases: [], error: "" }
+    validate_compatibility(root, mut compat)
+    if !compat.error.is_empty() { return invalid_manifest(compat.error) }
+    if !target.is_empty() {
+        let selected_compat = ParseState { bindings: [], warnings: [], aliases: [], error: "" }
+        validate_compatibility(selected, mut selected_compat)
+        if !selected_compat.error.is_empty() { return invalid_manifest(selected_compat.error) }
+    }
+    let m = parse_selected(selected, move aliases)
+    m.stamp = target_stamp(root, selected, target)
+    m
+}
+
+pub fn selectors(m: Manifest, family: str) -> str {
+    if !m.valid { return "" }
+    let want = ""
+    if family == "kv" || family == "kv_namespaces" { want = "kv" }
+    else if family == "r2" || family == "r2_buckets" { want = "r2" }
+    else if family == "d1" || family == "d1_databases" { want = "d1" }
+    else { return "" }
+    let cases = ""
+    for binding in m.bindings {
+        if binding.family != want { continue }
+        let name = std.json.encode(binding.name).replace("/", "\\/")
+        cases.push("case $name: return env[$name];\n")
+    }
+    cases
+}
+
+priv fn family_type(family: str) -> str {
+    if family == "kv" { return "worker.Kv" }
+    if family == "r2" { return "worker.R2" }
+    if family == "d1" { return "worker.D1" }
+    ""
+}
+
+priv fn family_call(family: str) -> str {
+    if family == "kv" { return "kv" }
+    if family == "r2" { return "r2" }
+    if family == "d1" { return "d1" }
+    ""
+}
+
+pub fn typed_source(m: Manifest, app: str) -> str {
+    if !m.valid || app.is_empty() { return "" }
+    let has_vars = false
+    let has_storage = false
+    for binding in m.bindings {
+        if binding.family == "var" { has_vars = true } else { has_storage = true }
+    }
+    let out = "namespace $app\n\n// Generated by worker_build types v1 (${m.stamp}).\n// Do not edit by hand; update the configuration or bindings.aliases.jsonc instead.\n\n"
+    if !has_vars && !has_storage { return out }
+    if has_vars {
+        out.push("@derive(Copy)\npub struct Vars {\n    priv env: view worker.Env,\n}\n\n")
+    }
+    out.push("pub trait Bindings {\n")
+    for binding in m.bindings {
+        if binding.family == "var" { continue }
+        out.push("    fn ${binding.alias}(env: Self) -> ${family_type(binding.family)}\n")
+    }
+    if has_vars { out.push("    fn vars(env: Self) -> Vars\n") }
+    out.push("}\n\nimpl Bindings for worker.Env {\n")
+    for binding in m.bindings {
+        if binding.family == "var" { continue }
+        out.push("    fn ${binding.alias}(env: Self) -> ${family_type(binding.family)} { worker.Env.${family_call(binding.family)}(env, ${blood_string(binding.name)}) }\n")
+    }
+    if has_vars { out.push("    fn vars(env: Self) -> Vars { Vars { env: env } }\n") }
+    out.push("}\n")
+    for binding in m.bindings {
+        if binding.family != "var" { continue }
+        out.push("\npub fn Vars.${binding.alias}(vars: Vars) -> str needs { worker.Environment } fails { worker.EnvError } {\n    worker.Env.text(vars.env, ${blood_string(binding.name)})?\n}\n")
+    }
+    out
+}
+
+// A closed family schema fixes method names and argument positions at build
+// time. Generate direct calls; never resolve a method from a request string.
+priv fn method_case(method: str, args: Vec<str>) -> str {
+    let params = std.text.join(args, ", ")
+    "case \"$method\": return resource.$method($params);\n"
+}
+
+priv fn kv_methods() -> str {
+    let cases = ""
+    for method in ["get", "getWithMetadata"] {
+        cases.push(method_case(method, ["key", "options"]))
+    }
+    cases.push(method_case("put", ["key", "bytes", "options"]))
+    cases.push(method_case("delete", ["key"]))
+    cases.push(method_case("list", ["options"]))
+    cases
+}
+
+priv fn r2_methods() -> str {
+    let cases = method_case("head", ["key"])
+    for method in ["get", "createMultipartUpload"] {
+        cases.push(method_case(method, ["key", "options"]))
+    }
+    cases.push(method_case("put", ["key", "body", "options"]))
+    cases.push(method_case("delete", ["key"]))
+    cases.push(method_case("list", ["options"]))
+    cases.push(method_case("resumeMultipartUpload", ["key", "options.uploadId"]))
+    cases
+}
+
+priv fn multipart_methods() -> str {
+    let cases = method_case("uploadPart", ["options.partNumber", "body"])
+    cases.push(method_case("complete", ["options.parts"]))
+    cases.push(method_case("abort", []))
+    cases
+}
+
+priv fn d1_methods() -> str {
+    let cases = method_case("withSession", ["arg"])
+    cases.push(method_case("prepare", ["arg"]))
+    cases.push(method_case("bind", ["...arg"]))
+    cases.push(method_case("batch", ["arg"]))
+    for method in ["all", "run", "getBookmark"] {
+        cases.push(method_case(method, []))
+    }
+    cases
+}

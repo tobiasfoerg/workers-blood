@@ -1,5 +1,0 @@
-Package {
-    name: "workers"
-    caps: []
-    src: "src"
-}

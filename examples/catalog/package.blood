@@ -1,8 +1,0 @@
-Package {
-    name: "catalog"
-    src: "src"
-    entry: "catalog.main"
-    caps: [.Stdio]
-    ffi: Ffi { symbols: ["catalog_fetch"] }
-    deps: [Dep { name: "workers", caps: [] }]
-}

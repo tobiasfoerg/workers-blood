@@ -1,0 +1,93 @@
+namespace web_api
+
+test "pathname setter keeps authority and encodes query and fragment delimiters as path data" {
+    let url = URL.new("https://user:pass@real.test:8443/old?keep=1#frag")?
+    url.set_pathname("//foreign.test/a?b#c")
+    assert url.pathname() == "//foreign.test/a%3Fb%23c"
+    assert url.href() == "https://user:pass@real.test:8443//foreign.test/a%3Fb%23c?keep=1#frag"
+
+    url.set_pathname("\\\\foreign.test\\other")
+    assert url.href() == "https://user:pass@real.test:8443//foreign.test/other?keep=1#frag"
+
+    url.set_pathname("https://foreign.test/absolute")
+    assert url.href() == "https://user:pass@real.test:8443/https://foreign.test/absolute?keep=1#frag"
+}
+
+test "pathname setter normalizes segments and encodes without trimming" {
+    let url = URL.new("https://example.test/old?#")?
+    url.set_pathname(" \tA/./x/%2e%2E/é\\B^{}\u{0}%2f%zz \r\n")
+    assert url.pathname() == "/%20A/%C3%A9/B%5E%7B%7D%00%2f%zz%20"
+    assert url.href() == "https://example.test/%20A/%C3%A9/B%5E%7B%7D%00%2f%zz%20?#"
+
+    url.set_pathname("")
+    assert url.href() == "https://example.test/?#"
+}
+
+test "pathname setter preserves non-special backslashes and distinguishes empty lists" {
+    let authority = URL.new("other://host/old?x#")?
+    authority.set_pathname("\\a\\b")
+    assert authority.href() == "other://host/\\a\\b?x#"
+    authority.set_pathname("\t\n")
+    assert authority.pathname() == ""
+    assert authority.href() == "other://host?x#"
+
+    let hostless = URL.new("other:/old?x#")?
+    hostless.set_pathname("//foreign.test/a")
+    assert hostless.pathname() == "//foreign.test/a"
+    assert hostless.href() == "other:/.//foreign.test/a?x#"
+    hostless.set_pathname("")
+    assert hostless.pathname() == "/"
+    assert hostless.href() == "other:/?x#"
+}
+
+test "pathname setter applies file drive rules without carrying over the old drive or host" {
+    let local = URL.new("file:///C:/old")?
+    local.set_pathname("D|\\tmp\\..\\..\\new?x#f")
+    assert local.href() == "file:///D:/new%3Fx%23f"
+    local.set_pathname("relative")
+    assert local.href() == "file:///relative"
+
+    let remote = URL.new("file://server/share?old#frag")?
+    remote.set_pathname("//foreign.test/path")
+    assert remote.href() == "file://server//foreign.test/path?old#frag"
+    remote.set_pathname("D|/x")
+    assert remote.href() == "file://server/D:/x?old#frag"
+}
+
+test "hash setter percent-encodes fragments even on opaque URLs" {
+    let url = URL.new("mailto:person@example.test?#old")?
+    url.set_pathname("/ignored")
+    assert url.pathname() == "person@example.test"
+    assert url.href() == "mailto:person@example.test?#old"
+
+    url.set_hash("#new#x\t\n ?é^{}\u{0}%2f%zz `<>\" ")
+    assert url.hash() == "#new#x%20?%C3%A9^{}%00%2f%zz%20%60%3C%3E%22%20"
+    assert url.href() == "mailto:person@example.test?#new#x%20?%C3%A9^{}%00%2f%zz%20%60%3C%3E%22%20"
+    url.set_hash("")
+    assert url.href() == "mailto:person@example.test?"
+}
+
+test "hash setter distinguishes bare delimiters and removes the leading hash before stripping tabs" {
+    let url = URL.new("https://example.test/path?")?
+    url.set_hash("#")
+    assert url.hash() == ""
+    assert url.href() == "https://example.test/path?#"
+    url.set_hash("\t#")
+    assert url.hash() == "##"
+    url.set_hash("\t\r\n")
+    assert url.href() == "https://example.test/path?#"
+    url.set_hash("")
+    assert url.hash() == ""
+    assert url.href() == "https://example.test/path?"
+}
+
+test "pathname and hash setters preserve edits to the live query" {
+    let url = URL.new("https://example.test/old?keep=old&remove=1#old")?
+    url.params.set("keep", "new value")
+    url.set_pathname("/new")
+    assert url.href() == "https://example.test/new?keep=new+value&remove=1#old"
+    url.params.delete("remove")
+    url.set_hash("new")
+    assert url.search() == "?keep=new+value"
+    assert url.href() == "https://example.test/new?keep=new+value#new"
+}

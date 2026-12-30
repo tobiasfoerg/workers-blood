@@ -1,0 +1,611 @@
+namespace web_api
+
+/// A single `FormData` entry value.
+pub enum FormValue {
+    Text(str),
+    File(File),
+    /// Converted to a File named "blob" on insertion with `append` or `set`.
+    Blob(Blob),
+}
+
+/// One ordered `FormData` entry.
+priv struct FormEntry {
+    name: str,
+    value: FormValue,
+}
+
+/// Ordered, repeatable name/value entries as defined by Fetch `FormData`.
+pub struct FormData {
+    priv entries: Vec<FormEntry>,
+}
+
+@derive(Copy)
+pub enum FormDataError {
+    InvalidContentType,
+    MissingBoundary,
+    InvalidBoundary,
+    Malformed,
+}
+
+/// An empty entry list.
+pub fn FormData.new() -> FormData {
+    FormData { entries: [] }
+}
+
+priv fn generated_file(move data: Vec<u8>, name: str, mime: str) -> File needs { FileClock } {
+    let file = file_from_mime(move data, name, mime)
+    file.last_modified = FileClock.now_ms()
+    file
+}
+
+priv fn blob_file(move blob: Blob, filename: Option<str>) -> File needs { FileClock } {
+    let Blob { data, type_ } = move blob
+    generated_file(move data, filename ?? "blob", type_)
+}
+
+priv fn named_file(move file: File, filename: Option<str>) -> File {
+    if filename is .Some(name) { file.name = name.clone() }
+    move file
+}
+
+priv fn entry_value(move value: FormValue) -> FormValue needs { FileClock } {
+    match move value {
+        .Text(text) => .Text(move text),
+        .File(file) => .File(move file),
+        .Blob(blob) => .File(blob_file(move blob, .None)),
+    }
+}
+
+priv fn FormData.append_entry(mut f: FormData, name: str, move value: FormValue) {
+    f.entries.push(FormEntry { name: name.clone(), value: move value })
+}
+
+priv fn FormData.set_entry(mut f: FormData, name: str, move value: FormValue) {
+    for i in 0..f.entries.len() {
+        if f.entries[i].name == name {
+            f.entries[i].value = move value
+            let j = f.entries.len()
+            while j > i + 1 {
+                j -= 1
+                if f.entries[j].name == name { let _ = f.entries.try_remove(j) }
+            }
+            return
+        }
+    }
+    f.append_entry(name, move value)
+}
+
+/// Append an entry, preserving order and duplicate names. A `.Blob` becomes
+/// a `File` with the current `FileClock` timestamp. Use `append_text` or
+/// `append_file` when the value type is known and no clock is needed.
+pub fn FormData.append(mut f: FormData, name: str, move value: FormValue) needs { FileClock } {
+    f.append_entry(name, entry_value(move value))
+}
+
+/// Append text without a clock.
+pub fn FormData.append_text(mut f: FormData, name: str, move text: str) {
+    f.append_entry(name, .Text(move text))
+}
+
+/// Append a Blob as a File, defaulting the filename to "blob".
+pub fn FormData.append_blob(mut f: FormData, name: str, move blob: Blob, filename: Option<str> = .None) needs { FileClock } {
+    f.append_entry(name, .File(blob_file(move blob, filename)))
+}
+
+/// Append a File, retaining its original name unless a filename is supplied.
+pub fn FormData.append_file(mut f: FormData, name: str, move file: File, filename: Option<str> = .None) {
+    f.append_entry(name, .File(named_file(move file, filename)))
+}
+
+pub fn FormData.has(f: FormData, name: str) -> bool {
+    f.get_view(name).is_some()
+}
+
+/// Borrow the first matching value without copying its text or file bytes.
+pub fn FormData.get_view(f: FormData, name: str) -> Option<view FormValue> from { f } {
+    for i in 0..f.entries.len() {
+        if f.entries[i].name == name { return .Some(f.entries[i].value) }
+    }
+    .None
+}
+
+/// Return an owned copy that remains valid after editing the form.
+pub fn FormData.get(f: FormData, name: str) -> Option<FormValue> {
+    if f.get_view(name) is .Some(value) { return .Some(value.to_owned()) }
+    .None
+}
+
+pub fn FormData.get_all(f: FormData, name: str) -> Vec<FormValue> {
+    let values: Vec<FormValue> = []
+    for entry in f.entries { if entry.name == name { values.push(entry.value.clone()) } }
+    values
+}
+
+pub fn FormData.delete(mut f: FormData, name: str) {
+    let i = f.entries.len()
+    while i > 0 {
+        i -= 1
+        if f.entries[i].name == name { let _ = f.entries.try_remove(i) }
+    }
+}
+
+/// Replace the first entry with this name and remove its duplicates, or append.
+/// A `.Blob` becomes a `File` with the current `FileClock` timestamp. Use
+/// `set_text` or `set_file` when the value type is known and no clock is needed.
+pub fn FormData.set(mut f: FormData, name: str, move value: FormValue) needs { FileClock } {
+    f.set_entry(name, entry_value(move value))
+}
+
+/// Set a text entry without a clock.
+pub fn FormData.set_text(mut f: FormData, name: str, move text: str) {
+    f.set_entry(name, .Text(move text))
+}
+
+/// Set an entry to a Blob converted to a File, defaulting its name to "blob".
+pub fn FormData.set_blob(mut f: FormData, name: str, move blob: Blob, filename: Option<str> = .None) needs { FileClock } {
+    f.set_entry(name, .File(blob_file(move blob, filename)))
+}
+
+/// Set an entry to a File, retaining its original name unless overridden.
+pub fn FormData.set_file(mut f: FormData, name: str, move file: File, filename: Option<str> = .None) {
+    f.set_entry(name, .File(named_file(move file, filename)))
+}
+
+pub fn FormData.entries(f: FormData) -> Vec<(str, FormValue)> {
+    let out: Vec<(str, FormValue)> = []
+    for entry in f.entries { out.push((entry.name.clone(), entry.value.clone())) }
+    out
+}
+
+pub fn FormData.keys(f: FormData) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in f.entries { out.push(entry.name.clone()) }
+    out
+}
+
+pub fn FormData.values(f: FormData) -> Vec<FormValue> {
+    let out: Vec<FormValue> = []
+    for entry in f.entries { out.push(entry.value.clone()) }
+    out
+}
+
+pub fn FormData.for_each(f: FormData, visit: (FormValue, str) -> () fails E) fails E {
+    for entry in f.entries { visit(entry.value, entry.name)? }
+}
+
+const BOUNDARY_PREFIX: str = "----BloodFormDataBoundary"
+
+// Render a candidate boundary: BOUNDARY_PREFIX followed by exactly 16
+// lowercase hexadecimal digits of `counter`, most significant first.
+priv fn boundary_for(counter: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(41)
+    out.push_str(BOUNDARY_PREFIX)
+    let i: u64 = 0
+    while i < 16 {
+        let shift = (15 - i) * 4
+        let nibble = ((counter >> shift) & 15).to_u8()
+        let ch = if nibble < 10 { 48 + nibble } else { 97 + nibble - 10 }
+        out.push_byte(ch)
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+priv fn bytes_contain_str(haystack: [u8], needle: str) -> bool {
+    if needle.len() > haystack.len() { return false }
+    let limit = haystack.len() - needle.len()
+    let i: u64 = 0
+    while i <= limit {
+        let j: u64 = 0
+        let matched = true
+        while j < needle.len() {
+            if haystack[i + j] != needle.byte(j) {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn boundary_collides(f: FormData, candidate: str) -> bool {
+    for entry in f.entries {
+        if entry.name.contains(candidate) { return true }
+        if entry.value is .Text(text) {
+            if text.contains(candidate) { return true }
+        }
+        if entry.value is .File(file) {
+            if file.name.contains(candidate) { return true }
+            if file.type_.contains(candidate) { return true }
+            if bytes_contain_str(file.data, candidate) { return true }
+        }
+    }
+    false
+}
+
+/// Pick the first boundary `----BloodFormDataBoundary` + 16 lowercase hex
+/// digits (starting at 0000000000000001) that occurs in no entry name,
+/// escaped name, filename, file type, text value, or file data, and then
+/// increment the counter. The boundary is therefore deterministic and its
+/// byte sequence cannot collide with any serialized part content. It is 41
+/// bytes of ASCII letters, digits, and hyphens.
+priv fn choose_boundary(f: FormData) -> str {
+    let counter: u64 = 1
+    while true {
+        let candidate = boundary_for(counter)
+        if !boundary_collides(f, candidate) { return candidate }
+        counter += 1
+    }
+    boundary_for(counter)
+}
+
+priv fn append_escaped_name(mut out: std.bytes.Bytes, value: str, normalize_newlines: bool) {
+    let n = value.len()
+    let i: u64 = 0
+    while i < n {
+        let c = value.byte(i)
+        if c == 13 {
+            out.push_bytes([37, 48, 68])
+            if normalize_newlines {
+                out.push_bytes([37, 48, 65])
+                if i + 1 < n && value.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+            } else {
+                i += 1
+            }
+        } else if c == 10 {
+            if normalize_newlines {
+                out.push_bytes([37, 48, 68, 37, 48, 65])
+            } else {
+                out.push_bytes([37, 48, 65])
+            }
+            i += 1
+        } else if c == 34 {
+            out.push_bytes([37, 50, 50])
+            i += 1
+        } else {
+            out.push_byte(c)
+            i += 1
+        }
+    }
+}
+
+priv fn append_normalized_text(mut out: std.bytes.Bytes, value: str) {
+    let n = value.len()
+    let i: u64 = 0
+    while i < n {
+        let c = value.byte(i)
+        if c == 13 {
+            out.push_byte(13)
+            out.push_byte(10)
+            if i + 1 < n && value.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+        } else if c == 10 {
+            out.push_byte(13)
+            out.push_byte(10)
+            i += 1
+        } else {
+            out.push_byte(c)
+            i += 1
+        }
+    }
+}
+
+/// Encode a `FormData` entry list as multipart/form-data per Fetch/HTML:
+/// names and text values normalize lone CR/LF to CRLF; names and filenames
+/// escape LF, CR, and `"` as `%0A`, `%0D`, and `%22`; text parts have no
+/// Content-Type header; file parts use application/octet-stream when the
+/// File type is empty. Returns the payload bytes and the complete
+/// `multipart/form-data; boundary=...` content type. See `choose_boundary`
+/// for the pinned deterministic, collision-free boundary selection.
+fn FormData.multipart(f: FormData) -> (Vec<u8>, str) {
+    let boundary = choose_boundary(f)
+    let out = std.bytes.Bytes.new()
+    for entry in f.entries {
+        out.push_str("--")
+        out.push_str(boundary)
+        out.push_str("\r\nContent-Disposition: form-data; name=\"")
+        append_escaped_name(mut out, entry.name, true)
+        if entry.value is .Text(text) {
+            out.push_str("\"\r\n\r\n")
+            append_normalized_text(mut out, text)
+            out.push_str("\r\n")
+        } else if entry.value is .File(file) {
+            out.push_str("\"; filename=\"")
+            append_escaped_name(mut out, file.name, false)
+            out.push_str("\"\r\nContent-Type: ")
+            if file.type_.is_empty() {
+                out.push_str("application/octet-stream")
+            } else {
+                out.push_str(file.type_)
+            }
+            out.push_str("\r\n\r\n")
+            out.push_bytes(file.data.view_of())
+            out.push_str("\r\n")
+        }
+    }
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("--\r\n")
+    let content_type = std.bytes.Bytes.new()
+    content_type.push_str("multipart/form-data; boundary=")
+    content_type.push_str(boundary)
+    (out.into_vec(), content_type.into_str_lossy())
+}
+
+priv fn skip_ows(data: [u8], start: u64) -> u64 {
+    let i = start
+    while i < data.len() && (data[i] == 32 || data[i] == 9) {
+        i += 1
+    }
+    i
+}
+
+priv fn eq_ascii_lower(data: [u8], expected: str) -> bool {
+    if data.len() != expected.len() { return false }
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        let lower = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if lower != expected.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn at_str(data: [u8], pos: u64, needle: str) -> bool {
+    if pos > data.len() { return false }
+    if needle.len() > data.len() - pos { return false }
+    let i: u64 = 0
+    while i < needle.len() {
+        if data[pos + i] != needle.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn delimiter_line_at(data: [u8], pos: u64, boundary: str) -> bool {
+    if !at_str(data, pos, "--") || !at_str(data, pos + 2, boundary) { return false }
+    let suffix = pos + 2 + boundary.len()
+    // The closing "--" must immediately follow the boundary (RFC 2046 §5.1.1).
+    if at_str(data, suffix, "--") {
+        let end = skip_ows(data, suffix + 2)
+        return end == data.len() || at_str(data, end, "\r\n")
+    }
+    at_str(data, skip_ows(data, suffix), "\r\n")
+}
+
+// RFC 2046 §5.1.1: 1–70 bchars, with no trailing space.
+priv fn valid_boundary(boundary: str) -> bool {
+    if boundary.is_empty() || boundary.len() > 70 || boundary.ends_with(" ") { return false }
+    for i in 0..boundary.len() {
+        let b = boundary.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { continue }
+        if b != ' ' && b != 39 && b != '(' && b != ')' && b != '+' && b != '_' &&
+            b != ',' && b != '-' && b != '.' && b != '/' && b != ':' && b != '=' && b != '?' {
+            return false
+        }
+    }
+    true
+}
+
+/// Parse one Content-Disposition header value into (name, optional filename).
+/// Parameter percent escapes are intentionally not reversed, matching the
+/// Fetch multipart/form-data parser. Both are decoded as UTF-8 without BOM
+/// with malformed sequences replaced.
+priv fn parse_content_disposition(data: [u8]) -> (str, Option<str>) fails { FormDataError } {
+    let n = data.len()
+    let p = skip_ows(data, 0)
+    let ds = p
+    let de = p
+    while de < n && is_token_char(data[de]) {
+        de += 1
+    }
+    if de == ds || !eq_ascii_lower(data[ds..de], "form-data") {
+        fail .Malformed
+    }
+    let pos = skip_ows(data, de)
+    let name_value: Option<str> = .None
+    let filename_value: Option<str> = .None
+    while pos < n {
+        if data[pos] != 59 { fail .Malformed }
+        let q = skip_ows(data, pos + 1)
+        if q >= n { break }
+        let ns = q
+        let ne = q
+        while ne < n && is_token_char(data[ne]) {
+            ne += 1
+        }
+        if ne == ns { fail .Malformed }
+        let is_name = eq_ascii_lower(data[ns..ne], "name")
+        let is_filename = eq_ascii_lower(data[ns..ne], "filename")
+        let a = skip_ows(data, ne)
+        if a >= n || data[a] != 61 { fail .Malformed }
+        let b = skip_ows(data, a + 1)
+        if b >= n { fail .Malformed }
+        let value = ""
+        let value_end = b
+        if data[b] == 34 {
+            let cursor = b + 1
+            // HTML escapes quotes as %22 and emits backslashes literally.
+            while cursor < n && data[cursor] != '"' {
+                if data[cursor] == 13 || data[cursor] == 10 { fail .Malformed }
+                // Ignored extension parameters can still use MIME quoted-pairs.
+                if !is_name && !is_filename && data[cursor] == '\\' && cursor + 1 < n { cursor += 1 }
+                cursor += 1
+            }
+            if cursor == n { fail .Malformed }
+            value_end = cursor + 1
+            value = std.text.from_utf8_lossy(data[b + 1..cursor])
+        } else {
+            let cursor = b
+            while cursor < n && is_token_char(data[cursor]) {
+                cursor += 1
+            }
+            if cursor == b { fail .Malformed }
+            value_end = cursor
+            value = std.text.from_utf8_lossy(data[b..cursor])
+        }
+        let after = skip_ows(data, value_end)
+        if after < n && data[after] != 59 { fail .Malformed }
+        if is_name {
+            if name_value.is_some() { fail .Malformed }
+            name_value = .Some(value)
+        } else if is_filename {
+            if filename_value.is_some() { fail .Malformed }
+            filename_value = .Some(value)
+        }
+        if after >= n { break }
+        pos = after
+    }
+    let .Some(name) = name_value else { fail .Malformed }
+    (name, filename_value)
+}
+
+priv struct PartHeaders {
+    name: str,
+    filename: Option<str>,
+    content_type: Option<str>,
+}
+
+priv fn parse_part_headers(data: [u8], start: u64) -> (PartHeaders, u64) fails { FormDataError } {
+    let n = data.len()
+    let pos = start
+    let dispatch_name: Option<str> = .None
+    let filename: Option<str> = .None
+    let content_type: Option<str> = .None
+    let seen_disposition = false
+    while true {
+        if pos >= n { fail .Malformed }
+        if at_str(data, pos, "\r\n") {
+            pos += 2
+            break
+        }
+        let ns = pos
+        while pos < n && data[pos] != 58 && data[pos] != 13 && data[pos] != 10 {
+            pos += 1
+        }
+        let ne = pos
+        let ts = ns
+        while ts < ne && (data[ts] == 32 || data[ts] == 9) {
+            ts += 1
+        }
+        let te = ne
+        while te > ts && (data[te - 1] == 32 || data[te - 1] == 9) {
+            te -= 1
+        }
+        if te == ts { fail .Malformed }
+        let ti = ts
+        while ti < te {
+            if !is_token_char(data[ti]) { fail .Malformed }
+            ti += 1
+        }
+        if pos >= n || data[pos] != 58 { fail .Malformed }
+        pos += 1
+        pos = skip_ows(data, pos)
+        let vs = pos
+        while pos < n && data[pos] != 13 && data[pos] != 10 {
+            if data[pos] == 0 { fail .Malformed }
+            pos += 1
+        }
+        let ve = pos
+        while ve > vs && (data[ve - 1] == 32 || data[ve - 1] == 9) {
+            ve -= 1
+        }
+        if !at_str(data, pos, "\r\n") { fail .Malformed }
+        pos += 2
+        if eq_ascii_lower(data[ts..te], "content-disposition") {
+            if seen_disposition { fail .Malformed }
+            let (part_name, part_filename) = parse_content_disposition(data[vs..ve])?
+            dispatch_name = .Some(part_name)
+            filename = part_filename
+            seen_disposition = true
+        } else if eq_ascii_lower(data[ts..te], "content-type") {
+            content_type = .Some(std.text.from_utf8_lossy(data[vs..ve]))
+        }
+    }
+    if !seen_disposition { fail .Malformed }
+    let .Some(name) = dispatch_name else { fail .Malformed }
+    (PartHeaders { name, filename, content_type }, pos)
+}
+
+/// Parse multipart/form-data bytes with the extracted MIME boundary. A
+/// preamble before the first delimiter is ignored; the delimiter must start at
+/// byte 0 or immediately after CRLF. Header lines and delimiters use CRLF,
+/// header names are HTTP tokens, and header values may not contain NUL or line
+/// folding. File parts become `.File(File)` with their part Content-Type
+/// (default `text/plain`) and the current `FileClock` timestamp; other
+/// parts are UTF-8 decoded without BOM with malformed sequences replaced.
+/// Transport padding after delimiters and the closing epilogue are ignored.
+fn FormData.parse_multipart(bytes: [u8], boundary: str) -> FormData needs { FileClock } fails { FormDataError } {
+    if !valid_boundary(boundary) { fail .InvalidBoundary }
+    let n = bytes.len()
+    let form = FormData.new()
+    let pos = 0
+    if !delimiter_line_at(bytes, 0, boundary) {
+        let scan: u64 = 0
+        let found = false
+        while scan < n {
+            if bytes[scan] == 13 && at_str(bytes, scan, "\r\n") &&
+                delimiter_line_at(bytes, scan + 2, boundary) {
+                pos = scan + 2
+                found = true
+                break
+            }
+            scan += 1
+        }
+        if !found { fail .Malformed }
+    }
+    let finished = false
+    while !finished {
+        if !at_str(bytes, pos, "--") || !at_str(bytes, pos + 2, boundary) {
+            fail .Malformed
+        }
+        pos += 2 + boundary.len()
+        if at_str(bytes, pos, "--") {
+            pos += 2
+            pos = skip_ows(bytes, pos)
+            if pos == n || at_str(bytes, pos, "\r\n") {
+                finished = true
+                break
+            }
+            fail .Malformed
+        }
+        pos = skip_ows(bytes, pos)
+        if !at_str(bytes, pos, "\r\n") { fail .Malformed }
+        pos += 2
+        let (headers, after_headers) = parse_part_headers(bytes, pos)?
+        pos = after_headers
+        let body_start = pos
+        let body_end = n
+        let found = false
+        while pos < n {
+            if at_str(bytes, pos, "\r\n") && delimiter_line_at(bytes, pos + 2, boundary) {
+                body_end = pos
+                found = true
+                break
+            }
+            pos += 1
+        }
+        if !found { fail .Malformed }
+        let body = bytes[body_start..body_end]
+        let part_name = headers.name
+        let has_filename = headers.filename.is_some()
+        let filename = match move headers.filename {
+            .Some(name) => name,
+            .None => "",
+        }
+        if has_filename {
+            let part_type = match move headers.content_type {
+                .Some(value) => value,
+                .None => "text/plain",
+            }
+            form.append_entry(part_name, .File(generated_file(body.to_vec(), filename, part_type)))
+        } else {
+            form.append_text(part_name, std.text.from_utf8_lossy(body))
+        }
+        pos = body_end + 2
+    }
+    form
+}

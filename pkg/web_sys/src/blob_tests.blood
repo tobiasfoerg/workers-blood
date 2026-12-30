@@ -1,0 +1,57 @@
+namespace web_api
+
+test "native endings normalize only text parts independently" {
+    let parts: Vec<BlobPart> = [.Text("a\r\nb\r"), .Text("\nc"), .Bytes([13]), .Blob(Blob.new([10]))]
+    let newline = if std.os.windows() { "\r\n" } else { "\n" }
+    let expected = "a${newline}b${newline}${newline}c\r\n"
+    assert Blob.from_parts(parts).text() == "a\r\nb\r\nc\r\n"
+    assert Blob.from_parts(parts, "", .Native).text() == expected
+    provide { TestFileClock } {
+        assert File.from_parts(parts, "f", "", .None, .Native).text() == expected
+    }
+}
+
+layer TestFileClock: FileClock {
+    fn now_ms() -> i64 { 1736179000123 }
+}
+
+test "File clock distinguishes an omitted timestamp from explicit epoch zero" {
+    provide { TestFileClock } {
+        assert File.new([], "current").last_modified() == 1736179000123
+        assert File.new([], "epoch", "", .Some(0)).last_modified() == 0
+        assert File.from_parts([], "current").last_modified() == 1736179000123
+        assert File.from_parts([], "pre-epoch", "", .Some(-1)).last_modified() == -1
+    }
+}
+
+test "Blob parts concatenate UTF-8 and binary data without inheriting nested types" {
+    let parts: Vec<BlobPart> = [
+        .Text("é\r\n"), .Bytes([0, 255]), .Blob(Blob.new([65], "text/plain")),
+        .File(file_from_mime([66], "source.bin", "application/octet-stream")),
+    ]
+    let blob = Blob.from_parts(parts)
+    assert blob.type_.is_empty()
+    assert blob.bytes() == [195, 169, 13, 10, 0, 255, 65, 66]
+    let file = provide { TestFileClock } {
+        File.from_parts(parts, "joined.bin", "Application/Octet-Stream", .Some(123))
+    }
+    assert file.bytes() == blob.bytes()
+    assert file.type_ == "application/octet-stream"
+    assert file.name == "joined.bin"
+    assert file.last_modified == 123
+    assert file.slice(-2).text() == "AB"
+    assert file.slice(-2).type_.is_empty()
+}
+
+test "empty parts and clamped slices create non-null blobs with normalized types" {
+    let empty = Blob.from_parts([], "bad\ttype")
+    assert empty.type_.is_empty()
+    assert empty.size() == 0
+    let res = Response.new(.Blob(move empty))?
+    assert !res.body.is_null()
+    assert res.bytes()?.is_empty()
+    assert res.body_used()
+    let original = Blob.from_parts([.Text("abc")])
+    assert original.slice(std.i64.MIN, std.i64.MAX, "TEXT/PLAIN").type_ == "text/plain"
+    assert original.slice(2, 1).size() == 0
+}

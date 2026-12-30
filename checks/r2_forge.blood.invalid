@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn r2_forge(bucket: workers.R2Bucket) -> workers.R2Binding {
-    workers.R2Binding { bucket: bucket.clone() }
-}

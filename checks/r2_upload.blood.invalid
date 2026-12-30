@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn r2_upload(bucket: workers.R2Bucket) -> workers.R2MultipartUpload {
-    workers.R2MultipartUpload { bucket: bucket.clone(), key: "x", id: "y" }
-}

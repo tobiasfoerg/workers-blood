@@ -1,0 +1,161 @@
+namespace web_api
+
+test "record conversion orders array indices before ordinary keys" {
+    let fields: Map<str, str> = Map.new()
+    for name in ["q", "10", "02", "4294967295", "2", "4294967294", "0"] {
+        fields.insert(name.clone(), "v")
+    }
+    assert URLSearchParams.from_record(fields).keys() == ["0", "2", "10", "4294967294", "q", "02", "4294967295"]
+}
+
+test "query parsing handles empty fields, plus and malformed escapes" {
+    let input = "?a=1&&b=one+two&plus+key=plus+value&plain&empty=&=value&dup=first&dup=second"
+    input = "${input}&escaped=%26%3d%2B&percent=%&short=%2&bad=%GG&double=%%41&split=%2%41"
+    input = "${input}&utf8=%C3%A9%F0%9F%98%80&lone=%FF&trunc=%E2%82&badcont=%C3%28"
+    input = "${input}&surrogate=%ED%A0%80&overlong=%C0%AF&beyond=%F4%90%80%80&"
+    let p = URLSearchParams.new(input)
+    assert p.get("a") == .Some("1")
+    assert p.get("b") == .Some("one two")
+    assert p.get("plus key") == .Some("plus value")
+    assert p.get("plain") == .Some("")
+    assert p.get("empty") == .Some("")
+    assert p.get("") == .Some("value")
+    assert p.get("dup") == .Some("first")
+    assert p.get_all("dup") == ["first", "second"]
+    assert p.get("escaped") == .Some("&=+")
+    assert p.get("percent") == .Some("%")
+    assert p.get("short") == .Some("%2")
+    assert p.get("bad") == .Some("%GG")
+    assert p.get("double") == .Some("%A")
+    assert p.get("split") == .Some("%2A")
+    assert p.get("utf8") == .Some("é😀")
+    assert p.get("lone") == .Some("\u{FFFD}")
+    assert p.get("trunc") == .Some("\u{FFFD}")
+    assert p.get("badcont") == .Some("\u{FFFD}(")
+    assert p.get("surrogate") == .Some("\u{FFFD}\u{FFFD}\u{FFFD}")
+    assert p.get("overlong") == .Some("\u{FFFD}\u{FFFD}")
+    assert p.get("beyond") == .Some("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}")
+}
+
+test "form serialization percent-encodes bytes and round trips" {
+    let p = URLSearchParams.new()
+    p.append("a b", "~!*'()é😀\u{0}\n%&=+?/:;,[]#")
+    p.append("long", "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd")
+    p.append("empty", "")
+    let first = "a+b=%7E%21*%27%28%29%C3%A9%F0%9F%98%80%00%0A%25%26%3D%2B%3F%2F%3A%3B%2C%5B%5D%23"
+    let expected = "${first}&long=aaaaaaaaaa+bbbbbbbbbb+cccccccccc+dddddddddd&empty="
+    assert p.to_string() == expected
+    assert URLSearchParams.new("?${p.to_string()}").entries() == p.entries()
+
+    let empty = URLSearchParams.new()
+    assert empty.to_string() == ""
+    empty.append("", "")
+    assert empty.to_string() == "="
+}
+
+test "sort is stable and compares UTF-16 code units" {
+    let p = URLSearchParams.from_entries([
+        ("b", "x"), ("a", "first"), ("😀", "astral"), ("\u{E000}", "pua"),
+        ("\u{10000}", "high"), ("a", "second"), ("é", "eacute"), ("Z", "upper"),
+        ("", "empty"), ("aa", "double"), ("ab", "sibling"), ("a😀", "astral-tail"),
+    ])
+    p.sort()
+    assert p.keys() == [
+        "", "Z", "a", "a", "aa", "ab", "a😀", "b", "é",
+        "\u{10000}", "😀", "\u{E000}",
+    ]
+    assert p.get_all("a") == ["first", "second"]
+    assert p.get("a😀") == .Some("astral-tail")
+    assert p.get("\u{E000}") == .Some("pua")
+
+    let empty = URLSearchParams.new()
+    empty.sort()
+    assert empty.entries().is_empty()
+}
+
+test "mutation, lookup and iteration cover the standard surface" {
+    let p = URLSearchParams.new()
+    assert p.size() == 0
+    assert p.entries().is_empty()
+    assert p.keys().is_empty()
+    assert p.values().is_empty()
+    assert URLSearchParams.new("?").entries().is_empty()
+
+    let p = URLSearchParams.from_entries([("a", "1"), ("b", "2"), ("a", "3"), ("a", "4")])
+    assert p.entries() == [("a", "1"), ("b", "2"), ("a", "3"), ("a", "4")]
+    p.set("a", "9")
+    assert p.entries() == [("a", "9"), ("b", "2")]
+    p.set("c", "0")
+    assert p.entries() == [("a", "9"), ("b", "2"), ("c", "0")]
+    assert p.size() == 3
+    assert p.get("a") == .Some("9")
+    assert p.get("missing").is_none()
+    assert p.get_all("missing").is_empty()
+    assert p.has("a")
+    assert p.has("a", .Some("9"))
+    assert !p.has("a", .Some("1"))
+    assert !p.has("missing", .Some(""))
+
+    p.append("x", "")
+    p.append("x", "1")
+    assert p.get_all("x") == ["", "1"]
+    assert p.has("x", .Some(""))
+    p.delete("x", .Some(""))
+    assert p.get_all("x") == ["1"]
+    p.delete("x")
+    assert !p.has("x")
+    p.delete("b", .Some("wrong"))
+    assert p.has("b")
+    assert p.keys() == ["a", "b", "c"]
+    assert p.values() == ["9", "2", "0"]
+
+    let seen: Vec<(str, str)> = []
+    p.for_each(|value: str, name: str| {
+        seen.push((name.clone(), value.clone()))
+    })
+    assert seen == [("a", "9"), ("b", "2"), ("c", "0")]
+}
+
+test "constructors accept entry sequences and records" {
+    let entries = [("name", "one"), ("name", "two"), ("", "")]
+    let from_entries = URLSearchParams.from_entries(entries)
+    assert from_entries.entries() == entries
+    assert from_entries.get_all("name") == ["one", "two"]
+
+    let record: Map<str, str> = Map.new()
+    record.insert("x", "1")
+    record.insert("y", "2")
+    let from_record = URLSearchParams.from_record(record)
+    assert from_record.size() == 2
+    assert from_record.get("x") == .Some("1")
+    assert from_record.get("y") == .Some("2")
+    assert URLSearchParams.from_entries(from_record.entries()).entries() == from_record.entries()
+}
+
+priv struct VisitStop {
+    name: str,
+}
+
+priv fn visit_until_stop(params: URLSearchParams) -> u64 fails { VisitStop } {
+    let visited: u64 = 0
+    params.for_each(|value: str, name: str| -> () {
+        let _ = value
+        if name == "b" { fail VisitStop { name: name.clone() } }
+        visited += 1
+    })?
+    visited
+}
+
+test "for_each propagates callback failures" {
+    let p = URLSearchParams.from_entries([("a", "1"), ("b", "2"), ("c", "3")])
+    let stopped = try {
+        let _ = visit_until_stop(p)?
+        false
+    } catch {
+        VisitStop { name } => {
+            assert name == "b"
+            true
+        },
+    }
+    assert stopped
+}

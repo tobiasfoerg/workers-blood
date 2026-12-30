@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn raw_result() {
-    let _ = workers.KvResult.Done
-}

@@ -1,5 +1,0 @@
-namespace catalog
-
-pub fn forge_binding(env: Env) -> workers.KvBinding {
-    workers.KvBinding { handle: env.products.clone() }
-}

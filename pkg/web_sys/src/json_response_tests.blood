@@ -1,0 +1,135 @@
+namespace web_api
+
+// fetch/api/response/response-static-json.any.js: init defaults and overrides,
+// null-body statuses, string JSON, object JSON, and astral UTF-8 bytes.
+test "Response.json follows WPT initialization and UTF-8 serialization cases" {
+    let response = Response.json("𝌆")?
+    assert response.type_ == .Default
+    assert response.status == 200
+    assert response.status_text.is_empty()
+    assert response.headers.get("content-type")? == .Some("application/json")
+    assert response.bytes()? == [34, 240, 157, 140, 134, 34]
+
+    let override = Headers.new([("content-type", "foo/bar"), ("x-foo", "bar")])?
+    let object = std.json.Value.parse(r#"{"foo":"bar"}"#)?
+    let custom = Response.json(object, ResponseInit { status: 400, status_text: "foo", headers: move override })?
+    assert custom.status == 400
+    assert custom.status_text == "foo"
+    assert custom.headers.get("content-type")? == .Some("foo/bar")
+    assert custom.headers.get("x-foo")? == .Some("bar")
+    assert custom.text()? == r#"{"foo":"bar"}"#
+
+    let statuses: Vec<u16> = [204, 205, 304]
+    for status in statuses {
+        let result = try Response.json("hello world", ResponseInit { status })
+        assert result.err() is .Some(.BodyNotAllowed(_))
+    }
+}
+
+test "Response.json uses JavaScript number spelling at the decimal boundaries" {
+    let numbers: Vec<f64> = [
+        1.0, -0.0, 1e-6, -1.2e-6, 1e-7, 1e20, 1.2345678901234567e20, 1e21, -1e21,
+        1000000000000000100.0, std.f64.from_bits(1), std.f64.MAX,
+        std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY,
+    ]
+    let response = Response.json(numbers)?
+    assert response.text()? == "[1,0,0.000001,-0.0000012,1e-7,100000000000000000000,123456789012345670000,1e+21,-1e+21,1000000000000000100,5e-324,1.7976931348623157e+308,null,null,null]"
+}
+
+@derive(std.Json)
+priv struct ResponseJsonRecord {
+    values: Vec<std.json.Value>,
+}
+
+test "Response.json normalizes nested values, including object keys and exact number lexemes" {
+    let object = std.json.Value.parse(r#"{"z":true,"4294967295":5,"010":10,"4294967294":4,"2":2,"1":1,"0":0,"z":false,"\u0031":9,"-0":0,"a":[null,{"2":"x","1":"y"}]}"#)?
+    let number = std.json.Value.parse("[9007199254740993,1e999,-1e-999,1.000,1e+0006]")?
+    let response = Response.json(ResponseJsonRecord { values: [move object, move number] })?
+    assert response.text()? == r#"{"values":[{"0":0,"1":9,"2":2,"4294967294":4,"z":false,"4294967295":5,"010":10,"-0":0,"a":[null,{"1":"y","2":"x"}]},[9007199254740992,null,0,1,1000000]]}"#
+}
+
+priv struct ResponseJsonRaw {
+    text: str,
+    invalid_byte: bool = false,
+}
+
+impl std.Json for ResponseJsonRaw {
+    fn to_json(value: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, value.text)
+        if value.invalid_byte && out.len() > 1 { out[1] = 255 }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        ResponseJsonRaw { text: std.json.raw_value_at(bytes, mut at, 0)? }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        ResponseJsonRaw { text: std.json.raw_value_at(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } { ResponseJsonRaw { text: "null" } }
+}
+
+test "Response.json canonicalizes escapes without losing unpaired UTF-16 code units" {
+    let raw = ResponseJsonRaw { text: r#" ["\uD834\uDF06\u007f\u2028\u2029\u0008\u000c\u000a\u000d\u0009\u001F\\\"\/", "\uDF06\uD834", "\uDEAD"] "# }
+    let response = Response.json(raw)?
+    assert response.bytes()? == [
+        91, 34, 240, 157, 140, 134, 127, 226, 128, 168, 226, 128, 169, 92, 98, 92, 102,
+        92, 110, 92, 114, 92, 116, 92, 117, 48, 48, 49, 102, 92, 92, 92, 34, 47, 34,
+        44, 34, 92, 117, 100, 102, 48, 54, 92, 117, 100, 56, 51, 52, 34,
+        44, 34, 92, 117, 100, 101, 97, 100, 34, 93,
+    ]
+    let keys = ResponseJsonRaw { text: r#"{"\uDFFF":1,"\udfff":2,"�":3}"# }
+    assert Response.json(keys)?.text()? == r#"{"\udfff":2,"�":3}"#
+}
+
+test "Response.json rejects malformed custom Json output before applying init" {
+    let result = try Response.json(ResponseJsonRaw { text: "{} []" }, ResponseInit { status: 199 })
+    assert result.err() is .Some(.InvalidJson)
+    let invalid = ResponseJsonRaw { text: "\"a\"", invalid_byte: true }
+    assert (try Response.json(invalid)).err() is .Some(.InvalidJson)
+    let text = "a"
+    for _i in 0..10 { text = "${text}${text}" }
+    assert Response.json(text)?.text()? == "\"${text}\""
+    let large = ResponseJsonRaw { text: "\"${text}\"", invalid_byte: true }
+    assert (try Response.json(large)).err() is .Some(.InvalidJson)
+}
+
+@derive(std.Json)
+priv struct WorkerIdentifiers {
+    signed: Vec<i64>,
+    unsigned: Vec<u64>,
+}
+
+test "Worker JSON preserves exact typed identifiers while Fetch uses JavaScript numbers" {
+    let id: i64 = 9007199254740993
+    let request = Request.new_worker("https://example.org/", RequestInit {
+        method: .Some("POST"), body: .Text("9007199254740993"),
+    })?
+    let parsed = request.json<i64>()?
+    assert parsed == id
+    assert Response.json_worker(parsed)?.text()? == "9007199254740993"
+    assert Response.json(parsed)?.text()? == "9007199254740992"
+    let integral: f64 = 1.0
+    assert Response.json_worker(integral)?.text()? == "1.0"
+    assert Response.json(integral)?.text()? == "1"
+    let record = WorkerIdentifiers {
+        signed: [std.i64.MIN, -id, id, std.i64.MAX],
+        unsigned: [0, std.u64.MAX],
+    }
+    let records: Vec<WorkerIdentifiers> = [move record]
+    let response = Response.json_worker(records)?
+    assert response.headers.get("content-type")? == .Some("application/json")
+    assert response.text()? == r#"[{"signed":[-9223372036854775808,-9007199254740993,9007199254740993,9223372036854775807],"unsigned":[0,18446744073709551615]}]"#
+}
+
+test "Worker JSON validates custom writer bytes without parsing numeric tokens as doubles" {
+    let raw = r#"{"nested":[9007199254740993,18446744073709551615,9007199254740993.25,1e999],"text":"9007199254740993"}"#
+    assert Response.json_worker(ResponseJsonRaw { text: raw.clone() })?.text()? == raw
+    let long = "[$raw,$raw,$raw]"
+    assert long.len() > 256
+    assert Response.json_worker(ResponseJsonRaw { text: long.clone() })?.text()? == long
+    for text in [raw, long] {
+        assert (try Response.json_worker(ResponseJsonRaw { text: text.clone(), invalid_byte: true })).err() is .Some(.InvalidJson)
+    }
+    for text in ["", "false true", "[01]", "[1e]", r#"{"a":[1,]}"#, r#"{"k":"\q"}"#] {
+        assert (try Response.json_worker(ResponseJsonRaw { text: text.clone() })).err() is .Some(.InvalidJson)
+    }
+}

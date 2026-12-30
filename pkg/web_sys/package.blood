@@ -1,0 +1,6 @@
+Package {
+    name: "web_api"
+    deps: []
+    caps: []
+    src: "src"
+}

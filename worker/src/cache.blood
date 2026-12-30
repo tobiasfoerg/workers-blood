@@ -1,0 +1,95 @@
+namespace worker
+
+/// A namespace selector. The runtime opens named caches on use.
+pub struct Cache {
+    pub name: Option<str> = .None,
+}
+
+@derive(Copy)
+pub struct CacheQueryOptions {
+    pub ignore_method: bool = false,
+    pub stream_response: bool = false,
+}
+
+/// Key metadata is independent of the request body and its disturbance flag.
+pub struct CacheKey {
+    pub url: str,
+    pub method: str = "GET",
+    pub headers: web_api.Headers = empty_headers(),
+    pub cf: Option<std.json.Value> = .None,
+}
+
+pub trait CacheKeyInput {
+    fn cache_key(value: Self) -> CacheKey
+}
+
+impl CacheKeyInput for str {
+    fn cache_key(value: Self) -> CacheKey { CacheKey { url: value.clone() } }
+}
+
+impl CacheKeyInput for CacheKey {
+    fn cache_key(value: Self) -> CacheKey { value.clone() }
+}
+
+impl CacheKeyInput for Request {
+    fn cache_key(value: Self) -> CacheKey {
+        CacheKey { url: value.inner.url.clone(), method: value.inner.method.clone(),
+            headers: value.inner.headers.clone() }
+    }
+}
+
+pub struct CacheOperation {
+    pub cache: Cache,
+    pub key: CacheKey,
+    pub action: CacheAction,
+}
+
+pub enum CacheAction {
+    Match(CacheQueryOptions),
+    Put(Response),
+    Delete(CacheQueryOptions),
+}
+
+/// Return an HTTP response or yield one native operation with owned state.
+pub enum CacheStep {
+    Reply(Response),
+    Pending(CacheTask),
+}
+
+pub struct CacheTask {
+    pub operation: CacheOperation,
+    pub state: Vec<u8>,
+}
+
+pub fn CacheStep.Run(move operation: CacheOperation, move state: Vec<u8>) -> CacheStep {
+    .Pending(CacheTask { operation: move operation, state: move state })
+}
+
+pub enum CacheResult {
+    Hit(Response),
+    Miss,
+    Put,
+    Deleted(bool),
+    Error(CacheError),
+}
+
+pub enum CacheError {
+    Invalid(str),
+    Host(str),
+    BodyUsed,
+    UnsupportedStream,
+    LimitExceeded,
+}
+
+/// Workers' `cache.match`, named `get` as in workers-rs.
+pub fn Cache.get<K: CacheKeyInput>(cache: Cache, key: K, options: CacheQueryOptions = CacheQueryOptions {}) -> CacheOperation {
+    CacheOperation { cache: cache.clone(), key: key.cache_key(), action: .Match(options) }
+}
+
+pub fn Cache.put<K: CacheKeyInput>(cache: Cache, key: K, move response: Response) -> CacheOperation {
+    CacheOperation { cache: cache.clone(), key: key.cache_key(), action: .Put(move response) }
+}
+
+pub fn Cache.delete<K: CacheKeyInput>(cache: Cache, key: K, options: CacheQueryOptions = CacheQueryOptions {}) -> CacheOperation {
+    CacheOperation { cache: cache.clone(), key: key.cache_key(), action: .Delete(options) }
+}

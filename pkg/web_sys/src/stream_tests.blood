@@ -1,0 +1,220 @@
+namespace web_api
+
+test "tee after cancellation gives two fresh closed branches" {
+    let response = Response.new(.Text("abc"))?
+    let stream = response.text_stream()?
+    stream.cancel()?
+    let (a, b) = stream.tee()
+    assert Response.new(.Stream(move a))?.text()? == ""
+    assert Response.new(.Stream(move b))?.text()? == ""
+}
+
+test "a disturbed local text stream cannot be reused as a BodyInit after release" {
+    let response = Response.new(.Text("abc"))?
+    let (a, b) = response.text_stream()?.tee()
+    let reader = a.get_reader()?
+    assert reader.read() == .Some("abc")
+    reader.release_lock()
+    assert (try Response.new(.Stream(move a))).err() is .Some(.BodyUsed)
+    b.cancel()?
+    assert (try Request.new("https://example.org/", RequestInit {
+        method: .Some("POST"), duplex: .Some(.Half), body: .Stream(move b),
+    })).err() is .Some(.BodyUsed)
+}
+
+test "buffered text streams strip only the initial BOM and decode across chunk boundaries" {
+    let bytes: Vec<u8> = [239, 187, 191]
+    for _i in 3..65535 { bytes.push('a') }
+    for b in std.bytes.of_str("🌍\u{feff}") { bytes.push(b) }
+    bytes.push(226)
+    let response = Response.new(.Bytes(move bytes))?
+    let text = response.text_stream()?
+    assert response.body_used() && response.body().locked()
+    let reader = text.get_reader()?
+    assert text.locked()
+    assert (try text.cancel()) is .Err(.Locked)
+    assert (reader.read() ?? "").len() == 65532
+    reader.release_lock()
+    let (left, right) = text.tee()
+    left.cancel()?
+    let next = right.get_reader()?
+    assert next.read() == .Some("🌍\u{feff}�")
+    assert next.read().is_none()
+    next.release_lock()
+}
+
+test "live incoming stream transfers preserve host source and consume once" {
+    let live = ReadableStream { invocation: 42 }
+    let res = Response.new(.Stream(move live))?
+    assert !res.body.is_null()
+    assert !res.body_used()
+    assert (try res.bytes()).err() is .Some(.LiveBody)
+    assert (try res.array_buffer()).err() is .Some(.LiveBody)
+    assert (try res.text()).err() is .Some(.LiveBody)
+    assert (try res.blob()).err() is .Some(.LiveBody)
+    let err = provide { TestFileClock } { (try res.form_data()).err() }
+    assert err is .Some(.LiveBody)
+    assert (try res.read_json()).err() is .Some(.LiveBody)
+    assert !res.body_used()
+    let stream = res.stream()?
+    assert stream.invocation == 42
+    assert !stream.callback
+    assert !stream.text
+    assert !stream.branched.get()
+    assert res.body_used()
+    assert (try res.stream()).err() is .Some(.Used)
+    assert (try res.text_stream()).err() is .Some(.Used)
+    assert (try res.bytes()).err() is .Some(.Used)
+    assert (try res.try_clone()).err() is .Some(.Used)
+}
+
+test "text_stream decodes host sources, callback output and closed null bodies" {
+    let incoming = ReadableStream { invocation: 42 }
+    let res = Response.new(.Stream(move incoming))?
+    let decoded = res.text_stream()?
+    assert decoded.invocation == 42
+    assert decoded.text
+    assert !decoded.callback
+    assert !decoded.branched.get()
+    assert res.body_used()
+    assert (try res.text_stream()).err() is .Some(.Used)
+
+    let flagged = Response.new(.Stream(move decoded))?
+    assert flagged.stream()?.text
+
+    let generated = Response.new(.Stream(ReadableStream.new([65])))?
+    let callback = generated.text_stream()?
+    assert generated.body_used()
+    assert callback.decode_output
+    assert callback.callback
+    assert callback.invocation == 0
+    assert !callback.text
+    assert callback.state == [65]
+
+    let null = Response.new()?
+    assert (try null.stream()).err() is .Some(.UnsupportedStream)
+    let closed = null.text_stream()?
+    let reader = closed.get_reader()?
+    assert reader.read().is_none()
+    reader.release_lock()
+    assert !null.body_used()
+}
+
+test "tee and try_clone branch live transfers with independent state" {
+    let source = ReadableStream { invocation: 42, text: true }
+    let (left, right) = source.pipe_through([1, 2])?.tee()
+    assert left.invocation == 42
+    assert right.invocation == 42
+    assert left.text && right.text
+    assert left.callback && right.callback
+    assert left.branched.get()
+    assert right.branched.get()
+    assert left.source_id == right.source_id
+    assert left.branch_id != right.branch_id
+    assert left.transform_id != 0 && left.transform_id == right.transform_id
+    left.state.push(9)
+    assert left.state == [1, 2, 9]
+    assert right.state == [1, 2]
+
+    let incoming = ReadableStream { invocation: 42 }
+    let original = Response.new(.Stream(incoming.pipe_through([3, 4])?))?
+    let copy = original.try_clone()?
+    assert !original.body_used()
+    assert !copy.body_used()
+    let left_stream = original.stream()?
+    let right_stream = copy.stream()?
+    assert left_stream.transform_id != 0 && left_stream.transform_id == right_stream.transform_id
+    left_stream.state.push(5)
+    assert right_stream.state == [3, 4]
+    assert left_stream.state == [3, 4, 5]
+    assert left_stream.branched.get()
+    assert right_stream.branched.get()
+    assert left_stream.invocation == 42 && right_stream.invocation == 42
+    assert original.body_used()
+    assert copy.body_used()
+}
+
+test "identical transforms attached independently after tee have different identities" {
+    let source = ReadableStream { invocation: 7, source_id: 3 }
+    let (a, b) = source.tee()
+    let left = a.pipe_through([1, 2])?
+    let right = b.pipe_through([1, 2])?
+    assert left.source_id == right.source_id && left.state == right.state
+    assert left.transform_id != right.transform_id
+    let (first, second) = left.tee()
+    assert first.transform_id == second.transform_id
+    assert first.transform_id != right.transform_id
+}
+
+test "native handoff requires an unchanged live source from the current invocation" {
+    let upload = ReadableStream { invocation: 7 }
+    assert upload.native_source(7) == .Some(0)
+    assert upload.native_source(8).is_none()
+    assert ReadableStream.new().native_source(0).is_none()
+    assert upload.pipe_through()?.native_source(7).is_none()
+    let download = ReadableStream { invocation: 7, source_id: 3 }
+    let response = Response.new(.Stream(move download))?
+    let copy = response.try_clone()?
+    assert response.stream()?.native_source(7).is_none()
+    assert copy.stream()?.native_source(7).is_none()
+    let plain = ReadableStream { invocation: 7, source_id: 5 }
+    let origin = Request.new_worker("https://example.org/", RequestInit {
+        method: .Some("POST"), body: .Stream(move plain),
+    })?
+    let forwarded = Request.new_worker(origin)?
+    assert forwarded.stream()?.native_source(7) == .Some(5)
+    assert (try origin.stream()).err() is .Some(.Used)
+}
+
+test "length declarations follow stream copies and are cleared by output changes" {
+    let generated = ReadableStream.new().with_length(0)
+    let response = Response.new(.Stream(move generated))?
+    assert response.body.stream_length() == .Some(0)
+    let copy = response.try_clone()?
+    assert copy.stream()?.length() == .Some(0)
+    assert response.text_stream()?.length().is_none()
+    let native = ReadableStream { invocation: 1, source_id: 9 }
+    let sized = native.with_length(4294967297)
+    assert sized.length() == .Some(4294967297)
+    let transform = sized.pipe_through()?
+    assert transform.length().is_none()
+    let (a, b) = transform.with_length(123).tee()
+    assert a.length() == .Some(123) && b.length() == .Some(123)
+    assert Response.new()?.body.stream_length().is_none()
+    let raw = Response.new(.Bytes([239, 187, 191, 255, 65]))?
+    assert raw.body.stream_length() == .Some(5)
+    let local = raw.text_stream()?.with_length(999)
+    assert local.length() == .Some(4)
+    let reader = local.get_reader()?
+    assert reader.read() == .Some("�A")
+    reader.release_lock()
+    assert local.length() == .Some(0)
+}
+
+test "pipe_through accepts only one transform and preserves the text decision" {
+    let buffered = Response.new(.Text("local"))?
+    assert (try buffered.text_stream()?.pipe_through()).err() is .Some(.UnsupportedStream)
+    let generated = ReadableStream.new([1])
+    assert (try generated.pipe_through([9])).err() is .Some(.UnsupportedStream)
+    let idle = ReadableStream {}
+    assert (try idle.pipe_through([9])).err() is .Some(.UnsupportedStream)
+
+    let plain = ReadableStream { invocation: 42 }
+    let piped = plain.pipe_through()?
+    assert piped.state.is_empty()
+    assert piped.callback
+    assert !piped.text
+    assert (try piped.pipe_through([9])).err() is .Some(.UnsupportedStream)
+
+    let live = Response.new(.Stream(ReadableStream { invocation: 42 }))?
+    let decoded = live.text_stream()?
+    let filtered = decoded.pipe_through([5])?
+    let body = Response.new(.Stream(move filtered))?
+    let out = body.text_stream()?
+    assert body.body_used()
+    assert out.decode_output
+    assert out.callback
+    assert out.invocation == 42
+    assert out.text
+    assert out.state == [5]
+}

@@ -1,0 +1,88 @@
+namespace web_api
+
+priv fn rejects_atob(input: str) -> bool {
+    (try atob(input)).err() is .Some(.InvalidCharacter)
+}
+
+priv fn rejects_btoa(input: str) -> bool {
+    (try btoa(input)).err() is .Some(.InvalidCharacter)
+}
+
+test "btoa encodes binary strings as bytes rather than UTF-8" {
+    assert btoa("")? == ""
+    assert btoa("f")? == "Zg=="
+    assert btoa("fo")? == "Zm8="
+    assert btoa("foo")? == "Zm9v"
+    assert btoa("foob")? == "Zm9vYg=="
+    assert btoa("fooba")? == "Zm9vYmE="
+    assert btoa("foobar")? == "Zm9vYmFy"
+    assert btoa("é")? == "6Q=="
+    assert btoa("\u{80}")? == "gA=="
+    assert btoa("\u{FF}")? == "/w=="
+    assert btoa("A\u{0}Z")? == "QQBa"
+    assert btoa("\u{0}\u{7f}\u{80}\u{ff}")? == "AH+A/w=="
+}
+
+test "btoa rejects code points above U+00FF and accepts the whole byte range" {
+    assert rejects_btoa("\u{100}")
+    assert rejects_btoa("€")
+    assert rejects_btoa("😀")
+    assert rejects_btoa("a\u{101}b")
+    let binary = std.bytes.Bytes.with_capacity(512)
+    for b in 0..256 {
+        let _ = binary.push_scalar(b.to_u32())
+    }
+    let binary_str = binary.into_str_lossy()
+    let encoded = btoa(binary_str)?
+    assert encoded == "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    assert atob(encoded)? == binary_str
+}
+
+test "atob returns binary strings for bytes outside ASCII" {
+    assert atob("")? == ""
+    assert atob("Zg==")? == "f"
+    assert atob("Zm8=")? == "fo"
+    assert atob("Zm9v")? == "foo"
+    assert atob("Zm9vYmFy")? == "foobar"
+    assert atob("6Q==")? == "é"
+    assert atob("w6k=")? == "\u{C3}\u{A9}"
+    assert atob("gA==")? == "\u{80}"
+    assert atob("/w==")? == "\u{FF}"
+    assert atob("AH+A/w==")? == "\u{0}\u{7f}\u{80}\u{ff}"
+    assert atob("//8=")? == "\u{FF}\u{FF}"
+}
+
+test "atob accepts missing padding and discarded non-zero trailing bits" {
+    assert atob("YQ")? == "a"
+    assert atob("YR")? == "a"
+    assert atob("YR==")? == "a"
+    assert atob("Zh")? == "f"
+    assert atob("Zm9")? == "fo"
+    assert atob("AAA")? == "\u{0}\u{0}"
+    assert atob("AA")? == "\u{0}"
+    assert atob("AAAA")? == "\u{0}\u{0}\u{0}"
+}
+
+test "atob removes only Infra ASCII whitespace" {
+    assert atob(" \t\n\u{C}\r")? == ""
+    assert atob(" \t\n\u{C}\rZ m 9 v \t\n\u{C}\r")? == "foo"
+    assert atob("Y\rQ\t=\n=")? == "a"
+    assert rejects_atob("= = = =\u{C}")
+    assert rejects_atob("\u{B}Zm9v")
+    assert rejects_atob("Zm9v\u{A0}")
+    assert rejects_atob("\u{2003}Zm9v")
+}
+
+test "atob rejects invalid padding, lengths, and characters" {
+    let group = "AAAA"
+    for _i in 0..10 { group = "${group}${group}" }
+    assert rejects_atob("${group}AA!A${group}")
+    for input in [
+        "=", "==", "===", "====", "Zg=", "Zg===", "Zg====", "A", "AAAAA",
+        "YQ=", "YQ=A", "YQ==a", "YQ==Zg==", "AAA==", "AAAA=", "A===",
+        "Zm9v=", "Zm9v==", "Zm9v!", "Zm9v-", "Zm9v_", "Zm9v.", "Zm9v\u{0}",
+        "é", "Zm9v\u{80}", "Zm9\u{FF}v", "Zm9v,", "Zm9v\u{B}",
+    ] {
+        assert rejects_atob(input)
+    }
+}

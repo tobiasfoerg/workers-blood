@@ -1,0 +1,225 @@
+namespace web_api
+
+@budget(max_heap_allocs: 0)
+priv fn borrowed_file_size(form: FormData) -> Option<u64> {
+    let .Some(value) = form.get_view("upload") else { return .None }
+    if value is .File(file) { return .Some(file.size()) }
+    .None
+}
+
+test "borrowed form lookup returns the first matching file without copying bytes" {
+    let form = FormData.new()
+    assert borrowed_file_size(form).is_none()
+    let bytes: Vec<u8> = []
+    for _ in 0..4096 { bytes.push(255) }
+    form.append_file("upload", file_from_mime(move bytes, "sample.bin", "application/octet-stream"))
+    form.append_text("upload", "next")
+    assert borrowed_file_size(form) == .Some(4096)
+    let copy = form.get("upload")
+    form.set_text("upload", "changed")
+    assert borrowed_file_size(form).is_none()
+    let .Some(.File(file)) = copy else {
+        assert false
+        return
+    }
+    assert file.size() == 4096
+}
+
+test "multipart boundary lookalikes in preamble and payload are ordinary data" {
+    let res = Response.new(.Text(
+        "--b --\r\n--b--extra\r\n--b \t\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\none\r\n--b --\r\n--b--extra\r\ntwo\r\n--b-- \t"
+    ), ResponseInit { headers: Headers.new([("Content-Type", "multipart/form-data; boundary=b")])? })?
+    let form = provide { TestFileClock } { res.form_data()? }
+    let .Some(.Text(value)) = form.get("x") else {
+        assert false
+        return
+    }
+    assert value == "one\r\n--b --\r\n--b--extra\r\ntwo"
+}
+
+test "multipart rejects a padded closing lookalike without a real closing delimiter" {
+    let res = Response.new(.Text(
+        "--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\none\r\n--b --\r\ntwo"
+    ), ResponseInit { headers: Headers.new([("Content-Type", "multipart/form-data; boundary=b")])? })?
+    let err = provide { TestFileClock } { (try res.form_data()).err() }
+    assert err is .Some(.InvalidFormData)
+}
+
+test "multipart parser ignores a preamble and epilogue around delimiters" {
+    let body = std.bytes.of_str(
+        "--boundaryX\r\npreamble\r\n--boundary\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--boundary--\r\nepilogue"
+    )
+    let form = provide { TestFileClock } { FormData.parse_multipart(body.view_of(), "boundary")? }
+    assert FormData.keys(form) == ["field"]
+    let .Some(.Text(value)) = FormData.get(form, "field") else {
+        assert false
+        return
+    }
+    assert value == "value"
+    let leading_crlf = std.bytes.of_str(
+        "\r\n--boundary\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\ny\r\n--boundary--\r\n"
+    )
+    let second = provide { TestFileClock } { FormData.parse_multipart(leading_crlf.view_of(), "boundary")? }
+    assert FormData.keys(second) == ["x"]
+    let missing = std.bytes.of_str("preamble without a delimiter")
+    let missing_err = provide { TestFileClock } { (try FormData.parse_multipart(missing.view_of(), "boundary")).err() }
+    assert missing_err is .Some(.Malformed)
+}
+
+test "multipart parser accepts whitespace around Content-Disposition separators" {
+    let body = std.bytes.of_str(
+        "--b\r\nContent-Disposition: form-data \t; name = \"note\"\r\n\r\nhello\r\n--b\r\ncontent-disposition: form-data ; name = \"upload\" ; ignored=\"x\\\"y\" ; filename = \"note.txt\"\r\ncontent-type: Text/Plain; note=\"MiXeD\"\r\n\r\ndata\r\n--b--\r\n"
+    )
+    let form = provide { TestFileClock } { FormData.parse_multipart(body.view_of(), "b")? }
+    assert FormData.keys(form) == ["note", "upload"]
+    let .Some(.Text(note)) = FormData.get(form, "note") else {
+        assert false
+        return
+    }
+    assert note == "hello"
+    let .Some(.File(file)) = FormData.get(form, "upload") else {
+        assert false
+        return
+    }
+    assert file.name == "note.txt"
+    assert file.type_ == "Text/Plain; note=\"MiXeD\""
+    assert file.last_modified == 1736179000123
+    assert file.bytes() == [100, 97, 116, 97]
+}
+
+test "multipart round trip keeps literal backslashes, MIME case and binary bytes" {
+    let form = FormData.new()
+    let file = file_from_mime([0, 255, 13, 10], "dir\\data.bin\\\\", "Application/Octet-Stream; note=MiXeD")
+    file.last_modified = 123
+    form.append_text("field\\part\\", "old")
+    form.append_file("upload\\", move file)
+    form.set_text("field\\part\\", "value")
+    let res = Response.new(.FormData(move form))?
+    let bytes = res.try_clone()?.bytes()?
+    assert bytes_contain_str(bytes.view_of(), "name=\"field\\part\\\"\r\n")
+    assert bytes_contain_str(bytes.view_of(), "name=\"upload\\\"; filename=\"dir\\data.bin\\\\\"\r\n")
+    assert bytes_contain_str(bytes.view_of(), "Content-Type: Application/Octet-Stream; note=MiXeD\r\n")
+    let parsed = provide { TestFileClock } { res.form_data()? }
+    assert parsed.keys() == ["field\\part\\", "upload\\"]
+    let .Some(.Text(text)) = parsed.get("field\\part\\") else {
+        assert false
+        return
+    }
+    assert text == "value"
+    let .Some(.File(parsed_file)) = parsed.get("upload\\") else {
+        assert false
+        return
+    }
+    assert parsed_file.name == "dir\\data.bin\\\\"
+    assert parsed_file.type_ == "Application/Octet-Stream; note=MiXeD"
+    assert parsed_file.last_modified == 1736179000123
+    assert parsed_file.bytes() == [0, 255, 13, 10]
+}
+
+test "FormData filename methods preserve ordering and File metadata" {
+    let form = FormData.new()
+    let original = file_from_mime([255], "original.txt", "text/plain; note=MiXeD")
+    original.last_modified = 123
+    let response = Response.new(.Bytes([0]), ResponseInit {
+        headers: Headers.new([("Content-Type", "multipart/mixed; boundary=MiXeD")])?,
+    })?
+    provide { TestFileClock } {
+        form.append("field", .Text("first"))
+        form.append_blob("blob", response.blob()?, .Some("data.bin"))
+        form.append("field", .Text("duplicate"))
+    }
+    form.append_file("original", original.clone())
+    form.append_file("renamed", original.clone(), .Some("copy.txt"))
+    provide { TestFileClock } {
+        form.set_blob("field", Blob.new([255]), .Some(""))
+        form.set_blob("default", Blob.new([0]))
+    }
+    form.set_file("renamed", move original, .Some("replacement.txt"))
+    assert form.keys() == ["field", "blob", "original", "renamed", "default"]
+    let .Some(.File(replaced)) = form.get("field") else {
+        assert false
+        return
+    }
+    assert replaced.name == ""
+    assert replaced.last_modified == 1736179000123
+    assert replaced.bytes() == [255]
+    let .Some(.File(blob)) = form.get("blob") else {
+        assert false
+        return
+    }
+    assert blob.name == "data.bin"
+    assert blob.type_ == "multipart/mixed;boundary=MiXeD"
+    assert blob.last_modified == 1736179000123
+    let .Some(.File(kept)) = form.get("original") else {
+        assert false
+        return
+    }
+    assert kept.name == "original.txt"
+    assert kept.last_modified == 123
+    let .Some(.File(renamed)) = form.get("renamed") else {
+        assert false
+        return
+    }
+    assert renamed.name == "replacement.txt"
+    assert renamed.type_ == "text/plain; note=MiXeD"
+    assert renamed.last_modified == 123
+    assert renamed.bytes() == [255]
+    let .Some(.File(defaulted)) = form.get("default") else {
+        assert false
+        return
+    }
+    assert defaulted.name == "blob"
+    assert defaulted.last_modified == 1736179000123
+}
+
+test "FormData file renames preserve XHR lastModified without a clock" {
+    let form = FormData.new()
+    let original = file_from_mime([7], "original.txt", "text/plain; note=MiXeD")
+    original.last_modified = 123
+    form.append_file("copy", original.clone(), .Some("copy.txt"))
+    let .Some(.File(appended)) = form.get("copy") else {
+        assert false
+        return
+    }
+    assert appended.name == "copy.txt"
+    assert appended.last_modified == 123
+    form.set_file("copy", original.clone(), .Some("replacement.txt"))
+    form.append_file("default", move original)
+    let .Some(.File(copy)) = form.get("copy") else {
+        assert false
+        return
+    }
+    assert copy.name == "replacement.txt"
+    assert copy.type_ == "text/plain; note=MiXeD"
+    assert copy.last_modified == 123
+    assert copy.bytes() == [7]
+    let .Some(.File(kept)) = form.get("default") else {
+        assert false
+        return
+    }
+    assert kept.name == "original.txt"
+    assert kept.last_modified == 123
+}
+
+test "FormData value append and set stamp Blob conversions from FileClock" {
+    let form = FormData.new()
+    provide { TestFileClock } {
+        form.append("first", .Blob(Blob.new([1])))
+        form.set("second", .Blob(Blob.new([2])))
+        form.set("first", .Blob(Blob.new([3])))
+    }
+    let .Some(.File(first)) = form.get("first") else {
+        assert false
+        return
+    }
+    assert first.name == "blob"
+    assert first.last_modified == 1736179000123
+    assert first.bytes() == [3]
+    let .Some(.File(second)) = form.get("second") else {
+        assert false
+        return
+    }
+    assert second.name == "blob"
+    assert second.last_modified == 1736179000123
+    assert second.bytes() == [2]
+}

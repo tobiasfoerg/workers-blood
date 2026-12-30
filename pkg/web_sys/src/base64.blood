@@ -1,0 +1,49 @@
+namespace web_api
+
+/// Failure raised by the HTML Base64 utility methods.
+@derive(Copy, Eq)
+pub enum Base64Error {
+    InvalidCharacter,
+}
+
+/// HTML `btoa()`: encodes a binary string (code points U+0000..U+00FF) as
+/// forgiving-base64. Characters above U+00FF fail with InvalidCharacter.
+pub fn btoa(data: str) -> str fails { Base64Error } {
+    let bytes = std.bytes.Bytes.with_capacity(data.len())
+    for scalar in data.chars() {
+        if scalar > 0xff { fail .InvalidCharacter }
+        bytes.push_byte(scalar.to_u8())
+    }
+    std.enc.base64_str(bytes.view_of(), .Standard)
+}
+
+/// HTML `atob()`: forgiving-base64 decodes `data` and returns a binary string
+/// whose code points U+0000..U+00FF represent the decoded bytes.
+pub fn atob(data: str) -> str fails { Base64Error } {
+    let clean = std.bytes.Bytes.with_capacity(data.len())
+    let padding: u64 = 0
+    let raw: [u8] = data
+    for b in raw {
+        // Infra ASCII whitespace: TAB, LF, FF, CR and SPACE.
+        if b == '\t' || b == '\n' || b == 12 || b == '\r' || b == ' ' { continue }
+        // The standard library's lenient decoder stops at the first '='.
+        // Enforce Infra's stricter placement rule before passing it the digits.
+        if b == '=' {
+            padding += 1
+            if padding > 2 { fail .InvalidCharacter }
+            continue
+        }
+        if padding != 0 { fail .InvalidCharacter }
+        clean.push_byte(b)
+    }
+    if padding != 0 && (clean.len() + padding) % 4 != 0 { fail .InvalidCharacter }
+    // Validate alphabet and length, ignoring discarded trailing bits.
+    let decoded = std.enc.base64_decode_vec_with(clean.view_of(), .Standard, .Lenient) catch {
+        _ => fail .InvalidCharacter
+    }
+    let out = std.bytes.Bytes.with_capacity(decoded.len() * 2)
+    for b in decoded {
+        let _ = out.push_scalar(b.to_u32())
+    }
+    out.into_str_lossy()
+}

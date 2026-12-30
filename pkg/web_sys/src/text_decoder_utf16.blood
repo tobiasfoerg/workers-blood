@@ -1,0 +1,51 @@
+namespace web_api
+
+@derive(Copy)
+priv struct Utf16State {
+    priv leading_byte: Option<u8> = .None,
+    priv leading_surrogate: Option<u32> = .None,
+}
+
+priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str fails { TextDecoderError } {
+    let big_endian = decoder.encoding_id is .Utf16Be
+    let fatal = decoder.fatal()
+    let keep_bom = decoder.ignore_bom()
+    let output = std.text.with_capacity(input.len())
+    for byte in input {
+        let .Some(first) = decoder.utf16.leading_byte else {
+            decoder.utf16.leading_byte = .Some(byte)
+            continue
+        }
+        decoder.utf16.leading_byte = .None
+        let unit = if big_endian { (first.to_u32() << 8) | byte.to_u32() }
+                   else { (byte.to_u32() << 8) | first.to_u32() }
+        let trailing_surrogate = unit >= 0xdc00 && unit <= 0xdfff
+        if decoder.utf16.leading_surrogate is .Some(leading) {
+            decoder.utf16.leading_surrogate = .None
+            if trailing_surrogate {
+                let scalar = 0x10000 + ((leading - 0xd800) << 10) + (unit - 0xdc00)
+                std.text.push_scalar(mut output, scalar)
+                decoder.bom_seen = true
+                continue
+            }
+            // The current unit still needs to be processed after the error.
+            append_decode_error(mut output, fatal)?
+            decoder.bom_seen = true
+        }
+        if unit >= 0xd800 && unit <= 0xdbff {
+            decoder.utf16.leading_surrogate = .Some(unit)
+            continue
+        }
+        if trailing_surrogate {
+            append_decode_error(mut output, fatal)?
+        } else if unit != 0xfeff || decoder.bom_seen || keep_bom {
+            std.text.push_scalar(mut output, unit)
+        }
+        decoder.bom_seen = true
+    }
+    // A truncated unit and a pending high surrogate together are one error.
+    if !stream && (decoder.utf16.leading_byte.is_some() || decoder.utf16.leading_surrogate.is_some()) {
+        append_decode_error(mut output, fatal)?
+    }
+    output
+}

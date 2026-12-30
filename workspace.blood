@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["workers", "examples/catalog", "tests/bindings"]
+    members: ["worker", "worker_build", "pkg/web_sys", "pkg/tracing", "examples/*"]
 }

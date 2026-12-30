@@ -1,0 +1,33 @@
+namespace web_api
+
+/// Replaces the path, except on URLs with an opaque path.
+pub fn URL.set_pathname(mut url: URL, value: str) {
+    if url.opaque_path() { return }
+
+    let special = url_special(url.inner.scheme)
+    let input = url_strip_tabs(value)
+    if input.is_empty() && !special && url.has_authority() {
+        url.inner.path = ""
+    } else {
+        let base = if url.inner.scheme == "file" { "file://path.invalid/" }
+            else if special { "https://path.invalid/" }
+            else { "path://path.invalid/" }
+        let path = input.replace("?", "%3F").replace("#", "%23")
+        let slash = if path.starts_with("/") || (special && path.starts_with("\\")) { "" } else { "/" }
+        // The leading dot segment forces path parsing even for // or \\ input.
+        // The final delimiter keeps the parser from trimming trailing spaces or controls.
+        let .Ok(parsed) = try std.url.resolve(base, "/.${slash}${path}?") else { return }
+        url.inner.path = parsed.path.clone()
+    }
+    url.refresh()
+}
+
+/// Replaces the fragment; empty input removes it, while `"#"` leaves a bare delimiter.
+pub fn URL.set_hash(mut url: URL, value: str) {
+    if value.is_empty() {
+        url.inner.fragment = .None
+    } else {
+        let start = if value.starts_with("#") { 1 } else { 0 }
+        url.inner.fragment = .Some(encode_url_part(value[start..value.len()], .Fragment))
+    }
+}

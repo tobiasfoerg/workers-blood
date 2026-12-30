@@ -1,0 +1,6 @@
+Package {
+    name: "worker"
+    deps: [Dep { name: "web_api", caps: [] }]
+    caps: []
+    src: "src"
+}

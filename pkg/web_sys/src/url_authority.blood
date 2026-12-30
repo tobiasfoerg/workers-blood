@@ -1,0 +1,142 @@
+namespace web_api
+
+priv fn url_authority_default_port(scheme: str) -> Option<u16> {
+    match scheme {
+        "ftp" => .Some(21),
+        "http" | "ws" => .Some(80),
+        "https" | "wss" => .Some(443),
+        _ => .None,
+    }
+}
+
+/// Changes the scheme within the same special/non-special class.
+pub fn URL.set_protocol(mut url: URL, value: str) {
+    let input = url_strip_tabs(value)
+    if input.is_empty() { return }
+    let scheme_bytes = std.bytes.Bytes.new()
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        if b == ':' { break }
+        if b >= 'A' && b <= 'Z' {
+            scheme_bytes.push_byte(b + 32)
+        } else if b >= 'a' && b <= 'z' {
+            scheme_bytes.push_byte(b)
+        } else if i > 0 && ((b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.') {
+            scheme_bytes.push_byte(b)
+        } else {
+            return
+        }
+    }
+    if scheme_bytes.is_empty() { return }
+    let scheme = scheme_bytes.into_str_lossy()
+    if url_special(scheme) != url_special(url.inner.scheme) { return }
+    if scheme == "file" && (!url.inner.userinfo.is_empty() || url.inner.port.is_some()) { return }
+    if url.inner.scheme == "file" && url.inner.host.is_empty() { return }
+    if url.inner.port == url_authority_default_port(scheme) { url.inner.port = .None }
+    url.inner.scheme = move scheme
+    url.refresh()
+}
+
+priv fn url_authority_can_have_credentials_or_port(url: URL) -> bool {
+    !url.inner.host.is_empty() && url.inner.scheme != "file"
+}
+
+/// Sets the username, percent-encoding it for URL userinfo.
+pub fn URL.set_username(mut url: URL, value: str) {
+    if !url_authority_can_have_credentials_or_port(url) { return }
+    let username = encode_url_part(value, .Userinfo)
+    let password = url.inner.password()
+    url.inner.userinfo = if password.is_empty() { move username } else { "${username}:${password}" }
+    url.refresh()
+}
+
+/// Sets the password, percent-encoding it for URL userinfo.
+pub fn URL.set_password(mut url: URL, value: str) {
+    if !url_authority_can_have_credentials_or_port(url) { return }
+    let password = encode_url_part(value, .Userinfo)
+    let username = url.username()
+    url.inner.userinfo = if password.is_empty() { move username } else { "${username}:${password}" }
+    url.refresh()
+}
+
+// Under a setter state override, parse the initial run of digits only.
+priv fn url_authority_port_prefix(value: str) -> Option<u16> {
+    let port: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b < '0' || b > '9' { break }
+        port = port * 10 + (b - '0').to_u64()
+        if port > 65535 { return .None }
+        i += 1
+    }
+    if i == 0 { .None } else { .Some(port.to_u16()) }
+}
+
+/// Sets a port from its leading decimal digits; an empty input removes it.
+pub fn URL.set_port(mut url: URL, value: str) {
+    if !url_authority_can_have_credentials_or_port(url) { return }
+    if value.is_empty() {
+        url.inner.port = .None
+    } else {
+        let .Some(port) = url_authority_port_prefix(url_strip_tabs(value)) else { return }
+        url.inner.port = if url_authority_default_port(url.inner.scheme) == .Some(port) { .None } else { .Some(port) }
+    }
+    url.refresh()
+}
+
+priv fn url_authority_set_host(mut url: URL, value: str, hostname_only: bool) {
+    if url.opaque_path() { return }
+    let input = url_strip_tabs(value)
+    let special = url_special(url.inner.scheme)
+    let file = url.inner.scheme == "file"
+    let end = input.len()
+    let bracketed = false
+    let has_port = false
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        if b == '/' || b == '?' || b == '#' || (special && b == '\\') {
+            end = i
+            break
+        }
+        if b == '@' { return }
+        if b == ':' && !bracketed {
+            if hostname_only || file || i == 0 { return }
+            end = i
+            has_port = true
+            break
+        }
+        if b == '[' { bracketed = true }
+        if b == ']' { bracketed = false }
+    }
+    if end == 0 {
+        if !file && (special || !url.inner.userinfo.is_empty() || url.inner.port.is_some()) { return }
+        url.inner.host = ""
+    } else {
+        // Isolate the hostname for domain, IP, and opaque host parsing.
+        // Use HTTP for file hosts so that drive letters cannot become paths.
+        let host = input[0..end]
+        let scheme = if special { "http" } else { "x" }
+        let .Ok(parsed) = try parse_url("${scheme}://${host}/") else { return }
+        url.inner.host = if file && parsed.host == "localhost" { "" } else { parsed.host.clone() }
+    }
+    url.authority = true
+    if has_port {
+        // A bad port leaves the old port in place after the host has changed.
+        if url_authority_port_prefix(input[end + 1..input.len()]) is .Some(port) {
+            url.inner.port = if url_authority_default_port(url.inner.scheme) == .Some(port) { .None } else { .Some(port) }
+        }
+    }
+    url.refresh()
+}
+
+/// Sets the host and, if its input includes a valid port, the port.
+/// With no valid port in the input, the existing port is preserved.
+pub fn URL.set_host(mut url: URL, value: str) {
+    url_authority_set_host(mut url, value, false)
+}
+
+/// Sets the host without changing the existing port. A hostname with a port is ignored.
+pub fn URL.set_hostname(mut url: URL, value: str) {
+    url_authority_set_host(mut url, value, true)
+}

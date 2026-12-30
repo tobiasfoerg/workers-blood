@@ -1,0 +1,6 @@
+Package {
+    name: "kv_demo"
+    deps: [Dep { name: "worker", caps: [] }]
+    caps: []
+    src: "src"
+}

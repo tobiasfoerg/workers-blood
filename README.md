@@ -1,39 +1,53 @@
 # workers-blood
 
-> **Experimental · unstable · incomplete · not production-ready.**
-> Native tests and freestanding Wasm builds work. **Live KV and R2 are blocked.**
+Write Cloudflare Workers in Blood. The [SDK](worker/README.md) provides HTTP
+handlers, streaming bodies, Cache, KV, R2 and D1. The [builder](worker_build/README.md)
+compiles the handler to WebAssembly and generates the JavaScript entrypoint
+that connects it to the Workers runtime.
 
-The goal is to make [Cloudflare Workers bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/)
-available through typed [Blood](https://github.com/anomalyco/blood) APIs.
-The [binding inventory](BINDINGS.md) compares coverage with workers-rs.
-The [public SDK](workers/README.md) exposes KV namespaces, R2 buckets and
-Fetch values. Binding calls and tests belong in Blood. This project has no JavaScript adapter.
+## Run locally
 
-## What works today
-
-With Blood 0.0.26 installed, run from the workspace root:
+Use Blood **0.0.26**, a Wasm linker (`wasm-ld`), pnpm **10.34.7** and
+Vite+ (`vp`). From the repository root:
 
 ```sh
-blood test --engine native
-blood run catalog.main
+pnpm install --frozen-lockfile
+vp run basic#dev --port 18929 --inspector-port 18928
 ```
 
-The [catalog](examples/catalog/) reads a synthetic inventory. The
-[shared binding test project](tests/bindings/) exercises KV and R2 validation,
-method dispatch and result handling through native Blood test layers. On macOS,
-compile both examples to freestanding Wasm and run the native suite with:
+Open [the JSON endpoint](http://127.0.0.1:18929/json) or run
+`curl http://127.0.0.1:18929/json` in another terminal. Wrangler builds the
+[basic handler](examples/basic/src/main.blood) automatically. The examples
+use local resources and need no Cloudflare credentials.
+
+## Where to start
+
+- [Basic responses](examples/basic/README.md) and [a caching proxy](examples/proxy/README.md).
+- [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker/TYPES.md).
+- [Portable Web APIs](pkg/web_sys/README.md) and [tracing](pkg/tracing/README.md).
+
+For asynchronous I/O, return a [typed step](worker/HTTP.md) and handle the
+result in `fetch_resume`. Continuation state is limited to 64 KiB. For bodies
+over the 4 MiB buffered limit, use [streaming](worker/STREAMING.md).
+
+## Verify
 
 ```sh
-sh tests/bindings/test.sh --offline
+blood check --offline
+blood lint
+blood test pkg/web_sys --engine native
+blood test pkg/web_sys --engine native --release
+vp run build
 ```
 
-Without `--offline`, the same command also requires live binding coverage
-and exits **2** after the native checks and builds. The pinned workerd
-runtime exposes KV and R2 through JavaScript objects. No direct Blood host ABI
-has been verified. See the [runtime evidence](tests/bindings/#runtime-boundary)
-and coverage ledgers for [KV](tests/bindings/KV.md) and [R2](tests/bindings/R2.md).
+The tests cover the portable package. The build compiles all five Workers;
+use the example guides to exercise runtime bindings locally.
 
 ## License
 
-Original project sources are licensed under [MIT](LICENSE). Dependencies
-retain their own licenses.
+[MIT](LICENSE). Source and redistribution notices accompany the
+[WHATWG labels](pkg/web_sys/src/encoding_labels.blood),
+[single-byte](pkg/web_sys/src/encoding_single_byte_indices.blood) and
+[multibyte indexes](pkg/web_sys/src/encoding_multibyte_indices.blood),
+[Unicode properties](pkg/web_sys/src/url_idna_properties.blood) and
+[adapted Web Platform Tests](pkg/web_sys/src/encoding_wpt_tests.blood).
