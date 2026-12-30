@@ -275,10 +275,11 @@ priv fn extract_mime_value(raw: str) -> Option<ParsedMime> {
     let charset: Option<str> = .None
     let start = 0
     while start < raw.len() {
+        // An empty member cannot change the saved type or charset.
+        if raw.byte(start) == ',' { start += 1; continue }
         let end = header_separator(raw, start, ',')
         let value_start = start
         start = end + 1
-        if end == value_start { continue }
         let .Some(temp) = parse_mime(raw, value_start, end) else { continue }
         if temp.essence == "*/*" { continue }
         let current: Option<str> = .None

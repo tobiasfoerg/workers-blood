@@ -218,6 +218,15 @@ test "blob MIME extraction handles dense delimiters and quotes in a field list" 
     })?
     // The final unterminated quoted span hides the comma before application/xml.
     assert response.blob()?.type_() == "application/something;note=\"café, \\\"x\\\\\";charset=MiXeD"
+
+    let commas = std.text.repeat(",", 4096)
+    let repeated = Response.new(.Empty, ResponseInit {
+        headers: Headers.new([(
+            "Content-Type",
+            "${commas}text/plain;charset=Utf-8${commas}text/plain;note=\"a,,,b\"${commas}",
+        )])?,
+    })?
+    assert repeated.blob()?.type_() == "text/plain;note=\"a,,,b\";charset=Utf-8"
 }
 
 test "discarded MIME parameter values do not allocate their bytes" {
