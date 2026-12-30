@@ -37,6 +37,35 @@ test "query parsing handles empty fields, plus and malformed escapes" {
     assert p.get("beyond") == .Some("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}")
 }
 
+test "query parsing preserves plain UTF-8 and decodes replacement sequences across escapes" {
+    let plain = std.text.repeat("café😀", 2048)
+    let p = URLSearchParams.new("?plain=${plain}&encoded=%EF%BF%BD&truncated=%E2%82+end&raw=�")
+    assert p.entries() == [
+        ("plain", plain.clone()), ("encoded", "�"), ("truncated", "� end"), ("raw", "�"),
+    ]
+}
+
+test "plain query values preserve UTF-8 at the 64-byte decode cutoff" {
+    for len in 63..66 {
+        let ascii = std.text.repeat("x", len)
+        let prefix = std.text.repeat("x", len - 3)
+        let multibyte = "${prefix}€"
+        let p = URLSearchParams.new("?ascii=${ascii}&multibyte=${multibyte}")
+        assert p.get("ascii") == .Some(ascii.clone())
+        assert p.get("multibyte") == .Some(multibyte.clone())
+    }
+}
+
+@budget(max_heap_allocs: 4)
+priv fn parse_short_query(input: str) -> URLSearchParams {
+    URLSearchParams.new(input)
+}
+
+test "short plain query fields stay inline during parsing" {
+    let p = parse_short_query("a=one&b=two&c=three&d=four&e=five&f=six")
+    assert p.entries() == [("a", "one"), ("b", "two"), ("c", "three"), ("d", "four"), ("e", "five"), ("f", "six")]
+}
+
 test "form serialization percent-encodes bytes and round trips" {
     let p = URLSearchParams.new()
     p.append("a b", "~!*'()é😀\u{0}\n%&=+?/:;,[]#")
