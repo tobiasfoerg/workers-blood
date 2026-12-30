@@ -32,18 +32,49 @@ fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { Resp
     }
     let pull = std.json.Pull.new(encoded)
     let .Some(kind) = pull.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
-    let object_bound = if std.bytes.rfind_byte(encoded, '{') is .Some(last) { last + 1 } else { 0 }
-    // Validate once and record only the objects that need reordering or key
-    // normalization. Rendering can then stay local to each such object.
-    let layout = ResponseJsonLayout { object_bound }
-    scan_response_value(mut pull, kind, mut layout) catch { _ => fail .InvalidJson }
+    let out = std.bytes.Bytes.with_capacity(encoded.len())
+    if kind is .Object {
+        write_response_root_object(mut out, encoded, mut pull) catch { _ => fail .InvalidJson }
+    } else {
+        write_response_subtree(mut out, encoded, mut pull, kind) catch { _ => fail .InvalidJson }
+    }
     if !pull.at_end() { fail .InvalidJson }
+    .Some(out.into_vec())
+}
+
+priv fn write_response_subtree(
+    mut out: std.bytes.Bytes, raw: [u8], mut pull: std.json.Pull, kind: std.json.Kind,
+) fails { std.json.Bad, std.Malformed } {
+    let object_bound = if std.bytes.rfind_byte(raw, '{') is .Some(last) { last + 1 } else { 0 }
+    let layout = ResponseJsonLayout { object_bound }
+    if kind is .Array && object_bound > pull.offset() {
+        // Array siblings render in source order. Reuse the layout so many
+        // small fallbacks do not accumulate into a document-wide sort.
+        pull.enter_array()?
+        out.push_byte('[')
+        let first = true
+        while pull.next_elem_kind()? is .Some(item_kind) {
+            if !first { out.push_byte(',') }
+            write_response_item(mut out, raw, mut pull, item_kind, mut layout)?
+            layout.fallback.clear()
+            layout.fields.clear()
+            first = false
+        }
+        out.push_byte(']')
+    } else {
+        write_response_item(mut out, raw, mut pull, kind, mut layout)?
+    }
+}
+
+priv fn write_response_item(
+    mut out: std.bytes.Bytes, raw: [u8], mut pull: std.json.Pull, kind: std.json.Kind,
+    mut layout: ResponseJsonLayout,
+) fails { std.json.Bad, std.Malformed } {
+    let at = pull.offset()
+    scan_response_value(mut pull, kind, mut layout)?
     layout.fallback.sort()
     layout.fields.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
-    let out = std.bytes.Bytes.with_capacity(encoded.len())
-    let at: u64 = 0
-    write_response_value(mut out, encoded, mut at, layout) catch { _ => fail .InvalidJson }
-    .Some(out.into_vec())
+    write_response_value(mut out, raw, mut at, layout)?
 }
 
 @derive(Copy)
@@ -309,7 +340,7 @@ priv fn write_response_string(mut out: std.bytes.Bytes, raw: [u8]) {
 
 priv struct ResponseJsonField {
     key: str,
-    value: u64,
+    value: ResponseJsonSpan,
     index: u64,
 }
 
@@ -378,14 +409,60 @@ priv fn write_response_object_canonical(
     let first = true
     while response_has_item(raw, mut at, '}', first)? {
         let key_raw = response_key(raw, mut at)?
-        let key_text = std.bytes.Bytes.new()
-        write_response_string(mut key_text, key_raw)
-        let key = key_text.into_str_lossy()
-        let index = property_index(key[1..key.len() - 1])
-        fields.push(ResponseJsonField { key: move key, value: at, index })
+        let start = at
         skip_response_field(raw, mut at, layout.fields)?
+        fields.push(response_field(key_raw, ResponseJsonSpan { start, end: at }))
         first = false
     }
+    let order = response_field_order(fields)
+    out.push_byte('{')
+    for i in 0..order.len() {
+        if i > 0 { out.push_byte(',') }
+        let field = fields[order[i].1]
+        out.push_str(field.key)
+        out.push_byte(':')
+        let value_at = field.value.start
+        write_response_value(mut out, raw, mut value_at, layout)?
+    }
+    out.push_byte('}')
+}
+
+priv fn write_response_root_object(
+    mut out: std.bytes.Bytes, raw: [u8], mut pull: std.json.Pull,
+) fails { std.json.Bad, std.Malformed } {
+    pull.enter_object()?
+    let fields: Vec<ResponseJsonField> = []
+    while pull.next_field_key()? is .Some(key) {
+        let field = response_field(key, ResponseJsonSpan { start: pull.offset() })
+        // Validate every value, including ones a later key may overwrite.
+        pull.skip_value()?
+        field.value.end = pull.offset()
+        fields.push(move field)
+    }
+    let order = response_field_order(fields)
+    out.push_byte('{')
+    for i in 0..order.len() {
+        if i > 0 { out.push_byte(',') }
+        let field = fields[order[i].1]
+        out.push_str(field.key)
+        out.push_byte(':')
+        let value = raw[field.value.start..field.value.end]
+        let child = std.json.Pull.new(value)
+        let .Some(kind) = child.next_doc()? else { fail std.Malformed { at: field.value.start } }
+        write_response_subtree(mut out, value, mut child, kind)?
+    }
+    out.push_byte('}')
+}
+
+priv fn response_field(key_raw: [u8], value: ResponseJsonSpan) -> ResponseJsonField {
+    let key_text = std.bytes.Bytes.new()
+    write_response_string(mut key_text, key_raw)
+    let key = key_text.into_str_lossy()
+    let index = property_index(key[1..key.len() - 1])
+    ResponseJsonField { key: move key, value, index }
+}
+
+priv fn response_field_order(fields: Vec<ResponseJsonField>) -> Vec<(u64, u64)> {
     // Group duplicate keys without hashing caller-controlled names. As when
     // parsing a JS object, the last value keeps the first key's position.
     let order: Vec<u64> = Vec.with_capacity(fields.len())
@@ -407,14 +484,5 @@ priv fn write_response_object_canonical(
         let bi = fields[b.0].index
         if ai == bi { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(ai, bi) }
     }
-    out.push_byte('{')
-    for i in 0..unique.len() {
-        if i > 0 { out.push_byte(',') }
-        let field = fields[unique[i].1]
-        out.push_str(field.key)
-        out.push_byte(':')
-        let value_at = field.value
-        write_response_value(mut out, raw, mut value_at, layout)?
-    }
-    out.push_byte('}')
+    unique
 }

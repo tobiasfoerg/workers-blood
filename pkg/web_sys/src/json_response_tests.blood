@@ -215,12 +215,29 @@ test "Response.json root grouping preserves escaped, index, duplicate, and mixed
     assert Response.json_worker(raw)?.text()? == raw.text
 }
 
-test "Response.json discards a duplicate root payload without per-object allocations" {
-    let rows = eligible_long_key_rows(16)
+test "Response.json discards fallback rows in a duplicate root payload without per-object allocations" {
+    let rows = "["
+    for i in 0..1024 {
+        if i > 0 { rows.push(",") }
+        rows.push(r#"{"a":[],"a":[]}"#)
+    }
+    rows.push("]")
     let text = "{\"payload\":$rows,\"other\":1,\"payload\":0}"
     let raw = ResponseJsonRaw { text: text.clone() }
     render_with_budget(raw)?
     assert Response.json(raw)?.text()? == r#"{"payload":0,"other":1}"#
+}
+
+test "Response.json validates escapes in overwritten root values" {
+    for text in [
+        r#"{"payload":"\q","payload":0}"#,
+        r#"{"payload":[{"a":"\u12g4"}],"payload":0}"#,
+        r#"{"payload":[{"\u123":[]}],"payload":0}"#,
+    ] {
+        assert (try Response.json(ResponseJsonRaw { text: text.clone() })).err() is .Some(.InvalidJson)
+    }
+    let text = r#"{"payload":[{"a":"\udfff"}],"payload":0}"#
+    assert Response.json(ResponseJsonRaw { text })?.text()? == r#"{"payload":0}"#
 }
 
 test "Response.json preserves property order through nested fallbacks" {
