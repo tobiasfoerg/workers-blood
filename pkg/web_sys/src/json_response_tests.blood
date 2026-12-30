@@ -133,3 +133,86 @@ test "Worker JSON validates custom writer bytes without parsing numeric tokens a
         assert (try Response.json_worker(ResponseJsonRaw { text: text.clone() })).err() is .Some(.InvalidJson)
     }
 }
+
+test "Response.json preserves escapes across UTF-8 and EOF boundaries" {
+    let roundtrip = [
+        "\"\"", "\"a\"", "\"é\"", "\"漢\"", "\"𝌆\"",
+        r#""\n""#, r#""\na""#, r#""a\\""#, r#""\n漢""#, r#""é\n""#, r#""漢\n""#,
+    ]
+    for text in roundtrip {
+        assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == text
+    }
+    let long = ""
+    for _ in 0..130 { long.push("漢") }
+    let raw = "\"\\n${long}\\uDF06\\uDEAD\\uD834\\u001F\\/\\\"\\\\é\""
+    let want = "\"\\n${long}\\udf06\\udead\\ud834\\u001f/\\\"\\\\é\""
+    assert Response.json(ResponseJsonRaw { text: raw })?.text()? == want
+    assert Response.json(ResponseJsonRaw { text: r#""\uD834\uDF06""# })?.text()? == "\"𝌆\""
+    assert Response.json(ResponseJsonRaw { text: r#""\u0041""# })?.text()? == "\"A\""
+    let del_bytes = std.bytes.Bytes.new()
+    del_bytes.push_byte('"')
+    del_bytes.push_byte(127)
+    del_bytes.push_byte('"')
+    let del = del_bytes.to_str()?
+    assert Response.json(ResponseJsonRaw { text: r#""\u007F""# })?.text()? == del
+    assert Response.json(ResponseJsonRaw { text: del.clone() })?.text()? == del
+    let sep_bytes = std.bytes.Bytes.new()
+    sep_bytes.push_byte('"')
+    sep_bytes.push_bytes(b"\xe2\x80\xa8")
+    sep_bytes.push_byte('"')
+    let sep = sep_bytes.to_str()?
+    assert Response.json(ResponseJsonRaw { text: r#""\u2028""# })?.text()? == sep
+    assert Response.json(ResponseJsonRaw { text: sep.clone() })?.text()? == sep
+}
+
+test "Response.json canonicalizes long Unicode and escaped object keys" {
+    let key = ""
+    for _ in 0..130 { key.push("漢") }
+    let raw = "{\"${key}\\n\\uDFFF\\u0041\":\"v\"}"
+    let want = "{\"${key}\\n\\udfffA\":\"v\"}"
+    assert Response.json(ResponseJsonRaw { text: raw })?.text()? == want
+}
+
+test "Response.json copies unescaped strings across the fast-path threshold" {
+    let lengths: Vec<u64> = [31, 32, 33]
+    for len in lengths {
+        let text = ""
+        for _ in 0..len { text.push("a") }
+        assert Response.json(text.clone())?.text()? == "\"${text}\""
+        assert Response.json(ResponseJsonRaw { text: "\"${text}\"" })?.text()? == "\"${text}\""
+    }
+    let ascii = ""
+    for _ in 0..257 { ascii.push("a") }
+    assert Response.json(ascii.clone())?.text()? == "\"${ascii}\""
+    assert Response.json(ResponseJsonRaw { text: "\"${ascii}\"" })?.text()? == "\"${ascii}\""
+    let unicode = ""
+    for _ in 0..64 { unicode.push("é漢𝌆") }
+    assert Response.json(unicode.clone())?.text()? == "\"${unicode}\""
+    assert Response.json(ResponseJsonRaw { text: "\"${unicode}\"" })?.text()? == "\"${unicode}\""
+    let del_bytes = std.bytes.Bytes.new()
+    for _ in 0..31 { del_bytes.push_byte('a') }
+    del_bytes.push_byte(127)
+    for _ in 0..31 { del_bytes.push_byte('b') }
+    let del = del_bytes.to_str()?
+    let del_doc = "\"${del}\""
+    assert Response.json(del.clone())?.text()? == del_doc
+    assert Response.json(ResponseJsonRaw { text: del_doc.clone() })?.text()? == del_doc
+}
+
+test "Response.json preserves escapes at block boundaries and near EOF" {
+    let offsets: Vec<u64> = [0, 15, 16, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 130, 200, 258]
+    let total: u64 = 260
+    for at in offsets {
+        let raw = "\""
+        for _ in 0..at { raw.push("a") }
+        raw.push("\\n")
+        for _ in 0..(total - at - 2) { raw.push("b") }
+        raw.push("\"")
+        assert Response.json(ResponseJsonRaw { text: raw.clone() })?.text()? == raw
+        let typed = ""
+        for _ in 0..at { typed.push("a") }
+        typed.push("\n")
+        for _ in 0..(total - at - 2) { typed.push("b") }
+        assert Response.json(typed)?.text()? == raw
+    }
+}

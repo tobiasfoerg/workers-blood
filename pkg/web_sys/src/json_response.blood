@@ -107,6 +107,18 @@ priv fn write_response_number(mut out: std.bytes.Bytes, number: f64) {
 // surrogate escapes from custom Json encoders without turning them into U+FFFD.
 priv fn write_response_string(mut out: std.bytes.Bytes, raw: [u8]) {
     out.push_byte('"')
+    // raw is validated JSON string content: bytes before any backslash are
+    // literal, and escapes begin only at '\\'. For strings of at least 32 bytes,
+    // one byte search lets an entirely unescaped string copy at once; shorter
+    // strings retain the scalar loop to avoid paying for a scan.
+    if raw.len >= 32u64 {
+        let first = std.bytes.find_byte(raw, 0u64, raw.len, '\\')
+        if first == raw.len {
+            out.push_bytes(raw)
+            out.push_byte('"')
+            return
+        }
+    }
     let i: u64 = 0
     while i < raw.len {
         let byte = raw[i]
