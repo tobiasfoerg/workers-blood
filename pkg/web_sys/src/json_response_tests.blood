@@ -467,3 +467,36 @@ test "Response.json handles sparse string arrays with late escapes and mixed ele
         assert Response.json_worker(ResponseJsonRaw { text: mixed.clone() })?.text()? == mixed
     }
 }
+
+test "Response.json bounds string runs where the two scans meet" {
+    let prefix = "["
+    let suffix = ""
+    for _ in 0..34 {
+        prefix.push("\"head\",")
+        suffix.push(",\"tail\"")
+    }
+    for width in [31u64, 32, 33, 64, 90] {
+        let label = ""
+        for _ in 0..width { label.push("x") }
+        let pad = ""
+        for _ in 0..32 {
+            let text = "$prefix\"$pad\",\"$label\"$suffix]"
+            assert checked_document(text, false)?.is_none() == (width <= 32)
+            assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == text
+            pad.push("y")
+        }
+    }
+}
+
+test "Response.json falls back for late outliers before a long compact suffix" {
+    let prefix = "["
+    let suffix = ""
+    for _ in 0..256 { prefix.push("\"head\",") }
+    for _ in 0..128 { suffix.push(",\"tail\"") }
+    let escaped = "$prefix\"\\u0041\"$suffix]"
+    let mixed = "$prefix{\"z\":-0,\"2\":null},1e+1,[true]$suffix]"
+    assert Response.json(ResponseJsonRaw { text: escaped.clone() })?.text()? == "$prefix\"A\"$suffix]"
+    assert Response.json(ResponseJsonRaw { text: mixed.clone() })?.text()? == "$prefix{\"2\":null,\"z\":0},10,[true]$suffix]"
+    assert Response.json_worker(ResponseJsonRaw { text: escaped.clone() })?.text()? == escaped
+    assert Response.json_worker(ResponseJsonRaw { text: mixed.clone() })?.text()? == mixed
+}
