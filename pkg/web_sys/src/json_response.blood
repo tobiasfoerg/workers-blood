@@ -58,10 +58,11 @@ priv fn streamable_value(
             pull.enter_object()?
             let keys: [u64; 16] = [0u64; 16]
             let count: u64 = 0
+            let last_index: u64 = 0
+            let has_index = false
+            let ordinary_seen = false
             while pull.next_field_key()? is .Some(key) {
-                if count == keys.len() ||
-                    (key.len > 0 && key[0] >= '0' && key[0] <= '9') ||
-                    std.json.find_escape(key, 0) != key.len {
+                if count == keys.len() || std.json.find_escape(key, 0) != key.len {
                     return false
                 }
                 // The hash is only a negative filter: equal hashes choose the
@@ -73,6 +74,14 @@ priv fn streamable_value(
                 }
                 keys[count] = key_hash
                 count += 1
+                let index = property_index(key)
+                if index == 4294967295u64 {
+                    ordinary_seen = true
+                } else {
+                    if ordinary_seen || (has_index && index <= last_index) { return false }
+                    last_index = index
+                    has_index = true
+                }
                 let value_kind = pull.peek_kind()?
                 if !streamable_value(mut pull, value_kind, last_brace)? { return false }
             }
@@ -267,22 +276,22 @@ priv struct ResponseJsonField {
 }
 
 // The sentinel 2^32 - 1 cannot be an ECMAScript array index.
-fn property_index(key: str) -> u64 {
+fn property_index(key: [u8]) -> u64 {
     let not_index: u64 = 4294967295
-    let len = key.len()
-    if len == 0 || len > 10 || (len > 1 && key.byte(0) == '0') { return not_index }
+    let len = key.len
+    if len == 0 || len > 10 || (len > 1 && key[0] == '0') { return not_index }
     let index: u64 = 0
     for i in 0..len {
-        let byte = key.byte(i)
+        let byte = key[i]
         if byte < '0' || byte > '9' { return not_index }
         index = index * 10 + (byte - '0').to_u64()
     }
     std.num.min(index, not_index)
 }
 
-// Stream small ordinary objects in insertion order without rescanning nested
-// values. Wider objects, array-index keys, escapes and duplicate keys are
-// routed by the eligibility pass to the general Cursor canonicalizer.
+// Stream small objects already in JavaScript property order. Wider objects,
+// out-of-order indices, escaped keys and possible duplicates use the Cursor
+// canonicalizer.
 priv fn write_response_object(mut out: std.bytes.Bytes, mut pull: std.json.Pull)
     fails { std.json.Bad, std.Malformed } {
     pull.enter_object()?
