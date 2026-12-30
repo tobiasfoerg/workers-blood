@@ -222,6 +222,33 @@ test "East Asian decoder error recovery and supplementary output at every split"
     check_multibyte_splits("euc-kr", [0x81, 0x41, 0x81, 0x40, 0x81], "갂�@�")?
 }
 
+test "legacy multibyte decoders keep dense text intact across ASCII and split trails" {
+    for (label, pair, expected) in [
+        ("gbk", b"\x81\x40", "丂"),
+        ("gb18030", b"\x81\x40", "丂"),
+        ("big5", b"\xa4\x40", "一"),
+        ("euc-jp", b"\xa4\xa2", "あ"),
+        ("shift_jis", b"\x81\x40", "\u{3000}"),
+        ("euc-kr", b"\x81\x41", "갂"),
+    ] {
+        let input = std.bytes.Bytes.with_capacity(1024)
+        let output = std.text.with_capacity(1536)
+        for _ in 0..512 {
+            input.push_bytes(pair)
+            output.push(expected)
+        }
+        let decoder = TextDecoder.new(label, TextDecoderOptions { fatal: true })?
+        assert decoder.decode(input)? == output
+        assert decoder.decode(input.view_of()[0..1023], true)? == output[0..1533]
+
+        let tail = std.bytes.Bytes.new()
+        tail.push_byte(pair[1])
+        tail.push_str("abc")
+        assert decoder.decode(tail, true)? == "${expected}abc"
+        assert decoder.decode(b"def")? == "def"
+    }
+}
+
 priv fn check_fatal_multibyte_reset(label: str, pending: [u8]) fails { TextDecoderError } {
     let decoder = TextDecoder.new(label, TextDecoderOptions { fatal: true })?
     assert decoder.decode(pending, true)? == ""

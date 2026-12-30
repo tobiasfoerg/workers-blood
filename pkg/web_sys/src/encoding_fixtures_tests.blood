@@ -4,18 +4,31 @@ namespace web_api
 // https://encoding.spec.whatwg.org/commit-snapshots/12e5ae955f719d0cbb597547af9e1c68b28db923/#names-and-labels
 // See encoding_labels.blood for the WHATWG copyright and license.
 priv fn check_label_fixture(canonical: str, aliases: str) fails { TextDecoderError } {
+    let ascii = ""
+    let input: [u8; 130] = [0xff; 130]
+    for i in 0..128 {
+        input[i + 1] = i.to_u8()
+        std.text.push_byte(mut ascii, i.to_u8())
+    }
     for alias in aliases.split(" ") {
         let .Some(encoding) = encoding_for_label(alias) else { fail .UnsupportedEncoding }
         assert encoding_name(encoding) == canonical
         if canonical == "replacement" {
             assert (try TextDecoder.new(alias)).err() is .Some(.UnsupportedEncoding)
         } else {
-            assert TextDecoder.new(alias)?.encoding() == canonical
+            let decoder = TextDecoder.new(alias, TextDecoderOptions { fatal: true })?
+            assert decoder.encoding() == canonical
+            if !(encoding is .Utf8 | .Utf16Le | .Utf16Be | .Iso2022Jp) {
+                assert decoder.decode(input[1..129])? == ascii
+                assert decoder.decode(input[1..64], true)? == ascii[0..63]
+                assert decoder.decode(input[64..129], true)? == ascii[63..128]
+                assert decoder.decode()? == ""
+            }
         }
     }
 }
 
-test "all 228 WHATWG labels resolve to their canonical encoding" {
+test "all 228 WHATWG labels resolve and ASCII-compatible legacy labels preserve ASCII" {
     check_label_fixture("utf-8", "unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8")?
     check_label_fixture("ibm866", "866 cp866 csibm866 ibm866")?
     check_label_fixture("iso-8859-2", "csisolatin2 iso-8859-2 iso-ir-101 iso8859-2 iso88592 iso_8859-2 iso_8859-2:1987 l2 latin2")?
