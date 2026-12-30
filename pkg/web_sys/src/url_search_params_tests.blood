@@ -66,6 +66,13 @@ test "short plain query fields stay inline during parsing" {
     assert p.entries() == [("a", "one"), ("b", "two"), ("c", "three"), ("d", "four"), ("e", "five"), ("f", "six")]
 }
 
+test "short escaped query fields avoid per-field temporary allocations" {
+    let p = parse_short_query("a=one+two&b=%2B%25&c=%C3%A9&d=%FF&e=%2&f=%GG")
+    assert p.entries() == [
+        ("a", "one two"), ("b", "+%"), ("c", "é"), ("d", "�"), ("e", "%2"), ("f", "%GG"),
+    ]
+}
+
 test "form serialization percent-encodes bytes and round trips" {
     let p = URLSearchParams.new()
     p.append("a b", "~!*'()é😀\u{0}\n%&=+?/:;,[]#")
