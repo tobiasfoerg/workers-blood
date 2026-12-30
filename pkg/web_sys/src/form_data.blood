@@ -17,6 +17,7 @@ priv struct FormEntry {
 /// Ordered, repeatable name/value entries as defined by Fetch `FormData`.
 pub struct FormData {
     priv entries: Vec<FormEntry>,
+    priv replacements: FieldIndex = FieldIndex {},
 }
 
 @derive(Copy)
@@ -57,22 +58,41 @@ priv fn entry_value(move value: FormValue) -> FormValue needs { FileClock } {
 }
 
 priv fn FormData.append_entry(mut f: FormData, name: str, move value: FormValue) {
+    f.replacements.reset()
     f.entries.push(FormEntry { name: name.clone(), value: move value })
 }
 
 priv fn FormData.set_entry(mut f: FormData, name: str, move value: FormValue) {
-    let first: Option<u64> = .None
-    let index: u64 = 0
-    f.entries.retain { entry =>
-        let keep = entry.name != name || first.is_none()
-        if entry.name == name && first.is_none() { first = .Some(index) }
-        index += 1
-        keep
+    let length = f.entries.len()
+    let hit = f.replacements.lookup(name) { i => f.entries[i].name == name }
+    if hit < FIELD_INDEX_SCAN {
+        f.entries[hit].value = move value
+        return
     }
-    if first is .Some(i) {
-        f.entries[i].value = move value
-    } else {
-        f.append_entry(name, move value)
+    if hit == FIELD_INDEX_SCAN {
+        let first = length
+        let index: u64 = 0
+        f.entries.retain { entry =>
+            let at = index
+            index += 1
+            if entry.name != name { true }
+            else if first == length { first = at; true }
+            else { false }
+        }
+        if first != length {
+            f.entries[first].value = move value
+            if f.entries.len() != length {
+                f.replacements.reset()
+            } else if f.replacements.start(length, name) {
+                for i in 0..length { f.replacements.add(i, f.entries[i].name) }
+            }
+            return
+        }
+    }
+
+    f.entries.push(FormEntry { name: name.clone(), value: move value })
+    if f.replacements.insert(length, name) {
+        for i in 0..f.entries.len() { f.replacements.add(i, f.entries[i].name) }
     }
 }
 
@@ -123,7 +143,24 @@ pub fn FormData.get_all(f: FormData, name: str) -> Vec<FormValue> {
 }
 
 pub fn FormData.delete(mut f: FormData, name: str) {
-    f.entries.retain { entry => entry.name != name }
+    let length = f.entries.len()
+    let first = f.entries.find_index { entry => entry.name == name }
+    let .Some(start) = first else { return }
+
+    // The first match creates a gap. Leave the prefix alone and move the
+    // surviving entries through one mutable tail slice.
+    let kept: u64 = 0
+    {
+        let tail = f.entries.items.slice_mut(start, length)
+        for i in 1..length - start {
+            if tail[i].name != name {
+                std.slice.swap(mut tail, kept, i)
+                kept += 1
+            }
+        }
+    }
+    f.entries.truncate(start + kept)
+    f.replacements.reset()
 }
 
 /// Replace the first entry with this name and remove its duplicates, or append.
