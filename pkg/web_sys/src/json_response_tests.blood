@@ -390,3 +390,57 @@ test "Response.json preserves escapes at block boundaries and near EOF" {
         assert Response.json(typed)?.text()? == raw
     }
 }
+
+test "Response.json validates compact string arrays across every SIMD boundary" {
+    let payload = ""
+    let tail = ""
+    for _ in 0..224 { payload.push("x") }
+    for _ in 0..31 { tail.push("y") }
+    for _ in 0..64 {
+        let text = "[\"$payload\",\"\",\"é漢𝌆,{}[]\",\"\"]"
+        let raw = ResponseJsonRaw { text: text.clone() }
+        assert Response.json(raw)?.text()? == text
+        assert Response.json_worker(raw)?.text()? == text
+
+        for suffix in [r#"","",]"#, r#"" "x"]"#, r#"",""x"]"#, r#"",,"x"]"#,
+            r#"","x" ] []"#, "\t\"]", r#"","\q"]"#, r#"","x]"#] {
+            let invalid = ResponseJsonRaw { text: "[\"$payload$suffix" }
+            assert (try Response.json(invalid)).err() is .Some(.InvalidJson)
+            assert (try Response.json_worker(invalid)).err() is .Some(.InvalidJson)
+        }
+        let joined = "[\"$payload\",\"$tail\"]"
+        assert Response.json(ResponseJsonRaw { text: joined.clone() })?.text()? == joined
+        let missing_comma = ResponseJsonRaw { text: "[\"$payload\"\"$tail\"]" }
+        assert (try Response.json(missing_comma)).err() is .Some(.InvalidJson)
+        payload.push("x")
+        tail.push("y")
+    }
+}
+
+test "Response.json preserves typed string lists and canonicalizes ineligible custom arrays" {
+    let values: Vec<str> = []
+    let compact = "["
+    for i in 0..64 {
+        if i > 0 { compact.push(",") }
+        values.push("é漢𝌆,{}[] $i")
+        compact.push("\"é漢𝌆,{}[] $i\"")
+    }
+    let result = "$compact]"
+    assert Response.json(values)?.text()? == result
+    assert Response.json_worker(values)?.text()? == result
+
+    let spaced = "$compact, \" padded \"]"
+    let escaped = "$compact, \"\\u0041\\/\\uDEAD\"]"
+    let mixed = "$compact,{\"z\":-0,\"2\":1},null]"
+    assert Response.json(ResponseJsonRaw { text: spaced.clone() })?.text()? == "$compact,\" padded \"]"
+    assert Response.json(ResponseJsonRaw { text: escaped.clone() })?.text()? == "$compact,\"A/\\udead\"]"
+    assert Response.json(ResponseJsonRaw { text: mixed.clone() })?.text()? == "$compact,{\"2\":1,\"z\":0},null]"
+    for text in [spaced, escaped, mixed] {
+        let raw = ResponseJsonRaw { text: text.clone() }
+        assert Response.json_worker(raw)?.text()? == text
+    }
+
+    let invalid_utf8 = ResponseJsonRaw { text: result, invalid_byte: true }
+    assert (try Response.json(invalid_utf8)).err() is .Some(.InvalidJson)
+    assert (try Response.json_worker(invalid_utf8)).err() is .Some(.InvalidJson)
+}
