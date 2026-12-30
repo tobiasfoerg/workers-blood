@@ -34,15 +34,18 @@ pub struct BufferedBody {
     priv from_stream: bool = false,
 }
 
+priv const TEXT_BODY_MIN_REUSE_SIZE: u64 = 4096
 priv const TEXT_BODY_MAX_SLACK: u64 = 4096
 
 priv fn text_body_bytes(move text: str) -> Vec<u8> {
-    // Keep the existing copy for small bodies, including small texts built in
-    // a large reserved string. Only larger bodies benefit from buffer reuse.
-    if text.len() < TEXT_BODY_MAX_SLACK { return std.bytes.of_str(text) }
+    let len = text.len()
+    // Keep small text bodies compact without inspecting their capacity.
+    if len < TEXT_BODY_MIN_REUSE_SIZE { return std.bytes.of_str(text) }
     let bytes = std.text.into_bytes(move text).into_vec()
-    // Don't retain an oversized string allocation for the life of the body.
-    if bytes.cap() - bytes.len() > TEXT_BODY_MAX_SLACK { return bytes.view_of().to_vec() }
+    // Reuse at most 1/32 of the payload in spare capacity, up to 4 KiB.
+    // A flat 4 KiB allowance alone could double the storage for a 4 KiB body.
+    let slack_limit = std.num.min(len / 32, TEXT_BODY_MAX_SLACK)
+    if bytes.cap() - len > slack_limit { return bytes.view_of().to_vec() }
     move bytes
 }
 

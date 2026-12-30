@@ -105,8 +105,9 @@ test "owned text bodies preserve UTF-8, NUL, BOM and consumption" {
 }
 
 test "text bodies do not retain oversized reserved string buffers" {
-    for len in [13u64, 8192] {
-        let value = std.text.with_capacity(128 * 1024)
+    let large_reserve: u64 = 128 * 1024
+    for (len, reserved) in [(13u64, large_reserve), (4096, 8192), (8192, large_reserve)] {
+        let value = std.text.with_capacity(reserved)
         value.push(std.text.repeat("x", len))
         let expected = std.bytes.of_str(value)
         let request = Request.new("https://example.org/", RequestInit {
@@ -116,12 +117,53 @@ test "text bodies do not retain oversized reserved string buffers" {
         })?
         assert request.headers.get("content-type")? == .Some("application/custom")
         if request.body.data is .Some(stored) {
-            assert stored.cap() < 128 * 1024
+            assert stored.cap() < reserved
         } else {
             assert false
         }
         assert request.bytes()? == expected
         assert request.body_used()
+    }
+}
+
+test "prepared large text response fits the constructor allocation budget" {
+    let value = std.text.repeat("x", 1024 * 1024)
+    let expected = std.bytes.of_str(value)
+    let before_allocs = std.perf.heap_allocs()
+    let before_bytes = std.perf.heap_bytes()
+    let response = Response.new(.Text(move value))?
+    // The VM copies string backing storage; this budget is for native reuse.
+    if std.perf.steps() == 0 {
+        assert std.perf.heap_allocs() - before_allocs <= 1
+        assert std.perf.heap_bytes() - before_bytes <= 1024
+    }
+    assert response.bytes()? == expected
+}
+
+test "text body reuse respects the size cutoff and both slack limits" {
+    for (len, reserved, copies) in [
+        (4095u64, 4095u64, true),
+        (4096, 4096, false),
+        (4097, 4097, false),
+        // The 8 KiB block leaves 249 or 248 spare bytes, around len / 32.
+        (7943, 8192, true),
+        (7944, 8192, false),
+        // The 256 KiB block leaves 4097 or 4096 spare bytes.
+        (258047, 262144, true),
+        (258048, 262144, false),
+    ] {
+        let value = std.text.repeat("x", reserved)
+        if reserved > len {
+            std.text.clear(mut value)
+            value.push(std.text.repeat("x", len))
+        }
+        let expected = std.bytes.of_str(value)
+        let before = std.perf.heap_bytes()
+        let (body, _) = extract(.Text(move value))
+        if std.perf.steps() == 0 {
+            assert (std.perf.heap_bytes() - before >= len) == copies
+        }
+        assert body.buffer().to_vec() == expected
     }
 }
 
