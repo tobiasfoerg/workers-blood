@@ -49,7 +49,7 @@ priv fn Utf16Ascii.narrow(ascii: Utf16Ascii, first: simd<u8, 16>, second: simd<u
 // containing a non-ASCII unit. Batch writes through a fixed-size stack buffer
 // to avoid temporary heap allocations.
 priv fn append_utf16_ascii(
-    mut output: std.bytes.Bytes, input: [u8], start: u64, ascii: Utf16Ascii,
+    mut output: std.text.Builder, input: [u8], start: u64, ascii: Utf16Ascii,
 ) -> u64 {
     let scratch: [u8; 512] = [0; 512]
     let at = start
@@ -62,23 +62,44 @@ priv fn append_utf16_ascii(
         used += 16
         at += 32
         if used == scratch.len() {
-            output.push_bytes(scratch)
+            let appended = try output.push_utf8(scratch)
+            assert appended.is_ok()
             used = 0
         }
     }
-    if used != 0 { output.push_bytes(scratch[0..used]) }
+    if used != 0 {
+        let appended = try output.push_utf8(scratch[0..used])
+        assert appended.is_ok()
+    }
     at - start
 }
 
-priv fn append_utf16_error(mut output: std.bytes.Bytes, fatal: bool) fails { TextDecoderError } {
+@inline(always)
+priv fn append_utf16_error(mut output: std.text.Builder, fatal: bool) fails { TextDecoderError } {
     if fatal { fail .InvalidData }
     output.push_str("�")
+}
+
+priv fn utf16_output_capacity(n: u64) -> u64 {
+    // Keep small reservations in the allocator's size classes. Round larger
+    // reservations like str so slight expansion doesn't immediately double
+    // the output buffer when the input ends just below a power of two.
+    if n <= 4096 || n > (1u64 << 63u64) { return n }
+    1u64 << (64u64 - std.u64.leading_zeros(n - 1))
 }
 
 priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str fails { TextDecoderError } {
     let big_endian = decoder.encoding_id is .Utf16Be
     let keep_bom = decoder.ignore_bom()
     let n = input.len()
+    let fatal = decoder.fatal()
+    if n == 0 {
+        if stream || (decoder.utf16.leading_byte.is_none() && decoder.utf16.leading_surrogate.is_none()) {
+            return ""
+        }
+        if fatal { fail .InvalidData }
+        return "�"
+    }
     if n >= UTF16_ASCII_MIN_BYTES && n % 2 == 0 &&
         decoder.utf16.leading_byte.is_none() && decoder.utf16.leading_surrogate.is_none() {
         let start: u64 = 0
@@ -92,9 +113,8 @@ priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str
         }
     }
 
-    let fatal = decoder.fatal()
     let ascii = Utf16Ascii.new(big_endian)
-    let output = std.bytes.Bytes.with_capacity(n)
+    let output = std.text.Builder.with_capacity(utf16_output_capacity(n))
     let at: u64 = 0
     let next_ascii = if n >= UTF16_ASCII_MIN_BYTES { 0u64 } else { n }
     while at < n {
@@ -152,7 +172,7 @@ priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str
     if !stream && (decoder.utf16.leading_byte.is_some() || decoder.utf16.leading_surrogate.is_some()) {
         append_utf16_error(mut output, fatal)?
     }
-    output.into_str() catch { std.Malformed { .. } => fail .InvalidData }
+    output.finish()
 }
 
 // Input consists of whole UTF-16 code units with any stripped BOM removed.

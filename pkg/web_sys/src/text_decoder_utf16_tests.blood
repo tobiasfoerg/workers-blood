@@ -206,3 +206,36 @@ test "UTF-16 mixed ASCII runs preserve malformed boundaries and fatal reset" {
         assert fatal.decode(bom)? == ascii
     }
 }
+
+test "UTF-16 slight expansion fits the initial output allocation" {
+    for (label, big_endian) in [("utf-16le", false), ("utf-16be", true)] {
+        let decoder = TextDecoder.new(label)?
+        for (accents, capacity) in [(4092u64, 8192u64), (4094, 8192), (4096, 16384)] {
+            let expected = "${std.text.repeat("é", accents)}日"
+            let input = utf16_test_bytes(expected, big_endian)
+            assert expected.len() == input.len() + 1
+            let allocs = std.perf.heap_allocs()
+            let bytes = std.perf.heap_bytes()
+            let actual = decoder.decode(input)?
+            assert std.perf.heap_allocs() - allocs == 1
+            assert std.perf.heap_bytes() - bytes <= capacity + 64
+            assert actual == expected
+        }
+    }
+}
+
+test "UTF-16 empty flush of pending input does not allocate" {
+    for (label, big_endian) in [("utf-16le", false), ("utf-16be", true)] {
+        let input = utf16_test_bytes("🌍", big_endian)
+        let bytes = input.view_of()
+        let decoder = TextDecoder.new(label)?
+        for len in [1u64, 2, 3] {
+            assert decoder.decode(bytes[0..len], true)? == ""
+            let allocs = std.perf.heap_allocs()
+            let actual = decoder.decode()?
+            assert std.perf.heap_allocs() == allocs
+            assert actual == "�"
+            assert decoder.decode()? == ""
+        }
+    }
+}
