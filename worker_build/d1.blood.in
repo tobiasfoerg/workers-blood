@@ -243,6 +243,18 @@ priv struct NativeRows {
     wire_len: u64,
 }
 
+priv fn decode_output_row(node: std.json.DocNode) -> Option<D1Row> {
+    if !node.is_object() { return .None }
+    // The tape has already decoded the keys and counted the columns.
+    let columns = Map.with_capacity<str, D1Value>(node.len())
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let .Ok(value) = try std.json.decode_bytes<D1Value>(field.value.raw_bytes()) else { return .None }
+        columns.insert(field.key_str(), move value)
+    }
+    .Some(D1Row { columns: move columns })
+}
+
 priv fn decode_output_rows(node: std.json.DocNode) -> Option<NativeRows> {
     let .Some(field) = node.get("results") else {
         let rows: Vec<D1Row> = []
@@ -256,7 +268,7 @@ priv fn decode_output_rows(node: std.json.DocNode) -> Option<NativeRows> {
     let rows: Vec<D1Row> = []
     let it = field.elems()
     while it.next(field) is .Some(item) {
-        let .Some(row) = decode_row_node(item) else { return .None }
+        let .Some(row) = decode_output_row(item) else { return .None }
         rows.push(move row)
     }
     .Some(NativeRows { rows: move rows, wire_len: field.raw_bytes().len() })
