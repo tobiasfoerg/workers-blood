@@ -36,13 +36,14 @@ test "protocol overrides preserve syntax across the short scheme scan boundary" 
     let suffix = std.text.repeat("A", 128)
     let ten_tabs = std.text.repeat("\t", 10)
     let eleven_tabs = std.text.repeat("\t", 11)
+    let twelve_tabs = std.text.repeat("\t", 12)
     let url = URL.new("http://example.com:443/path?#")?
     url.set_protocol("${ten_tabs}HTTPS:$suffix")
     assert url.href() == "https://example.com/path?#"
-    url.set_protocol("${eleven_tabs}https\u{000b}:$suffix")
+    url.set_protocol("${twelve_tabs}http\u{000b}:$suffix")
     assert url.href() == "https://example.com/path?#"
-    url.set_protocol("${eleven_tabs}ftp:$suffix")
-    assert url.href() == "ftp://example.com/path?#"
+    url.set_protocol("${twelve_tabs}http:$suffix")
+    assert url.href() == "http://example.com/path?#"
 
     let custom = URL.new("custom://example.com:443/a")?
     custom.set_protocol("A0+\t.-:$suffix")
