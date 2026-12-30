@@ -1,10 +1,6 @@
 namespace worker
 
-// In a disposable workspace containing worker and pkg/web_sys, copy this
-// fixture to worker/src/d1_result_rows_tests.blood. Copy worker_build/d1.blood.in
-// to worker/src/d1_adapter.blood and append the @derive(std.Json) NativeFacts
-// declaration from worker_build/native.blood.in. Run
-// blood test worker/src/d1_result_rows_tests.blood --engine native.
+// Run with the generated adapter as described in d1_result_rows.md.
 
 priv const ROWS_META: str = "{\"duration\":0,\"size_after\":4096,\"rows_read\":12,\"rows_written\":0,\"last_row_id\":0,\"changed_db\":false,\"changes\":0}"
 priv const ROWS_ALL_INFO: str = "{\"tag\":\"all\",\"binding\":\"DB\",\"bookmark\":\"bookmark\"}"
@@ -24,6 +20,27 @@ test "D1 named rows keep order and distinguish absent, NULL, type, and duplicate
     assert row.try_int("t") is .Err(.Mismatch)
     let .Some(empty) = output.rows.get_view(1) else { assert false; return }
     assert std.json.encode(empty) == "{}"
+}
+
+test "D1 named rows preserve the numeric variant and validate overwritten values" {
+    let info = std.bytes.of_str(ROWS_ALL_INFO)
+    let bytes = std.bytes.of_str("{\"meta\":$ROWS_META,\"results\":[{\"i\":7,\"d\":7.0,\"e\":7e0,\"f\":-0.25,\"b\":[]}]}")
+    let .Success(response) = native_d1(0, info, bytes) else { assert false; return }
+    let .Some(row) = response.results[0].rows.get_view(0) else { assert false; return }
+    assert row.value("i") is .Some(.Int(7))
+    for key in ["d", "e"] {
+        let .Some(.Real(value)) = row.value(key) else { assert false; return }
+        assert value == 7.0
+        assert row.try_int(key) is .Err(.Mismatch)
+    }
+    let .Some(.Real(fraction)) = row.value("f") else { assert false; return }
+    assert fraction == -0.25
+    assert row.blob("b") == .Some([])
+    for invalid in ["9007199254740992", "1e999", "[256]", "[null]", "{}", "true"] {
+        let bad = "{\"meta\":$ROWS_META,\"results\":[{\"n\":$invalid,\"\\u006e\":2}]}"
+        let .Error(.ResultUnavailable(partial)) = native_d1(0, info, std.bytes.of_str(bad)) else { assert false; return }
+        assert partial.metadata.len() == 1 && partial.bookmark == .Some("bookmark")
+    }
 }
 
 test "D1 batch retains safe prefix metadata on bad rows, bad metadata and overflow" {
