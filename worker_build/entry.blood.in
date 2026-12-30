@@ -22,6 +22,9 @@ priv extern service Lifecycle {
 
 priv layer RuntimeEnv: worker.Environment needs { Lifecycle } {
     fn read(env: worker.Env, name: str, kind: u32) -> str fails { worker.EnvError } {
+        if kind > 2 { fail .WrongType }
+        if name.is_empty() { fail .Missing }
+        if name.len > 256 { fail .LimitExceeded }
         let buf = Vec.zeroed_u8(512)
         let n = Lifecycle.env_read(worker.env_id(env), name, kind, mut buf)
         if n == -1 { fail .Missing }
@@ -101,12 +104,12 @@ pub fn fetch(head: [u8], bytes: [u8], cf: [u8], metadata: [u8], invocation: u64,
     }
     let .Some(request) = move input else { return 0 }
     let req = worker.Request { inner: move request, cf: worker.Cf.from_json(cf) }
-    let response = provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer } {
-        worker.with_invocation<OUTPUT_TYPE>(invocation, meta.props, meta.version) { env, ctx =>
+    provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer STORAGE_PROVIDER } {
+        let response = worker.with_invocation<OUTPUT_TYPE>(invocation, move meta.props, move meta.version) { env, ctx =>
             APP.Fetch_for_HANDLER(req, env, ctx)
         }
+        FINISH_FETCH(move response, invocation, req.inner.method == "HEAD", mut length, mut init_length, mut flags)
     }
-    FINISH_FETCH(move response, invocation, req.inner.method == "HEAD", mut length, mut init_length, mut flags)
 }
 
 priv fn finish_response(move response: worker.Response, invocation: u64, head_only: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {

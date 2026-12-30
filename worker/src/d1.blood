@@ -42,12 +42,16 @@ pub struct D1Statement {
 }
 
 /// One typed D1 request staged for an asynchronous turn. `kind` is `all`,
-/// `run`, `raw`, `rawColumns`, `first`, `batch`, `exec`, `scope` or `invalid`;
-/// `options` is the host JSON payload.
+/// `run`, `raw`, `rawColumns`, `first`, `firstColumn`, `batch`, `exec`,
+/// `scope`, `limit` or `invalid`; `options` is the host JSON payload.
 pub struct D1Operation {
     priv target: BindingRef,
     priv kind: str,
     priv options: str,
+    // Keep the validated sequence alongside the native JSON arguments. Never
+    // reconstruct a batch by reparsing a partially consumed argument buffer.
+    priv session_scoped: bool = false,
+    priv bound: Vec<bool> = [],
 }
 
 /// A SQLite parameter or result cell. `Int` only carries exact safe integers.
@@ -316,6 +320,34 @@ priv fn valid_params(params: Vec<D1Value>) -> bool {
     true
 }
 
+priv fn valid_sql(sql: str) -> bool {
+    if sql.trim().is_empty() { return false }
+    for i in 0..sql.len() {
+        if sql.byte(i) == 0 { return false }
+    }
+    true
+}
+
+priv fn value_too_large(value: D1Value) -> bool {
+    match value {
+        .Text(text) => text.len() > 2000000,
+        .Blob(bytes) => bytes.len() > 2000000,
+        _ => false,
+    }
+}
+
+// 0: valid, 1: invalid preflight, 2: limit preflight. The old host checked
+// every value's validity before any size limit, so an invalid parameter wins
+// over a limit in the same statement.
+priv fn statement_status(sql: str, params: Vec<D1Value>) -> u8 {
+    if !valid_sql(sql) || !valid_params(params) { return 1 }
+    if params.len() > 100 || sql.len() > 100000 { return 2 }
+    for i in 0..params.len() {
+        if value_too_large(params[i]) { return 2 }
+    }
+    0
+}
+
 priv fn same_session(left: Option<str>, right: Option<str>) -> bool {
     match left {
         .None => right.is_none(),
@@ -333,6 +365,10 @@ priv fn empty_options(session: Option<str>) -> str {
 
 priv fn invalid_operation(db: D1, kind: str, options: str) -> D1Operation {
     D1Operation { target: db.target.clone(), kind: kind.clone(), options: options.clone() }
+}
+
+priv fn blocked_operation(target: BindingRef, session: Option<str>, kind: str) -> D1Operation {
+    D1Operation { target: target.clone(), kind: kind.clone(), options: empty_options(session) }
 }
 
 /// Build an `all` operation for this prepared statement. Executes one statement
@@ -382,8 +418,11 @@ pub fn D1Statement.first_column(stmt: D1Statement, name: str) -> D1Operation {
 /// locally with `.Invalid`. A dispatched `exec` that fails returns
 /// `.OutcomeUnknown` because its statements are not one atomic batch.
 pub fn D1.exec(db: D1, sql: str) -> D1Operation {
-    if db.session is .Some(_) || sql.trim().is_empty() {
+    if db.session is .Some(_) || !valid_sql(sql) {
         return invalid_operation(db, "invalid", empty_options(.None))
+    }
+    if sql.len() > 100000 {
+        return invalid_operation(db, "limit", empty_options(.None))
     }
     let statements: Vec<D1WireStatement> = [
         D1WireStatement { sql: sql.clone(), params: Vec.new<D1Value>() },
@@ -396,19 +435,20 @@ pub fn D1.exec(db: D1, sql: str) -> D1Operation {
 }
 
 priv fn first_operation(stmt: D1Statement, column: Option<str>) -> D1Operation {
-    if !valid_session_value(stmt.session) || !valid_params(stmt.params) {
-        return D1Operation {
-            target: stmt.target.clone(),
-            kind: "invalid",
-            options: empty_options(stmt.session),
-        }
+    if !valid_session_value(stmt.session) {
+        return blocked_operation(stmt.target, stmt.session, "invalid")
     }
+    let status = statement_status(stmt.sql, stmt.params)
+    if status == 1 { return blocked_operation(stmt.target, stmt.session, "invalid") }
+    if status == 2 { return blocked_operation(stmt.target, stmt.session, "limit") }
+    let kind = if column is .Some(_) { "firstColumn" } else { "first" }
     let statements: Vec<D1WireStatement> = [
         D1WireStatement { sql: stmt.sql.clone(), params: stmt.params.clone() },
     ]
     D1Operation {
         target: stmt.target.clone(),
-        kind: "first",
+        kind,
+        session_scoped: stmt.session.is_some(), bound: [!stmt.params.is_empty()],
         options: std.json.encode(D1FirstOptions {
             session: stmt.session.clone(),
             statements: move statements,
@@ -418,19 +458,19 @@ priv fn first_operation(stmt: D1Statement, column: Option<str>) -> D1Operation {
 }
 
 priv fn single_operation(stmt: D1Statement, kind: str) -> D1Operation {
-    if !valid_session_value(stmt.session) || !valid_params(stmt.params) {
-        return D1Operation {
-            target: stmt.target.clone(),
-            kind: "invalid",
-            options: empty_options(stmt.session),
-        }
+    if !valid_session_value(stmt.session) {
+        return blocked_operation(stmt.target, stmt.session, "invalid")
     }
+    let status = statement_status(stmt.sql, stmt.params)
+    if status == 1 { return blocked_operation(stmt.target, stmt.session, "invalid") }
+    if status == 2 { return blocked_operation(stmt.target, stmt.session, "limit") }
     let statements: Vec<D1WireStatement> = [
         D1WireStatement { sql: stmt.sql.clone(), params: stmt.params.clone() },
     ]
     D1Operation {
         target: stmt.target.clone(),
         kind: kind.clone(),
+        session_scoped: stmt.session.is_some(), bound: [!stmt.params.is_empty()],
         options: std.json.encode(D1WireOptions { session: stmt.session.clone(), statements: move statements }),
     }
 }
@@ -450,19 +490,24 @@ pub fn D1.batch(db: D1, statements: Vec<D1Statement>) -> D1Operation {
         if item.target.invocation != db.target.invocation {
             return invalid_operation(db, "scope", empty_options(db.session))
         }
-        if item.target.name != db.target.name || !same_session(item.session, db.session) ||
-            !valid_params(item.params) {
+        if item.target.name != db.target.name || !same_session(item.session, db.session) {
             return invalid_operation(db, "invalid", empty_options(db.session))
         }
+        let status = statement_status(item.sql, item.params)
+        if status == 1 { return invalid_operation(db, "invalid", empty_options(db.session)) }
+        if status == 2 { return invalid_operation(db, "limit", empty_options(db.session)) }
     }
     let wire: Vec<D1WireStatement> = []
+    let bound: Vec<bool> = []
     for i in 0..statements.len() {
         let item = statements[i]
+        bound.push(!item.params.is_empty())
         wire.push(D1WireStatement { sql: item.sql.clone(), params: item.params.clone() })
     }
     D1Operation {
         target: db.target.clone(),
         kind: "batch",
+        session_scoped: db.session.is_some(), bound: move bound,
         options: std.json.encode(D1WireOptions { session: db.session.clone(), statements: move wire }),
     }
 }

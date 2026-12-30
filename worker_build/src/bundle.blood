@@ -214,14 +214,33 @@ priv fn leb(mut reader: std.bytes.Reader) -> Option<u64> {
     .None
 }
 
-priv fn allowed_imports(bytes: [u8], traced: bool) -> bool {
+priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>) -> bool {
     let reader = std.bytes.Reader.new(bytes)
     if reader.u32_le() != .Some(0x6d736100) || reader.u32_le() != .Some(1) { return false }
     let seen = false
+    // The pinned linker emits MVP function types. Selected synchronous
+    // ports are (i64 invocation[, i32 index/status]) -> void.
+    let signatures: Vec<u8> = []
     while !reader.is_empty() {
         let .Some(id) = reader.u8() else { return false }
         let .Some(size) = leb(mut reader) else { return false }
         let .Some(section) = reader.take(size) else { return false }
+        if id == 1 && !ports.is_empty() {
+            if seen || !signatures.is_empty() { return false }
+            let types = std.bytes.Reader.new(section)
+            let .Some(count) = leb(mut types) else { return false }
+            for _ in 0..count {
+                if types.u8() != .Some(0x60) { return false }
+                let .Some(inputs) = leb(mut types) else { return false }
+                let .Some(args) = types.take(inputs) else { return false }
+                let .Some(outputs) = leb(mut types) else { return false }
+                if types.take(outputs).is_none() { return false }
+                let arity: u8 = if outputs != 0 { 0 } else if std.bytes.eq(args, b"\x7e") { 1 }
+                    else if std.bytes.eq(args, b"\x7e\x7f") { 2 } else { 0 }
+                signatures.push(arity)
+            }
+            if !types.is_empty() { return false }
+        }
         if id != 2 { continue }
         if seen { return false }
         seen = true
@@ -229,6 +248,7 @@ priv fn allowed_imports(bytes: [u8], traced: bool) -> bool {
         let .Some(count) = leb(mut imports) else { return false }
         let allowed: Vec<str> = ["blood_console_write", "blood_wait_until", "blood_pass_through", "blood_env_read",
             "blood_now_ms", "blood_abort_schedule", "blood_request_id", "blood_watch_request", "blood_retain_controller"]
+        for port in ports { allowed.push(port.clone()) }
         if traced {
             for name in ["blood_trace_record", "blood_trace_id", "blood_span_id", "blood_parent_id"] {
                 allowed.push(name.clone())
@@ -243,8 +263,13 @@ priv fn allowed_imports(bytes: [u8], traced: bool) -> bool {
             let .Some(raw) = imports.take(n) else { return false }
             let .Ok(name) = try std.text.from_utf8_slice(raw) else { return false }
             if !allowed.contains(name) || used.contains(name) { return false }
+            if imports.u8() != .Some(0) { return false }
+            let .Some(index) = leb(mut imports) else { return false }
+            if ports.contains(name) {
+                let arity: u8 = if name == "blood_native_finish" || name == "blood_d1_prepare" || name == "blood_d1_bind" { 2 } else { 1 }
+                if signatures.get_cloned(index) != .Some(arity) { return false }
+            }
             used.push(move name)
-            if imports.u8() != .Some(0) || leb(mut imports).is_none() { return false }
         }
         if !imports.is_empty() { return false }
     }
@@ -279,6 +304,24 @@ priv fn fetch_hooks(app: str, fetch: str) -> Vec<str>
     names
 }
 
+priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, databases: bool,
+    steps: bool = false, body: bool = false) -> str {
+    let out = ""
+    let emit = true
+    for line in source.lines() {
+        if line == "// @storage" { emit = resources }
+        else if line == "// @values" { emit = kv }
+        else if line == "// @objects" { emit = buckets }
+        else if line == "// @statements" { emit = databases }
+        else if line == "// @readers" { emit = resources }
+        else if line == "// @steps" { emit = steps }
+        else if line == "// @body" { emit = body }
+        else if line == "// @end" { emit = true }
+        else if emit { out.push("$line\n") }
+    }
+    out
+}
+
 priv fn build_locked(app: str, fetch: str, streaming: bool, explicit_pull: str, traced: bool, m: Manifest) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let cwd = std.sys.Fs.resolve(".")?
@@ -308,6 +351,48 @@ Workspace {
     let d1 = hooks.contains("worker.D1Event")
     let r2 = d1 || hooks.contains("worker.R2Event")
     let resources = r2 || hooks.contains("worker.ResourceEvent")
+    let implicit = if resources && !m.valid { manifest(cwd, "", "")? } else { invalid_manifest("") }
+    if resources && !m.valid && !implicit.valid {
+        std.sys.Stdio.eprintln(implicit.error)
+        return 1
+    }
+    let selected = if m.valid { m } else { implicit }
+    let kv = if resources { selectors(selected, "kv_namespaces") } else { "" }
+    let buckets = if r2 { selectors(selected, "r2_buckets") } else { "" }
+    let databases = if d1 { selectors(selected, "d1_databases") } else { "" }
+    let ports: Vec<str> = []
+    let imports = ""
+    let handoff = ""
+    let methods = ""
+    if has_resume || has_cache {
+        for name in ["open", "match", "put", "delete"] {
+            ports.push("blood_cache_$name")
+            let args = if name == "open" { "h.name" } else if name == "put" { "h.key, h.response" } else { "h.key, h.options" }
+            let slot = if name == "open" { "openCache" } else { "cacheCall" }
+            methods.push("    blood_cache_$name(id) { invocations.get(id).$slot = h => h.resource.$name($args); },\n")
+        }
+    }
+    if resources { ports.push("blood_native_finish") }
+    for name in ["kv", "r2", "d1"] {
+        if (name == "kv" && kv.is_empty()) || (name == "r2" && buckets.is_empty()) ||
+            (name == "d1" && databases.is_empty()) { continue }
+        for method in native_methods(name) {
+            let symbol = "${name}_${method.name}"
+            ports.push("blood_$symbol")
+            let indexed = method.slot == "statement"
+            let param = if indexed { ", index: u32" } else { "" }
+            let index = if indexed { ", i" } else { "" }
+            let target = if method.slot == "send" { ", \"$name\"" } else { index.clone() }
+            imports.push("fn $symbol(id: u64$param) = \"blood_$symbol\"\n")
+            let call = "${method.receiver}.${method.name}(${method.args})"
+            methods.push("    blood_$symbol: (id$index) => ${method.slot}(id$target, h => $call),\n")
+            if method.slot == "send" {
+                handoff.push("\"$name.${method.name}\" => NativePort.$symbol(invocation),\n")
+            }
+        }
+    }
+    let symbols = ""
+    for port in ports { symbols.push(", \"$port\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
     if has_body && (select_body || streaming || has_cache) {
         std.sys.Stdio.eprintln("BodyPlan replaces --stream and ${fetch}_stream; use ${fetch}_resume for async operations")
@@ -327,108 +412,34 @@ namespace worker
 pub fn invocation_id(ctx: Context) -> u64 { ctx.env.invocation }
 pub fn env_id(env: Env) -> u64 { env.invocation }
 
-@derive(std.Json)
-priv struct DatabaseCommand { binding: str, kind: str }
-
-priv fn d1_packet(move op: D1Operation, current: u64) -> (str, Option<Vec<u8>>) {
-    let D1Operation { target, kind, options } = move op
-    if target.invocation != current { kind = "scope" }
-    else if options.len() > 4194304 { kind = "limit" }
-    let payload: Option<Vec<u8>> = if kind == "scope" || kind == "limit" || kind == "invalid" {
-        .None
-    } else { .Some(std.bytes.of_str(options)) }
-    (std.json.encode(DatabaseCommand { binding: move target.name, kind: move kind }), move payload)
-}
-
-@derive(std.Json)
-priv struct BucketCommand {
-    binding: str,
-    kind: str,
-    key: str,
-    options: str,
-    mode: u32,
-    exact_length: Option<u64> = .None,
-}
-
-priv fn r2_packet(move op: R2Operation, current: u64) -> (str, Option<Vec<u8>>) {
-    let R2Operation { target, kind, key, options, bytes, stream } = move op
-    let mode: u32 = 0
-    let exact_length: Option<u64> = .None
-    if target.invocation != current { kind = "scope" }
-    else if kind == "complete" {
-        bytes = .Some(std.bytes.of_str(options))
-        options = "{}"
-    } else if kind == "delete" {
-        bytes = .Some(std.bytes.of_str(key))
-        key = ""
-    } else if move stream is .Some(source) {
-        exact_length = source.length()
-        let (payload, flags) = web_api.reader_source(move source, current)
-        bytes = move payload
-        mode = flags
-    }
-    if bytes is .Some(data) && data.len() > 4194304 { kind = "limit" }
-    if kind == "scope" || kind == "limit" {
-        return (std.json.encode(BucketCommand { binding: "", kind: move kind, key: "", options: "", mode: 0 }), .None)
-    }
-    (std.json.encode(BucketCommand { binding: move target.name, kind: move kind, key: move key, options: move options, mode, exact_length }), move bytes)
-}
-
-@derive(std.Json)
-priv struct KvCommand {
-    binding: str,
-    kind: str,
-    key: str,
-    options: str,
-    mode: u32 = 0,
-    exact_length: Option<u64> = .None,
-}
-
-priv fn kv_packet(move op: NamespaceRequest, current: u64) -> (str, Option<Vec<u8>>) {
-    let NamespaceRequest { target, kind, key, options, bytes, stream } = move op
-    let mode: u32 = 0
-    let exact_length: Option<u64> = .None
-    if target.invocation != current { kind = "scope" }
-    else if move stream is .Some(source) {
-        exact_length = source.length()
-        let (payload, flags) = web_api.reader_source(move source, current)
-        bytes = move payload
-        mode = flags
-    }
-    if bytes is .Some(data) && data.len() > 4194304 { kind = "limit" }
-    if kind == "scope" || kind == "limit" {
-        return (std.json.encode(KvCommand { binding: "", kind: move kind, key: "", options: "" }), .None)
-    }
-    (std.json.encode(KvCommand { binding: move target.name, kind: move kind, key: move key, options: move options, mode, exact_length }), move bytes)
-}
-
-pub fn storage_packet(move op: KvOperation, current: u64) -> (u32, str, Option<Vec<u8>>) {
-    let KvOperation { request } = move op
-    match move request {
-        .Namespace(action) => {
-            let (command, bytes) = kv_packet(move action, current)
-            (128, move command, move bytes)
-        },
-        .Bucket(action) => {
-            let (command, bytes) = r2_packet(move action, current)
-            (192, move command, move bytes)
-        },
-        .Database(action) => {
-            let (command, bytes) = d1_packet(move action, current)
-            (224, move command, move bytes)
-        },
-    }
-}
-
-pub fn with_invocation<T>(invocation: u64, props: str, version: Option<str>, call: |Env, Context| -> T from { call }) -> T {
+pub fn with_invocation<T>(invocation: u64, move props: str, move version: Option<str>, call: |Env, Context| -> T from { call }) -> T {
     let env = Env { invocation }
-    let ctx = Context { env: move env, props: props.clone(), version: version.clone() }
+    let ctx = Context { env: move env, props: move props, version: move version }
     let response = call(ctx.env, ctx)
     let Context { env, .. } = move ctx
     let Env { .. } = move env
     response
 }
 """)?
+    if resources {
+        let native = std.sys.Fs.read_text("$tools/native.blood.in") catch {
+            std.Malformed { .. } => fail std.sys.io(.Invalid, "native.blood.in"),
+            _ => ?,
+        }
+        let adapters = select_sections(native, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty())
+        for unit in ["d1", "kv", "r2"] {
+            let absent = if unit == "kv" { kv.is_empty() } else if unit == "d1" { databases.is_empty() } else { buckets.is_empty() }
+            let slot = if unit == "kv" { "KV_PACKET" } else if unit == "d1" { "D1_PACKET" } else { "R2_PACKET" }
+            if absent {
+                adapters = adapters.replace(slot, "unbound(action.target, current, \"worker.$unit\")")
+                continue
+            }
+            let args = if unit == "kv" { "move action, current, now" } else { "move action, current" }
+            adapters = adapters.replace(slot, "${unit}_packet($args)")
+            let _ = std.sys.Fs.copy_file("$tools/$unit.blood.in", "$stage/worker/src/native_$unit.blood")?
+        }
+        std.sys.write_text("$stage/worker/src/native.blood", adapters)?
+    }
     stage_package("$root/pkg/web_sys", "$stage/web_api")?
     // Only the runtime can create an immutable incoming request. Keep this
     // transport adapter out of the application's public Fetch surface.
@@ -451,11 +462,11 @@ Package {
     caps: []
     ffi: Ffi {
         symbols: ["worker_start", "worker_stream", "worker_fetch", "worker_read", "worker_pull", "worker_drop",
-            "worker_wait_until", "worker_cache_resume", "worker_resume", "blood_console_write", "blood_wait_until", "blood_pass_through",
+            "worker_wait_until", "worker_admit", "worker_cache_resume", "worker_resume", "blood_console_write", "blood_wait_until", "blood_pass_through",
             "blood_env_read", "worker_body", "blood_trace_record", "blood_trace_id", "blood_span_id", "blood_parent_id",
             "blood_now_ms", "blood_abort_schedule", "worker_abort_timer", "worker_release_timer",
             "blood_request_id", "blood_watch_request", "worker_abort_request", "worker_release_request",
-            "blood_retain_controller", "worker_release_controller"]
+            "blood_retain_controller", "worker_release_controller"$symbols]
         common: Link { ld_flags: ["--allow-undefined"] }
     }
 }
@@ -476,15 +487,46 @@ Package {
             _ => ?,
         }
         let event_type = if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
-        let d1_event = if d1 { "if family == 224 { return .D1(d1_result(code, bytes)) }" } else { "" }
-        let r2_event = if r2 { "if family == 192 { return .R2(r2_result(code, bytes, env, invocation)) }" } else { "" }
+        if resources {
+            let layer = std.sys.Fs.read_text("$tools/ports.blood.in") catch {
+                std.Malformed { .. } => fail std.sys.io(.Invalid, "ports.blood.in"),
+                _ => ?,
+            }
+            let database = if d1 { """
+        if family == 224 {
+            let value = worker.native_d1(code, info, bytes)
+            NativePort.finish(invocation, value is .Error(_))
+            return .D1(move value)
+        }
+""" } else { "" }
+            let bucket = if r2 { """
+        if family == 192 {
+            let value = worker.native_r2(code, info, bytes, env, invocation)
+            NativePort.finish(invocation, value is .Error(_))
+            return .R2(move value)
+        }
+""" } else { "" }
+            let wiring = select_sections(layer, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty()).replace("PORT_IMPORTS", imports)
+                .replace("PORT_HANDOFF", handoff).replace("EVENT_TYPE", event_type)
+                .replace("D1_EVENT", database).replace("R2_EVENT", bucket)
+            for unit in ["d1", "kv", "r2"] {
+                let absent = if unit == "kv" { kv.is_empty() } else if unit == "d1" { databases.is_empty() } else { buckets.is_empty() }
+                if !absent { continue }
+                let args = if unit == "kv" { ", invocation" } else if unit == "r2" { ", env, invocation" } else { "" }
+                let type_name = if unit == "kv" { "Kv" } else if unit == "r2" { "R2" } else { "D1" }
+                wiring = wiring.replace("worker.native_$unit(code, info, bytes$args)", "worker.${type_name}Result.Error(match code { 7 => .LimitExceeded, 8 => .Invalid, 12 => .MissingBinding, 15 => .Scope, _ => .WrongBinding })")
+            }
+            source.push("\n$wiring\n")
+        }
         let last_family = if d1 { "224" } else if r2 { "192" } else { "128" }
         let kv_event = if resources { """
-    if family == 128 { return .Kv(kv_result(code, info, bytes, invocation)) }
     if family == 160 { return .Stream(stream_result(code, bytes)) }
+    if family >= 128 {
+        return Storage.result(code, info, bytes, family, env, invocation)
+    }
 """ } else { "" }
         let kv_step = if resources { """
-                    let (family, command, bytes) = worker.storage_packet(move action, invocation)
+                    let (family, command, bytes) = Storage.plan(move action, invocation)
                     if family > $last_family {
                         let error = worker.Response.ok("Storage operation requires a matching resume event")
                         error.inner.status = 500
@@ -503,14 +545,13 @@ Package {
 """ } else { kv_step.clone() }
         source.replace("RESUME_CALLBACK", "$app.${fetch}_resume").replace("EVENT_TYPE", event_type).replace("STREAM_STEP", stream_step)
             .replace("KV_EVENT", kv_event).replace("KV_STEP", kv_step)
-            .replace("R2_EVENT", r2_event).replace("D1_EVENT", d1_event)
     } else if has_cache { """
 @export("worker_cache_resume")
 pub fn cache_resume(state: [u8], info: [u8], bytes: [u8], code: u32, invocation: u64, head_only: bool,
     mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
     let result = cache_result(code, info, bytes, invocation)
     let step = provide { LOG_PROVIDER } { $app.${fetch}_cache(move result, state) }
-    finish_cache(move step, invocation, head_only, mut length, mut init_length, mut flags)
+    provide { CachePort } { finish_cache(move step, invocation, head_only, mut length, mut init_length, mut flags) }
 }
 """ } else { "" }
     let body = if !has_body { "" } else {
@@ -518,7 +559,8 @@ pub fn cache_resume(state: [u8], info: [u8], bytes: [u8], code: u32, invocation:
             std.Malformed { .. } => fail std.sys.io(.Invalid, "head.blood.in"),
             _ => ?,
         }
-        let next = if has_resume { "finish_step(move next, invocation, head_only, mut length, mut init_length, mut flags)" }
+        let next = if resources { "provide { CachePort, TimeHost, NativePort, RuntimeStorage } { finish_step(move next, invocation, head_only, mut length, mut init_length, mut flags) }" }
+            else if has_resume { "provide { CachePort } { finish_step(move next, invocation, head_only, mut length, mut init_length, mut flags) }" }
             else { "body_error(\"Missing ${fetch}_resume\", invocation, head_only, mut length, mut init_length, mut flags)" }
         source.replace("BODY_CALLBACK", "$app.${fetch}_body").replace("ASYNC_STEP", next)
     }
@@ -563,11 +605,14 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         _ => ?,
     }
     entry = entry.replace("ABORT_LAYER", abort).replace("CONSOLE_LAYER", subscriber)
+        .replace("STORAGE_PROVIDER", if resources { ", CachePort, NativePort, RuntimeStorage" } else if has_resume || has_cache { ", CachePort" } else { "" })
+        .replace("STORAGE_EFFECT", if resources { ", Storage" } else { "" })
+        .replace("STORAGE_NEEDS", if resources { "needs { Storage }" } else { "" })
         .replace("LOG_PROVIDER", "$provider, TimeHost, RuntimeClock")
     std.sys.write_text("$stage/entry/entry.blood", entry.replace("APP.", "$app.").replace("Fetch_for_HANDLER", "Fetch_for_$fetch"))?
     let code = compile(stage, "$stage/worker.wasm")?
     if code != 0 { return code }
-    if !allowed_imports(std.sys.Fs.read("$stage/worker.wasm")?, traced) {
+    if !allowed_imports(std.sys.Fs.read("$stage/worker.wasm")?, traced, ports) {
         std.sys.Stdio.eprintln("Invalid Wasm or unexpected Worker host import")
         return 1
     }
@@ -576,29 +621,10 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         _ => ?,
     }
     let has_pull = !pull.is_empty()
-    let implicit = if resources && !m.valid { manifest(cwd, "", "")? } else { invalid_manifest("") }
-    if resources && !m.valid && !implicit.valid {
-        std.sys.Stdio.eprintln(implicit.error)
-        return 1
-    }
-    let selected = if m.valid { m } else { implicit }
-    let kv = if resources { selectors(selected, "kv_namespaces") } else { "" }
-    let methods = if kv.is_empty() { "" } else { kv_methods() }
-    let buckets = if r2 { selectors(selected, "r2_buckets") } else { "" }
-    let bucket_calls = if buckets.is_empty() { "" } else { r2_methods() }
-    let multipart_calls = if buckets.is_empty() { "" } else { multipart_methods() }
-    let databases = if d1 { selectors(selected, "d1_databases") } else { "" }
-    let database_calls = if databases.is_empty() { "" } else { d1_methods() }
-    if !databases.is_empty() {
-        for method in ["first", "raw", "exec"] {
-            database_calls.push(method_case(method, ["arg"]))
-        }
-    }
-    std.sys.write_text("$stage/entrypoint.mjs", js.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
-        .replace("TRACING_ENABLED", "$traced").replace("/* KV_METHODS */", methods)
-        .replace("/* R2_METHODS */", bucket_calls).replace("/* MULTIPART_METHODS */", multipart_calls)
-        .replace("/* D1_METHODS */", database_calls).replace("/* D1_BINDINGS */", databases)
-        .replace("/* R2_BINDINGS */", buckets).replace("/* KV_BINDINGS */", kv))?
+    let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(), has_cache || has_resume, has_body)
+    std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
+        .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
+        .replace("/* BINDINGS */", "$kv$buckets$databases"))?
     std.sys.Fs.rename("$stage/worker.wasm", "$output/worker.wasm")?
     std.sys.Fs.rename("$stage/entrypoint.mjs", "$output/entrypoint.mjs")?
     std.sys.Stdio.write_out("Built build/worker.wasm and build/entrypoint.mjs\n")?

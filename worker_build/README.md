@@ -19,6 +19,28 @@ imports and fills in the host calls in [`entrypoint.mjs`](entrypoint.mjs).
 Wrangler loads `build/entrypoint.mjs` alongside `build/worker.wasm`.
 Set `BLOOD_WASM_LD` to the linker path if `wasm-ld` isn't on `PATH`.
 
+## Binding boundary
+
+The application still returns, for example, `.Kv(env.STORE().get(key), move state)`
+and receives `worker.ResourceEvent` in `fetch_resume`. The builder stages
+[KV](kv.blood.in), [R2](r2.blood.in) and [D1](d1.blood.in) according to the
+selected manifest and resume type. These files compile into Wasm.
+
+The private [Storage service and RuntimeStorage layer](ports.blood.in) plan
+one operation and interpret its outcome. Synchronous imports register fixed
+native calls for the invocation. For example, Blood registers prepare and
+bind in statement order and submits a batch once. The host starts the calls
+after Wasm returns, awaits the native promise, and resumes on a fresh stack.
+It retains native objects and live streams; only owned bytes and scalar
+identifiers cross turns. KV bytes travel separately from metadata. SQL BLOB
+arguments use numeric arrays on the wire and typed arrays in the native call.
+
+The builder checks linked import names and the new port signatures. A new
+method needs a declared receiver and fixed arguments in the
+[method table](src/bindings.blood). Keep validation, defaults, error mapping
+and decisions about retry safety in Blood. Native diagnostic text is private
+to result decoding and must never be logged or included in a resume event.
+
 ## Generated bindings
 
 `blood run worker_build -- types` writes `src/ext/bindings.blood` in the

@@ -732,7 +732,8 @@ pub fn selectors(m: Manifest, family: str) -> str {
     for binding in m.bindings {
         if binding.family != want { continue }
         let name = std.json.encode(binding.name).replace("/", "\\/")
-        cases.push("case $name: return env[$name];\n")
+        let member = if want == "kv" { "getWithMetadata" } else if want == "r2" { "head" } else { "prepare" }
+        cases.push("case \"$want:\" + $name: return typeof env[$name]?.$member === \"function\" ? env[$name] : undefined;\n")
     }
     cases
 }
@@ -783,50 +784,49 @@ pub fn typed_source(m: Manifest, app: str) -> str {
     out
 }
 
-// A closed family schema fixes method names and argument positions at build
-// time. Generate direct calls; never resolve a method from a request string.
-priv fn method_case(method: str, args: Vec<str>) -> str {
-    let params = std.text.join(args, ", ")
-    "case \"$method\": return resource.$method($params);\n"
+// One fixed import per native method. The method table describes only the
+// receiver and positional arguments; Blood chooses the sequence and indices.
+priv struct NativeMethod {
+    name: str,
+    args: str = "",
+    receiver: str = "h.resource",
+    slot: str = "send",
 }
 
-priv fn kv_methods() -> str {
-    let cases = ""
-    for method in ["get", "getWithMetadata"] {
-        cases.push(method_case(method, ["key", "options"]))
+priv fn native_methods(family: str) -> Vec<NativeMethod> {
+    if family == "kv" {
+        return [
+            NativeMethod { name: "get", args: "h.key, h.options" },
+            NativeMethod { name: "getWithMetadata", args: "h.key, h.options" },
+            NativeMethod { name: "put", args: "h.key, h.body, h.options" },
+            NativeMethod { name: "delete", args: "h.key" },
+            NativeMethod { name: "list", args: "h.options" },
+        ]
     }
-    cases.push(method_case("put", ["key", "bytes", "options"]))
-    cases.push(method_case("delete", ["key"]))
-    cases.push(method_case("list", ["options"]))
-    cases
-}
-
-priv fn r2_methods() -> str {
-    let cases = method_case("head", ["key"])
-    for method in ["get", "createMultipartUpload"] {
-        cases.push(method_case(method, ["key", "options"]))
+    if family == "r2" {
+        return [
+            NativeMethod { name: "head", args: "h.key" },
+            NativeMethod { name: "get", args: "h.key, h.options" },
+            NativeMethod { name: "put", args: "h.key, h.body, h.options" },
+            NativeMethod { name: "delete", args: "h.payload" },
+            NativeMethod { name: "list", args: "h.options" },
+            NativeMethod { name: "createMultipartUpload", args: "h.key, h.options" },
+            NativeMethod { name: "resumeMultipartUpload", args: "h.key, h.id", slot: "acquire" },
+            NativeMethod { name: "uploadPart", args: "h.options.partNumber, h.body" },
+            NativeMethod { name: "complete", args: "h.payload" },
+            NativeMethod { name: "abort" },
+        ]
     }
-    cases.push(method_case("put", ["key", "body", "options"]))
-    cases.push(method_case("delete", ["key"]))
-    cases.push(method_case("list", ["options"]))
-    cases.push(method_case("resumeMultipartUpload", ["key", "options.uploadId"]))
-    cases
-}
-
-priv fn multipart_methods() -> str {
-    let cases = method_case("uploadPart", ["options.partNumber", "body"])
-    cases.push(method_case("complete", ["options.parts"]))
-    cases.push(method_case("abort", []))
-    cases
-}
-
-priv fn d1_methods() -> str {
-    let cases = method_case("withSession", ["arg"])
-    cases.push(method_case("prepare", ["arg"]))
-    cases.push(method_case("bind", ["...arg"]))
-    cases.push(method_case("batch", ["arg"]))
-    for method in ["all", "run", "getBookmark"] {
-        cases.push(method_case(method, []))
-    }
-    cases
+    [
+        NativeMethod { name: "withSession", args: "h.payload.session", slot: "acquire" },
+        NativeMethod { name: "prepare", args: "h.payload.statements[i].sql", slot: "statement" },
+        NativeMethod { name: "bind", receiver: "h.prepared[i]", args: "...h.values(i)", slot: "statement" },
+        NativeMethod { name: "batch", args: "h.prepared" },
+        NativeMethod { name: "exec", args: "h.payload.statements[0].sql" },
+        NativeMethod { name: "first", receiver: "h.prepared[0]", args: "h.payload.column ?? undefined" },
+        NativeMethod { name: "raw", receiver: "h.prepared[0]", args: "h.options" },
+        NativeMethod { name: "all", receiver: "h.prepared[0]" },
+        NativeMethod { name: "run", receiver: "h.prepared[0]" },
+        NativeMethod { name: "getBookmark", slot: "after" },
+    ]
 }

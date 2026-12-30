@@ -50,7 +50,7 @@ pub fn body_turn(state: [u8], bytes: [u8], cf: [u8], metadata: [u8], head: [u8],
         return body_error("Invalid body state", invocation, head_only, mut length, mut init_length, mut flags)
     }
     let step = provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer } {
-        worker.with_invocation<worker.BodyStep<APP.State>>(invocation, meta.props, meta.version) { env, ctx =>
+        worker.with_invocation<worker.BodyStep<APP.State>>(invocation, move meta.props, move meta.version) { env, ctx =>
             BODY_CALLBACK(body_event(kind, head, bytes, cf), value, env, ctx)
         }
     }

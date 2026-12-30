@@ -75,6 +75,14 @@ function createRuntime() {
 let retired = false;
 const wasm = new WebAssembly.Instance(module, {
   env: {
+    /* METHODS */
+// @storage
+    blood_native_finish(id, failed) {
+      const scope = invocations.get(id);
+      scope.nativeTrace?.end(failed ? "error" : "ok");
+      scope.nativeTrace = undefined;
+    },
+// @end
     blood_trace_id() { return currentTrace()?.tree.id ?? 0n; },
     blood_parent_id() { return currentTrace()?.id ?? 0n; },
     blood_span_id() {
@@ -133,9 +141,6 @@ const wasm = new WebAssembly.Instance(module, {
     // binding's methods or serialize the invocation environment.
     blood_env_read(id, ptr, length, kind, out, capacity) {
       const scope = invocations.get(id);
-      if (kind < 0 || kind > 2) return -2;
-      if (!length) return -1;
-      if ((length >>> 0) > 256) return -3;
       if (!scope?.env) return -4;
       try {
         const name = exactDecoder.decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, length));
@@ -156,14 +161,14 @@ const wasm = new WebAssembly.Instance(module, {
           if (typeof value !== "string") return -2;
           text = value;
         }
-        if (text.length > 65536) return -3;
+        if (text.length > 65536) return text.length;
         const bytes = encoder.encode(text);
         const size = bytes.length;
-        if (size <= 65536 && size <= (capacity >>> 0)) {
+        if (size <= (capacity >>> 0)) {
           new Uint8Array(wasm.memory.buffer, out >>> 0, size).set(bytes);
         }
         if (kind === 2) bytes.fill(0);
-        return size > 65536 ? -3 : size;
+        return size;
       } catch {
         return -4;
       }
@@ -452,7 +457,7 @@ function wantsStream(head, cf, invocation) {
 // suspended frames survive across turns.
 const bodyLimit = 4 * 1024 * 1024;
 const metadataLimit = 128 * 1024;
-const stepFlag = { cache: 32, fetch: 64, store: 96, kv: 128, stream: 160, r2: 192, d1: 224 };
+const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160 };
 
 function isStep(flags) {
   return flags >= stepFlag.cache && flags < 256;
@@ -489,6 +494,7 @@ function fixedBody(scope, stream, length, signal) {
   return readable;
 }
 
+// @steps
 function uploadBody(scope, request, mode, state, length, requireLength = false, signal = request.signal) {
   if (!mode) return state;
   if (mode === 16 || (mode & 8 && !HAS_PULL)) throw new TypeError("Unavailable stream");
@@ -574,36 +580,22 @@ async function hostResponse(response, scope, live, body = response.body) {
 }
 
 async function cacheOperation(op, body, scope, request) {
-  if (op.kind === "used") return { code: cacheCode.used };
-  if (op.kind === "stream") return { code: cacheCode.stream };
-  if (op.kind === "limit") return { code: cacheCode.limit };
+  if (op.reject) return { code: op.reject };
   let input;
   try {
-    const cache = op.name == null ? caches.default : await caches.open(op.name);
-    const headers = new Headers(op.headers);
-    // Namespace selection belongs exclusively to CacheStorage.
-    headers.delete("cf-cache-namespace");
-    const key = new Request(op.url, { method: op.method, headers, cf: op.cf ?? undefined });
-    const options = { ignoreMethod: op.ignore_method };
-    switch (op.kind) {
-      case "match": {
-        const hit = await cache.match(key, options);
-        return hit ? await hostResponse(hit, scope, op.stream_response) : { code: cacheCode.miss };
-      }
-      case "put":
-        input = uploadBody(scope, request, op.mode, body, op.response.exact_length);
-        await cache.put(key, new Response(input, op.response));
-        return { code: cacheCode.put };
-      case "delete":
-        return { code: await cache.delete(key, options) ? cacheCode.deleted : cacheCode.absent };
-      default:
-        throw new TypeError("Invalid cache operation");
+    const cache = scope.openCache ? await scope.openCache({ resource: caches, name: op.name }) : caches.default;
+    const key = new Request(op.url, { method: op.method, headers: op.headers, cf: op.cf ?? undefined });
+    const options = { ignoreMethod: op.ignoreMethod };
+    let response;
+    if (op.response) {
+      input = uploadBody(scope, request, op.mode, body, op.response.exact_length);
+      response = new Response(input, op.response);
     }
+    const result = await scope.cacheCall({ resource: cache, key, options, response });
+    if (result instanceof Response) return await hostResponse(result, scope, op.stream_response);
+    return { code: result || response ? op.success : op.absent };
   } catch (error) {
-    return {
-      code: error instanceof TypeError || error instanceof RangeError ? cacheCode.invalid : cacheCode.host,
-      info: encoder.encode("Cache operation failed"),
-    };
+    return { code: cacheCode.host, info: encoder.encode(error?.name ?? "") };
   } finally {
     finishUpload(scope, request, input);
   }
@@ -654,9 +646,6 @@ async function outbound(op, body, scope, original) {
       throw new TypeError("Expected an HTTP(S) URL without credentials");
     }
     const headers = new Headers(op.headers);
-    for (const name of ["host", "content-length", "connection", "transfer-encoding", "upgrade", "proxy-authorization"]) {
-      headers.delete(name);
-    }
     // Error mode is enforced here even on compatibility dates where the
     // native Request constructor supports only manual and follow.
     input = uploadBody(scope, original, op.mode, body, op.exact_length, false, controller.signal);
@@ -687,6 +676,7 @@ async function outbound(op, body, scope, original) {
   }
 }
 
+// @end
 function inScope(id, scope, call) {
   if (retired) throw new Error("Worker instance retired");
   invocations.set(id, scope);
@@ -771,6 +761,7 @@ async function bufferRequest(request, scope, limit, consume) {
   }
 }
 
+// @body
 async function runBody(plan, id, request, scope, metadata, head, cf) {
   const max = new DataView(plan.extra.buffer, plan.extra.byteOffset, 4).getUint32(0, true);
   let state = plan.extra.subarray(4);
@@ -828,510 +819,142 @@ async function runBody(plan, id, request, scope, metadata, head, cf) {
   }
 }
 
-// The builder fills both switches from declarations and a fixed family
-// schema. No runtime property lookup by method or user-provided binding.
-function kvNamespace(env, name) {
-  switch (name) {
-    /* KV_BINDINGS */
-    default: return undefined;
-  }
+// @end
+// @storage
+function send(id, family, call) {
+  const scope = invocations.get(id);
+  scope.native = { family, call, before: scope.before, after: scope.after };
+  scope.before = scope.after = undefined;
 }
 
-function kvCall(resource, method, key, options, bytes) {
-  switch (method) {
-    /* KV_METHODS */
-    default: throw new TypeError("Invalid KV operation");
-  }
+function acquire(id, call) {
+  invocations.get(id).before = [h => { h.resource = call(h); }];
+}
+// @end
+// @statements
+function statement(id, index, call) {
+  (invocations.get(id).before ??= []).push(h => { h.prepared[index] = call(h); });
 }
 
-const kvCode = {
-  missing: 0, found: 1, stored: 2, deleted: 3, page: 4, many: 5,
-  limit: 7, invalid: 8, host: 9, missingBinding: 12, wrongBinding: 13,
-  stream: 6, json: 14, scope: 15, throttled: 16,
-};
-
-function validKey(key) {
-  return typeof key === "string" && key !== "" && key !== "." && key !== ".." &&
-    encoder.encode(key).length <= 512;
+function after(id, call) {
+  invocations.get(id).after = call;
 }
-
-function kvInfo(entry) {
-  return {
-    metadata: entry?.metadata == null ? null : JSON.stringify(entry.metadata, (_, value) => {
-      if (typeof value === "number" && (!Number.isFinite(value) ||
-          (Number.isInteger(value) && !Number.isSafeInteger(value)))) throw new SyntaxError();
-      return value;
-    }),
-    cache_status: entry?.cacheStatus ?? null,
-  };
-}
-
-function kvData(code, value) {
-  const bytes = encoder.encode(JSON.stringify(value));
-  return bytes.length <= bodyLimit ? { code, bytes } : { code: kvCode.limit };
-}
-
-function kvSpan(kind) {
-  switch (kind) {
-    case "stream": case "get": case "getMany": return "worker.kv.get";
-    case "streamWithMetadata": case "getWithMetadata": case "getManyWithMetadata": return "worker.kv.getWithMetadata";
-    case "put": case "putJson": return "worker.kv.put";
-    case "list": return "worker.kv.list";
-    case "delete": return "worker.kv.delete";
-    default: return "worker.kv";
-  }
-}
-
-// Native KV metadata is a JS value. Check numeric tokens before JSON.parse
-// rounds them, including nested values and duplicate object properties.
-function kvMetadata(text) {
-  const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gy;
-  for (let i = 0; i < text.length;) {
-    const c = text[i];
-    if (c !== '"' && c !== "-" && !(c >= "0" && c <= "9")) { i++; continue; }
-    tokens.lastIndex = i;
-    const token = tokens.exec(text);
-    if (!token) throw new SyntaxError();
-    i = tokens.lastIndex;
-    if (c === '"') continue;
-    const n = Number(token[0]);
-    if (!Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n)) ||
-        (n === 0 && /[1-9]/.test(token[0].split(/[eE]/)[0]))) throw new SyntaxError();
-  }
-  return JSON.parse(text);
-}
-
-function kvJson(bytes) {
-  try { JSON.parse(exactDecoder.decode(bytes)); }
-  catch { throw new SyntaxError(); }
-}
-
-async function kvOperation(scope, op, bytes, request) {
+// @end
+// @storage
+// The invocation owns an ordered set of fixed calls. Never retain a Wasm
+// borrow or run any of the calls before the turn has been admitted.
+async function nativeExchange(scope, op, bytes, request) {
+  const native = scope.native;
+  scope.native = undefined;
+  if (op.reject) return { code: op.reject };
   const env = scope.env;
+  if (!Object.hasOwn(env, op.binding)) return { code: 12 };
+  if (!native) return { code: 13 };
+  const facts = { tag: op.tag, binding: op.binding };
   let input;
-  const invalid = { code: kvCode.invalid };
-  if (op.kind === "scope" || op.mode === 16) return { code: kvCode.scope };
-  if (op.kind === "limit") return { code: kvCode.limit };
-  if (!op.binding || encoder.encode(op.binding).length > 256) return invalid;
-  if (!Object.hasOwn(env, op.binding)) return { code: kvCode.missingBinding };
   try {
-    const resource = kvNamespace(env, op.binding);
-    if (Object.prototype.toString.call(resource) !== "[object KvNamespace]") {
-      return { code: kvCode.wrongBinding };
-    }
+    const target = (() => {
+      switch (native.family + ":" + op.binding) {
+        /* BINDINGS */
+      }
+    })();
+    if (!target) return { code: 13 };
+    const key = op.key_json ? JSON.parse(op.key) : op.key;
     const options = JSON.parse(op.options);
-    if (op.kind === "list") {
-      const { limit } = options;
-      if (options.prefix != null && encoder.encode(options.prefix).length > 512) return invalid;
-      if (limit != null && (!Number.isInteger(limit) || limit < 1 || limit > 1000)) return invalid;
-      const page = await kvCall(resource, "list", null, options);
-      return kvData(kvCode.page, {
-        keys: page.keys.map(item => ({
-          name: item.name, expiration: item.expiration ?? null, metadata: kvInfo(item).metadata,
-        })),
-        cursor: page.cursor ?? null, list_complete: page.list_complete, cache_status: page.cacheStatus ?? null,
-      });
-    }
-    const many = op.kind === "getMany" || op.kind === "getManyWithMetadata";
-    const key = many ? JSON.parse(op.key) : op.key;
-    if (many ? !Array.isArray(key) || !key.length || key.length > 100 || !key.every(validKey) : !validKey(key)) {
-      return invalid;
-    }
-    if (op.kind === "delete") {
-      await kvCall(resource, "delete", key);
-      return { code: kvCode.deleted };
-    }
-    if (op.kind === "put" || op.kind === "putJson") {
-      const { expiration, expirationTtl } = options;
-      if ((!bytes && !op.mode) || (expiration != null && expirationTtl != null)) return invalid;
-      if (expiration != null && (expiration > 2147483647 || expiration < Math.floor(Date.now() / 1000) + 60)) return invalid;
-      if (expirationTtl != null && (expirationTtl > 2147483647 || expirationTtl < 60)) return invalid;
-      if (options.metadata != null) {
-        options.metadata = kvMetadata(options.metadata);
-        if (encoder.encode(JSON.stringify(options.metadata)).length > 1024) return { code: kvCode.limit };
-      }
-      if (op.kind === "putJson") kvJson(bytes);
+    const payload = op.payload_json ? JSON.parse(exactDecoder.decode(bytes)) : undefined;
+    if (op.upload) {
+      if ((op.mode & 1) && !(op.mode >>> 8 ? scope.downloads.has(op.mode >>> 8) : scope.pendingBody))
+        return { code: 15 };
       input = uploadBody(scope, request, op.mode, bytes, op.exact_length, true);
-      await kvCall(resource, "put", key, options, input);
-      return { code: kvCode.stored };
     }
-    const live = op.kind === "stream" || op.kind === "streamWithMetadata";
-    if (!many && !live && op.kind !== "get" && op.kind !== "getWithMetadata") return invalid;
-    const { cacheTtl, type = "text" } = options;
-    if (cacheTtl != null && (cacheTtl > 2147483647 || cacheTtl < 30)) return invalid;
-    const meta = op.kind === "getWithMetadata" || op.kind === "getManyWithMetadata" || op.kind === "streamWithMetadata";
-    const method = meta ? "getWithMetadata" : "get";
-    if (many) {
-      if (type !== "text" && type !== "json") return invalid;
-      // Read text so the JSON literal null stays distinct from a missing key.
-      options.type = "text";
-      const map = await kvCall(resource, method, key, options);
-      const entries = [];
-      let size = 0;
-      for (const [name, entry] of map) {
-        const value = meta ? entry?.value ?? null : entry;
-        size += value?.length ?? 0;
-        if (size > bodyLimit) return { code: kvCode.limit };
-        if (type === "json" && value !== null) JSON.parse(value);
-        entries.push({ key: name, value, ...kvInfo(meta ? entry : null) });
-      }
-      return kvData(kvCode.many, entries);
+    const h = { resource: target, key, options, payload, body: input ?? bytes, id: op.resource_id };
+// @end
+// @statements
+    h.prepared = [];
+    h.values = i => payload.statements[i].params.map(v => Array.isArray(v) ? Uint8Array.from(v) : v);
+// @end
+// @objects
+    if (op.dates) {
+      const condition = options.onlyIf, http = options.httpMetadata;
+      if (condition?.uploadedBefore != null) condition.uploadedBefore = new Date(condition.uploadedBefore);
+      if (condition?.uploadedAfter != null) condition.uploadedAfter = new Date(condition.uploadedAfter);
+      if (http?.cacheExpiry != null) http.cacheExpiry = new Date(http.cacheExpiry);
     }
-    // Cap the actual native stream before handing owned bytes to Wasm.
-    options.type = "stream";
-    const entry = await kvCall(resource, method, key, options);
-    const stream = meta ? entry.value : entry;
-    if (stream === null) return { code: kvCode.missing };
-    let info;
-    try {
-      info = encoder.encode(JSON.stringify(kvInfo(meta ? entry : null)));
-    } catch (error) {
-      scope.ctx.waitUntil(stream.cancel().catch(() => {}));
-      throw error;
+// @end
+// @storage
+    for (const prepare of native.before ?? []) prepare(h);
+    facts.dispatched = true;
+    let value = await native.call(h);
+    facts.completed = true;
+    facts.present = value != null;
+    const encode = v => JSON.stringify(v, (_, item) => {
+      if (typeof item === "number" && (!Number.isFinite(item) ||
+          (Number.isInteger(item) && !Number.isSafeInteger(item)))) facts.unsafe = true;
+      return item;
+    });
+// @end
+// @statements
+    if (op.projection === "metadata") {
+      const entries = op.single ? [value] : value;
+      const outcomes = encode(entries.map(({ success, error }) => ({ success, error })));
+      if (encoder.encode(outcomes).length <= bodyLimit) facts.outcomes = outcomes;
+      const detail = encode(entries.map(row => row.meta));
+      facts.detail = encoder.encode(detail).length <= bodyLimit ? detail : "[]";
     }
-    if (live) return { code: kvCode.stream, bytes: encoder.encode(String(registerSource(scope, stream))), info };
-    const raw = await boundedBody(stream);
-    if (!raw) return { code: kvCode.limit };
-    if (type === "json") kvJson(raw);
-    if (type === "arrayBuffer" || type === "json") return { code: kvCode.found, bytes: raw, info };
-    const text = decoder.decode(raw);
-    const data = encoder.encode(text);
-    return data.length <= bodyLimit ? { code: kvCode.found, bytes: data, info } : { code: kvCode.limit };
-  } catch (error) {
-    // Host error messages may contain keys or values.
-    if (error instanceof SyntaxError) return { code: kvCode.json };
-    if (/^KV [A-Z_]+ failed: 429\b/.test(error?.message)) return { code: kvCode.throttled };
-    if (/^KV [A-Z_]+ failed: 413\b/.test(error?.message)) return { code: kvCode.limit };
-    if (/^KV [A-Z_]+ failed: (400|414)\b/.test(error?.message)) return invalid;
-    if (error instanceof TypeError || error instanceof RangeError) return invalid;
-    return { code: kvCode.host };
-  } finally {
-    finishUpload(scope, request, input);
-  }
-}
-
-function d1Database(env, name) {
-  switch (name) {
-    /* D1_BINDINGS */
-    default: return undefined;
-  }
-}
-
-function databaseCall(resource, method, arg) {
-  switch (method) {
-    /* D1_METHODS */
-    default: throw new TypeError("Invalid database operation");
-  }
-}
-
-const d1Code = {
-  success: 0, limit: 7, invalid: 8, host: 9, missingBinding: 12, wrongBinding: 13,
-  scope: 15, constraint: 16, sql: 17, partial: 18, unknown: 19, missingColumn: 20,
-};
-
-function databaseError(error) {
-  // D1 exceptions may include SQL, parameters and schema names. Only
-  // return an error category to the application and tracing layer.
-  const message = String(error?.message ?? "");
-  if (/^D1_COLUMN_NOTFOUND:/.test(message)) return d1Code.missingColumn;
-  // A table or column name may itself contain a SQLite error token.
-  const sqlite = /(?:^|:\s*)(SQLITE_[A-Z_]+)\s*$/.exec(message)?.[1];
-  if (sqlite === "SQLITE_ERROR" || sqlite === "SQLITE_MISMATCH") return d1Code.sql;
-  if (sqlite?.startsWith("SQLITE_CONSTRAINT") || /\bconstraint failed:/i.test(message)) return d1Code.constraint;
-  if (/SQLITE_TOOBIG|too many SQL variables|statement too long/i.test(message)) return d1Code.limit;
-  if (/D1_TYPE_ERROR|D1_SESSION_ERROR|SQLITE_RANGE|parameter count|wrong number of (?:parameter )?bindings|invalid (?:session )?bookmark/i.test(message)) return d1Code.invalid;
-  if (/syntax error/i.test(message)) return d1Code.sql;
-  return d1Code.host;
-}
-
-function d1Value(value) {
-  if (value === null || typeof value === "string") return true;
-  if (typeof value === "number") return Number.isFinite(value) &&
-    (!Number.isInteger(value) || Number.isSafeInteger(value));
-  return Array.isArray(value) && value.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
-}
-
-function d1Partial(metadata, bookmark) {
-  const bytes = encoder.encode(JSON.stringify({ metadata, bookmark }));
-  return { code: d1Code.partial, bytes: bytes.length <= bodyLimit ? bytes :
-    encoder.encode(JSON.stringify({ metadata: [], bookmark })) };
-}
-
-async function databaseOperation(env, op, bytes) {
-  const invalid = { code: d1Code.invalid };
-  if (op.kind === "scope") return { code: d1Code.scope };
-  if (op.kind === "limit") return { code: d1Code.limit };
-  if (!["batch", "all", "run", "first", "raw", "rawColumns", "exec"].includes(op.kind) || !bytes ||
-      !op.binding || encoder.encode(op.binding).length > 256) return invalid;
-  if (!Object.hasOwn(env, op.binding)) return { code: d1Code.missingBinding };
-  let dispatched = false, completed = false, bookmark = null;
-  const metadata = [];
-  try {
-    const database = d1Database(env, op.binding);
-    if (database?.constructor?.name !== "D1Database") return { code: d1Code.wrongBinding };
-    let payload;
-    try { payload = JSON.parse(decoder.decode(bytes)); } catch { return invalid; }
-    const { session, statements, column } = payload ?? {};
-    if (column != null && typeof column !== "string") return invalid;
-    if (op.kind === "exec" && session != null) return invalid;
-    if (!Array.isArray(statements) || !statements.length ||
-        (op.kind !== "batch" && statements.length !== 1)) return invalid;
-    if (session != null && (typeof session !== "string" || !session.trim())) return invalid;
-    const target = session == null ? database : databaseCall(database, "withSession", session);
-    const prepared = [];
-    for (const item of statements) {
-      const { sql, params } = item ?? {};
-      if (typeof sql !== "string" || !sql.trim() || sql.includes("\0") ||
-          !Array.isArray(params) || !params.every(value =>
-            typeof value === "number" ? Number.isFinite(value) : d1Value(value))) return invalid;
-      if (params.length > 100 || encoder.encode(sql).length > 100000 ||
-          params.some(value => typeof value === "string" ? encoder.encode(value).length > 2000000 :
-            Array.isArray(value) && value.length > 2000000)) return { code: d1Code.limit };
-      if (op.kind === "exec") {
-        if (params.length) return invalid;
-        continue;
-      }
-      const statement = databaseCall(target, "prepare", sql);
-      // Use the documented binary input type, even though the pinned
-      // workerd adapter also accepts plain arrays of byte values.
-      const values = params.map(value => Array.isArray(value) ? Uint8Array.from(value) : value);
-      prepared.push(values.length ? databaseCall(statement, "bind", values) : statement);
+    facts.bookmark = native.after?.(h);
+// @end
+// @objects
+    // Workerd exposes these properties via prototype getters, not JSON.
+    const attributes = obj => {
+      const http = obj.httpMetadata;
+      return { key: obj.key, version: obj.version, size: obj.size, etag: obj.etag,
+        httpEtag: obj.httpEtag, uploaded: obj.uploaded.getTime(),
+        httpMetadata: http && { contentType: http.contentType, contentLanguage: http.contentLanguage,
+          contentDisposition: http.contentDisposition, contentEncoding: http.contentEncoding,
+          cacheControl: http.cacheControl, cacheExpiry: http.cacheExpiry?.getTime() },
+        customMetadata: obj.customMetadata, range: obj.range, storageClass: obj.storageClass,
+        checksums: obj.checksums };
+    };
+    if (value != null) switch (op.projection) {
+      case "object":
+        if (op.live && value.body) facts.source = registerSource(scope, value.body);
+        value = attributes(value);
+        break;
+      case "page":
+        value = { objects: value.objects.map(attributes), truncated: value.truncated,
+          cursor: value.cursor, delimitedPrefixes: value.delimitedPrefixes };
+        break;
+      case "upload": value = { key: value.key, uploadId: value.uploadId }; break;
+      case "receipt": value = { partNumber: value.partNumber, etag: value.etag }; break;
     }
-    // Nothing below this boundary is safe to retry based solely on a local
-    // decoding failure. A native batch remains one transactional call.
-    dispatched = true;
-    let outputs = [], first, raw, exec;
-    if (op.kind === "exec") {
-      exec = await databaseCall(target, "exec", statements[0].sql);
-    } else if (op.kind === "first") {
-      const value = await databaseCall(prepared[0], "first", column ?? undefined);
-      first = column == null ? { row: value } : { value };
-    } else if (op.kind === "raw" || op.kind === "rawColumns") {
-      const columnNames = op.kind === "rawColumns";
-      const rows = await databaseCall(prepared[0], "raw", { columnNames });
-      raw = { columns: columnNames && rows.length ? rows.shift() : null, rows };
+// @end
+// @storage
+    let data;
+    if (op.read_body) {
+      const stream = op.wrapped ? value.value : value;
+      facts.present = stream != null;
+      if (stream && op.live) facts.source = registerSource(scope, stream);
+      data = facts.source ? empty : await boundedBody(stream);
+      if (op.wrapped) facts.detail = encode({ metadata: value.metadata, cacheStatus: value.cacheStatus });
     } else {
-      outputs = op.kind === "batch" ? await databaseCall(target, "batch", prepared)
-        : [await databaseCall(prepared[0], op.kind)];
-      const failed = outputs.find(output => !output.success);
-      if (failed) {
-        const code = databaseError({ message: failed.error });
-        return { code: code === d1Code.host ? d1Code.unknown : code };
-      }
+      data = value === undefined ? empty : encoder.encode(encode(value instanceof Map ? [...value] : value));
     }
-    completed = true;
-    if (session != null) bookmark = databaseCall(target, "getBookmark");
-    const results = [];
-    for (const { meta, results: rows } of outputs) {
-      // Preserve statement indices. Once a metadata entry is unsafe, a
-      // later entry must never take its place in a partial batch.
-      if (metadata.length === results.length && meta && Number.isSafeInteger(meta.last_row_id) &&
-          Number.isFinite(meta.duration) && typeof meta.changed_db === "boolean" &&
-          (meta.timings == null || Number.isFinite(meta.timings.sql_duration_ms)) &&
-          (meta.served_by_primary == null || typeof meta.served_by_primary === "boolean") &&
-          [meta.served_by, meta.served_by_region, meta.served_by_colo].every(s => s == null || typeof s === "string") &&
-          [meta.size_after, meta.rows_read, meta.rows_written, meta.changes, meta.total_attempts ?? 0]
-            .every(n => Number.isSafeInteger(n) && n >= 0)) metadata.push(meta);
-      results.push({ rows: rows ?? [], meta });
-    }
-    const invalidRow = row => !Object.values(row).every(d1Value);
-    if (metadata.length !== outputs.length || results.some(out => out.rows.some(invalidRow)) ||
-        raw?.rows.some(invalidRow) || (first?.row && invalidRow(first.row)) ||
-        (first && "value" in first && !d1Value(first.value))) return d1Partial(metadata, bookmark);
-    const data = encoder.encode(JSON.stringify({ results, bookmark, first, raw, exec }));
-    return data.length > bodyLimit ? d1Partial(metadata, bookmark) : { code: d1Code.success, bytes: data };
+    facts.overflow = !data || data.length > bodyLimit;
+    return { code: 0, info: encoder.encode(JSON.stringify(facts)), bytes: facts.overflow ? empty : data };
   } catch (error) {
-    if (completed) return d1Partial(metadata, bookmark);
-    const code = databaseError(error);
-    return { code: dispatched && (op.kind === "exec" || code === d1Code.host) ? d1Code.unknown : code };
-  }
-}
-
-// Only generated selectors and calls can access declared R2 resources.
-function r2Bucket(env, name) {
-  switch (name) {
-    /* R2_BINDINGS */
-    default: return undefined;
-  }
-}
-
-function bucketCall(resource, method, key, options, body) {
-  switch (method) {
-    /* R2_METHODS */
-    default: throw new TypeError("Invalid bucket operation");
-  }
-}
-
-function multipartCall(resource, method, options, body) {
-  switch (method) {
-    /* MULTIPART_METHODS */
-    default: throw new TypeError("Invalid multipart operation");
-  }
-}
-
-const r2Code = {
-  missing: 0, head: 1, body: 2, stored: 3, deleted: 4, page: 5, condition: 6,
-  limit: 7, invalid: 8, host: 9, missingBinding: 12, wrongBinding: 13,
-  scope: 15, upload: 16, part: 17, aborted: 18, notStored: 19, range: 20,
-  checksum: 21, notFound: 22, conflict: 23, throttled: 24, internal: 25,
-};
-
-function r2Error(error) {
-  // The binding sometimes exposes only a numeric suffix. Never return the
-  // message: it can include a key, a digest or a multipart identifier.
-  const code = error?.code ?? /\((\d+)\)$/.exec(error?.message)?.[1];
-  switch (Number(code)) {
-    case 10007: case 10024: return r2Code.notFound;
-    // Pinned Miniflare uses the six-digit 100100 for ENTITY_TOO_LARGE.
-    case 10010: case 100100: case 10012: return r2Code.limit;
-    case 10037: return r2Code.checksum;
-    case 10039: return r2Code.range;
-    case 10069: return r2Code.conflict;
-    case 10058: return r2Code.throttled;
-    case 10001: return r2Code.internal;
-    case 10011: case 10020: case 10022: case 10025: case 10029: case 10048: return r2Code.invalid;
-    default: return error instanceof TypeError || error instanceof RangeError ? r2Code.invalid : r2Code.host;
-  }
-}
-
-function r2Key(key) {
-  return typeof key === "string" && key.length > 0 && encoder.encode(key).length <= 1024;
-}
-
-function r2Options(options) {
-  for (const [owner, field] of [[options.onlyIf, "uploadedBefore"], [options.onlyIf, "uploadedAfter"],
-    [options.httpMetadata, "cacheExpiry"]]) {
-    if (owner?.[field] != null) {
-      const date = new Date(owner[field]);
-      if (!Number.isFinite(date.getTime())) throw new RangeError("Invalid date");
-      owner[field] = date;
-    }
-  }
-  const range = options.range;
-  if (range) {
-    for (const name of ["offset", "length", "suffix"]) {
-      const n = range[name];
-      if (n != null && (!Number.isSafeInteger(n) || n < 0)) {
-        throw new RangeError("Invalid range");
-      }
-    }
-  }
-  const hashes = { md5: 32, sha1: 40, sha256: 64, sha384: 96, sha512: 128 };
-  let count = 0;
-  for (const [name, size] of Object.entries(hashes)) {
-    if (options[name] == null) continue;
-    if (++count > 1 || options[name].length !== size || !/^[a-f\d]+$/i.test(options[name])) {
-      throw new TypeError("Invalid checksum");
-    }
-  }
-  return options;
-}
-
-function r2Object(object) {
-  const http = object.httpMetadata;
-  return {
-    key: object.key, version: object.version, size: object.size, etag: object.etag,
-    httpEtag: object.httpEtag, uploaded: object.uploaded.getTime(),
-    httpMetadata: http ? {
-      contentType: http.contentType, contentLanguage: http.contentLanguage,
-      contentDisposition: http.contentDisposition, contentEncoding: http.contentEncoding,
-      cacheControl: http.cacheControl, cacheExpiry: http.cacheExpiry?.getTime(),
-    } : {},
-    customMetadata: object.customMetadata ?? {}, range: object.range,
-    // Local Miniflare reports an empty class for the bucket default.
-    storageClass: object.storageClass || "Standard", checksums: object.checksums,
-  };
-}
-
-function r2Data(code, data) {
-  const bytes = encoder.encode(JSON.stringify(data));
-  return bytes.length <= bodyLimit ? { code, bytes } : { code: r2Code.limit };
-}
-
-async function r2Operation(scope, op, bytes, request) {
-  const invalid = { code: r2Code.invalid };
-  if (op.kind === "scope" || op.mode === 16) return { code: r2Code.scope };
-  if (op.kind === "limit") return { code: r2Code.limit };
-  if (!op.binding || encoder.encode(op.binding).length > 256) return invalid;
-  if (!Object.hasOwn(scope.env, op.binding)) return { code: r2Code.missingBinding };
-  let input;
-  try {
-    const bucket = r2Bucket(scope.env, op.binding);
-    if (Object.prototype.toString.call(bucket) !== "[object R2Bucket]") return { code: r2Code.wrongBinding };
-    if (bytes?.length > bodyLimit) return { code: r2Code.limit };
-    if ((op.kind === "delete" || op.kind === "complete") && (op.mode || !bytes)) return invalid;
-    const options = r2Options(JSON.parse(op.kind === "complete" ? exactDecoder.decode(bytes) : op.options));
-    if (options.range?.length === 0 || options.range?.suffix === 0) return { code: r2Code.range };
-    const key = op.key;
-    if (op.kind === "list") {
-      if (options.limit != null && (options.limit < 1 || options.limit > 1000)) return invalid;
-      const page = await bucketCall(bucket, "list", null, options);
-      return r2Data(r2Code.page, { objects: page.objects.map(r2Object),
-        truncated: page.truncated, cursor: page.cursor, delimitedPrefixes: page.delimitedPrefixes });
-    }
-    if (op.kind === "delete") {
-      const keys = JSON.parse(exactDecoder.decode(bytes));
-      if (!Array.isArray(keys) || !keys.length || keys.length > 1000 || !keys.every(r2Key)) return invalid;
-      await bucketCall(bucket, "delete", keys);
-      return { code: r2Code.deleted };
-    }
-    if (!r2Key(key)) return invalid;
-    if (op.kind === "head" || op.kind === "get") {
-      const obj = await bucketCall(bucket, op.kind, key, options);
-      if (obj === null) return { code: r2Code.missing };
-      if (op.kind === "head") return r2Data(r2Code.head, r2Object(obj));
-      if (!obj.body) return r2Data(r2Code.condition, r2Object(obj));
-      const id = registerSource(scope, obj.body);
-      return r2Data(r2Code.body, { id, object: r2Object(obj) });
-    }
-    if (op.kind === "createMultipartUpload") {
-      const upload = await bucketCall(bucket, "createMultipartUpload", key, options);
-      return r2Data(r2Code.upload, { binding: op.binding, key: upload.key, uploadId: upload.uploadId });
-    }
-    if (op.kind !== "put" && (typeof options.uploadId !== "string" || !options.uploadId)) return invalid;
-    if (op.kind === "uploadPart" && (!Number.isInteger(options.partNumber) ||
-        options.partNumber < 1 || options.partNumber > 10000)) return invalid;
-    if (op.kind === "put" || op.kind === "uploadPart") {
-      // Preserve the workerd stream's known length. A JS transform would
-      // discard it. Never collect an unknown-length upload into an array.
-      if ((op.mode & 1) && !(op.mode >>> 8 ? scope.downloads.has(op.mode >>> 8) : scope.pendingBody)) {
-        return { code: r2Code.scope };
-      }
-      if (op.mode) input = uploadBody(scope, request, op.mode, bytes, op.exact_length, true);
-    }
-    if (op.kind === "put") {
-      const obj = await bucketCall(bucket, "put", key, options, input ?? bytes);
-      return obj === null ? { code: r2Code.notStored } : r2Data(r2Code.stored, r2Object(obj));
-    }
-    const multipart = bucketCall(bucket, "resumeMultipartUpload", key, options);
-    switch (op.kind) {
-      case "uploadPart": {
-        const part = await multipartCall(multipart, "uploadPart", options, input ?? bytes ?? empty);
-        return r2Data(r2Code.part, { partNumber: part.partNumber, etag: part.etag });
-      }
-      case "complete": {
-        if (!Array.isArray(options.parts) || !options.parts.length || options.parts.length > 10000) return invalid;
-        const numbers = new Set();
-        for (const part of options.parts) {
-          if (!Number.isInteger(part?.partNumber) || part.partNumber < 1 || part.partNumber > 10000 ||
-              typeof part.etag !== "string" || !part.etag || numbers.has(part.partNumber)) return invalid;
-          numbers.add(part.partNumber);
-        }
-        const obj = await multipartCall(multipart, "complete", options);
-        return r2Data(r2Code.stored, r2Object(obj));
-      }
-      case "abort":
-        await multipartCall(multipart, "abort", options);
-        return { code: r2Code.aborted };
-      default: return invalid;
-    }
-  } catch (error) {
-    return error instanceof SyntaxError ? invalid : { code: r2Error(error) };
+    facts.error_name = error?.name ?? "";
+    // Keep diagnostic text inside the private decode turn. Bound both ends:
+    // native errors can prefix an operation and suffix a status code.
+    const message = String(error?.message ?? "");
+    facts.message = message.length <= 65536 ? message : message.slice(0, 32768) + "…" + message.slice(-32768);
+    facts.number = String(error?.code ?? "");
+    return { code: 9, info: encoder.encode(JSON.stringify(facts)) };
   } finally {
     finishUpload(scope, request, input);
   }
 }
-
+// @end
+// @readers
 // Native readers and tee queues belong to this fetch only. No handle or
 // borrowed view of the Wasm heap crosses a read promise.
 function pressureNode() {
@@ -1616,30 +1239,29 @@ function closeStreams(scope) {
   }
 }
 
+// @end
+// @steps
 async function operation(scope, op, bytes, request, family) {
   const stream = family === stepFlag.stream;
-  const r2 = family === stepFlag.r2;
-  const d1 = family === stepFlag.d1;
-  const kv = family === stepFlag.kv;
   const fetching = family === stepFlag.fetch;
-  const name = stream ? "worker.reader" : d1 ? "worker.d1" : r2 ? "worker.r2" :
-    kv ? kvSpan(op.kind) : fetching ? "worker.fetch" : "worker.cache";
+  const name = op.span || (stream ? "worker.reader" : fetching ? "worker.fetch" : "worker.cache");
   const trace = openTrace(scope.trace, name);
   try {
     let result;
     switch (family) {
+// @readers
       case stepFlag.stream: result = await streamOperation(scope, op, bytes, request); break;
-      case stepFlag.d1: result = await databaseOperation(scope.env, op, bytes); break;
-      case stepFlag.r2: result = await r2Operation(scope, op, bytes, request); break;
-      case stepFlag.kv: result = await kvOperation(scope, op, bytes, request); break;
+// @steps
       case stepFlag.fetch: result = await outbound(op, bytes, scope, request); break;
       case stepFlag.cache: result = await cacheOperation(op, bytes, scope, request); break;
-      default: throw new TypeError("Unknown continuation family");
+// @storage
+      default:
+        scope.nativeTrace = trace;
+        return await nativeExchange(scope, op, bytes, request);
+// @steps
     }
-    const failed = d1 ? result.code !== d1Code.success :
-      r2 ? result.code >= r2Code.limit && (result.code < r2Code.upload || result.code > r2Code.notStored) :
-      stream ? result.code >= 7 && result.code !== 11 :
-      result.code >= (kv ? kvCode.limit : cacheCode.used);
+    const failed = stream ? result.code >= 7 && result.code !== 11 :
+      result.code >= cacheCode.used;
     trace?.end(result.code === cacheCode.aborted ? "cancelled" : failed ? "error" : "ok");
     return result;
   } catch (error) {
@@ -1657,6 +1279,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
     const state = packet.subarray(4, 4 + n);
     const command = packet.subarray(4 + n);
     const family = reply.flags;
+    const admission = wasm.worker_admit(family, turn, reads);
     const op = wasm.worker_resume && command.length > metadataLimit ? null : JSON.parse(decoder.decode(command));
     // State cannot retain a stream. Release an ignored GET before starting
     // another resource operation, so idle bodies cannot exhaust connections.
@@ -1666,17 +1289,17 @@ async function runSteps(reply, invocation, request, scope, metadata) {
         return { flags: 0, body: headOnly ? null : encoder.encode("Store requires an unused buffered response within SDK limits"),
           extra: encoder.encode('{"status":500}') };
       }
-      if (turn < 16) await operation(scope, op, reply.body, request, stepFlag.cache);
+      if (!admission) await operation(scope, op, reply.body, request, stepFlag.cache);
       else if (tracing) openTrace(scope.trace, "worker.cache").end("skipped");
       return { flags: 0, body: headOnly ? null : reply.body, extra: encoder.encode(JSON.stringify(op.response)) };
     }
-    const reader = family === stepFlag.stream;
-    const used = reader ? reads++ : turn++;
-    const limit = reader ? 65536 : 16;
-    if (used > limit) throw new RangeError("Continuation ignored the operation limit");
-    const { code, info = empty, bytes = empty } = used === limit || !op
+    if (family === stepFlag.stream) reads++;
+    else turn++;
+    if (admission === 2) throw new RangeError("Continuation ignored the operation limit");
+    const { code, info = empty, bytes = empty } = admission || !op
       ? { code: cacheCode.limit }
       : await operation(scope, op, reply.body, request, family);
+    scope.native = scope.before = scope.after = scope.cacheCall = scope.openCache = undefined;
     if (wasm.worker_resume) {
       reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out, d) =>
           wasm.worker_resume(a, state.length, b, info.length, c, bytes.length, d, metadata.length,
@@ -1690,6 +1313,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
   return reply;
 }
 
+// @end
 return {
   get retired() { return retired; },
   async fetch(request, env, ctx) {
@@ -1751,6 +1375,7 @@ async function handle(request, env, ctx, trace) {
           wasm.worker_fetch(a, head.length, b, body.length, c, cf.length, d, metadata.length,
             invocation, live, out, out + 4, out + 8), metadata));
       let reply = live || !request.body ? begin(empty) : await bufferRequest(request, scope, bodyLimit, begin);
+// @body
       if (reply?.flags === bodyFlag.buffer || reply?.flags === bodyFlag.read) {
         scope.trace = openTrace(trace, reply.flags === bodyFlag.buffer ? "worker.buffer" : "worker.read");
         try {
@@ -1763,8 +1388,11 @@ async function handle(request, env, ctx, trace) {
           scope.trace = trace;
         }
       }
+// @end
       if (reply instanceof Response) return reply;
+// @steps
       if (isStep(reply?.flags)) reply = await runSteps(reply, invocation, request, scope, metadata);
+// @end
       if (!reply) return Response.error();
       const init = JSON.parse(decoder.decode(reply.extra));
       if (!reply.flags) return new Response(reply.body, init);
@@ -1791,7 +1419,10 @@ async function handle(request, env, ctx, trace) {
         for (const timer of scope.timers.values()) clearTimeout(timer.handle);
       }
       if (!stream) releaseSources(scope);
+// @readers
+      scope.nativeTrace?.end("error");
       closeStreams(scope);
+// @end
       discardDownloads(scope);
       if (scope.pendingBody && !scope.failedOpen && !request.body.locked) {
         ctx.waitUntil(drain(request.body));
