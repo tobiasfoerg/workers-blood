@@ -27,10 +27,16 @@ fn json_response_bytes<T: std.Json>(value: T, worker: bool) -> Vec<u8> fails { R
 priv fn canonical_string_array(raw: [u8]) -> bool {
     let end = raw.len - 1
     if raw[end] != ']' || raw[end - 1] != '"' { return false }
+    // Sample both ends before scanning so long first or last strings stay
+    // on the ordinary path even when the rest of the array is dense.
+    let sample: u64 = 96
+    if std.bytes.find_byte(raw, 2, 1 + sample, '"') == 1 + sample { return false }
+    if std.bytes.rfind_byte(raw[end - sample..end - 1], '"').is_none() { return false }
 
-    // Validate the tail in reverse first, including one full block so that
-    // a late outlier can fail without scanning the entire array.
-    let tail = end - (end - 1) % 32 - 32
+    // Validate the tail in reverse first so a late outlier can fail without
+    // scanning the prefix. Keep the scalar work small for short documents.
+    let tail_bytes: u64 = if raw.len < 1024 { 32 } else { 128 }
+    let tail = end - (end - 1) % 32 - tail_bytes
     let right = end
     let right_inside = false
     let before_open = false
@@ -58,10 +64,22 @@ priv fn canonical_string_array(raw: [u8]) -> bool {
     let at: u64 = 1
     let inside = false
     let after_close = false
+    let quote_credit: u32 = 6
     while at < tail {
         let block = std.simd.u8x32.load(raw, at)
         if ((block == backslash) | std.simd.u8x32.in_range(block, 0, 31)).any() { return false }
         let quotes = (block == quote).bitmask()
+        // The ordinary parser is already cheap on long literal runs. Require
+        // roughly two quotes per 32 bytes and cap the credit so a dense prefix
+        // cannot subsidize an arbitrarily sparse suffix.
+        let credit = quote_credit + quotes.popcount()
+        if credit < 2 { return false }
+        quote_credit = std.num.min(credit - 2, 6u32)
+        if quotes == 0 {
+            if !inside { return false }
+            at += 32
+            continue
+        }
         // Prefix XOR toggles the inside bit at every quote (inclusive).
         let content = quotes
         content ^= content << 1

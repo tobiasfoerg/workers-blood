@@ -51,12 +51,13 @@ test "Response.json normalizes nested values, including object keys and exact nu
 priv struct ResponseJsonRaw {
     text: str,
     invalid_byte: bool = false,
+    invalid_at: u64 = 1,
 }
 
 impl std.Json for ResponseJsonRaw {
     fn to_json(value: Self, mut out: [u8], mut at: u64) {
         std.json.put(mut out, mut at, value.text)
-        if value.invalid_byte && out.len() > 1 { out[1] = 255 }
+        if value.invalid_byte && out.len() > value.invalid_at { out[value.invalid_at] = 255 }
     }
     fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
         ResponseJsonRaw { text: std.json.raw_value_at(bytes, mut at, 0)? }
@@ -392,25 +393,26 @@ test "Response.json preserves escapes at block boundaries and near EOF" {
 }
 
 test "Response.json validates compact string arrays across every SIMD boundary" {
+    let prefix = "["
+    for _ in 0..36 { prefix.push("\"abc\",") }
     let payload = ""
     let tail = ""
-    for _ in 0..224 { payload.push("x") }
     for _ in 0..31 { tail.push("y") }
     for _ in 0..64 {
-        let text = "[\"$payload\",\"\",\"é漢𝌆,{}[]\",\"\"]"
+        let text = "$prefix\"$payload\",\"\",\"é漢𝌆,{}[]\",\"\"]"
         let raw = ResponseJsonRaw { text: text.clone() }
         assert Response.json(raw)?.text()? == text
         assert Response.json_worker(raw)?.text()? == text
 
         for suffix in [r#"","",]"#, r#"" "x"]"#, r#"",""x"]"#, r#"",,"x"]"#,
             r#"","x" ] []"#, "\t\"]", r#"","\q"]"#, r#"","x]"#] {
-            let invalid = ResponseJsonRaw { text: "[\"$payload$suffix" }
+            let invalid = ResponseJsonRaw { text: "$prefix\"$payload$suffix" }
             assert (try Response.json(invalid)).err() is .Some(.InvalidJson)
             assert (try Response.json_worker(invalid)).err() is .Some(.InvalidJson)
         }
-        let joined = "[\"$payload\",\"$tail\"]"
+        let joined = "$prefix\"$payload\",\"$tail\"]"
         assert Response.json(ResponseJsonRaw { text: joined.clone() })?.text()? == joined
-        let missing_comma = ResponseJsonRaw { text: "[\"$payload\"\"$tail\"]" }
+        let missing_comma = ResponseJsonRaw { text: "$prefix\"$payload\"\"$tail\"]" }
         assert (try Response.json(missing_comma)).err() is .Some(.InvalidJson)
         payload.push("x")
         tail.push("y")
@@ -426,6 +428,7 @@ test "Response.json preserves typed string lists and canonicalizes ineligible cu
         compact.push("\"é漢𝌆,{}[] $i\"")
     }
     let result = "$compact]"
+    assert checked_document(result, false)?.is_none()
     assert Response.json(values)?.text()? == result
     assert Response.json_worker(values)?.text()? == result
 
@@ -440,7 +443,27 @@ test "Response.json preserves typed string lists and canonicalizes ineligible cu
         assert Response.json_worker(raw)?.text()? == text
     }
 
-    let invalid_utf8 = ResponseJsonRaw { text: result, invalid_byte: true }
-    assert (try Response.json(invalid_utf8)).err() is .Some(.InvalidJson)
-    assert (try Response.json_worker(invalid_utf8)).err() is .Some(.InvalidJson)
+    for invalid_at in [2u64, 33, 65, 256, result.len() - 3] {
+        let invalid = ResponseJsonRaw { text: result.clone(), invalid_byte: true, invalid_at }
+        assert (try Response.json(invalid)).err() is .Some(.InvalidJson)
+        assert (try Response.json_worker(invalid)).err() is .Some(.InvalidJson)
+    }
+}
+
+test "Response.json handles sparse string arrays with late escapes and mixed elements" {
+    for width in [63u64, 64, 65, 93, 125, 509] {
+        let label = ""
+        for _ in 0..width { label.push("x") }
+        let prefix = "[\"label\","
+        for _ in 0..20 { prefix.push("\"$label\",") }
+        let compact = "$prefix\"$label\"]"
+        let escaped = "$prefix\"\\n$label\",\"\\u0041$label\"]"
+        let mixed = "$prefix{\"z\":-0,\"2\":1},null,\"$label\"]"
+        assert checked_document(compact, false)?.is_some()
+        assert Response.json(ResponseJsonRaw { text: compact.clone() })?.text()? == compact
+        assert Response.json(ResponseJsonRaw { text: escaped.clone() })?.text()? == "$prefix\"\\n$label\",\"A$label\"]"
+        assert Response.json(ResponseJsonRaw { text: mixed.clone() })?.text()? == "$prefix{\"2\":1,\"z\":0},null,\"$label\"]"
+        assert Response.json_worker(ResponseJsonRaw { text: escaped.clone() })?.text()? == escaped
+        assert Response.json_worker(ResponseJsonRaw { text: mixed.clone() })?.text()? == mixed
+    }
 }

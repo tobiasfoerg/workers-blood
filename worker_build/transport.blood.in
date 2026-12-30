@@ -2,7 +2,7 @@ namespace web_api
 
 // Reuse the portable serializer for metadata crossing a JS object boundary.
 pub fn native_json(text: str) -> str fails { ResponseError } {
-    let .Some(data) = checked_document(text, false)? else { fail .InvalidJson }
+    let .Some(data) = checked_document(text, false)? else { return text.clone() }
     std.text.from_utf8_slice(data) catch { _ => fail .InvalidJson }
 }
 
