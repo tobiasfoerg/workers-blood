@@ -54,12 +54,14 @@ test "long component scans match short encoding for isolated and dense escapes" 
             dense.push(byte)
             expected.push(escaped)
         }
-        // The scalar batch can end inside a UTF-8 scalar. Each byte must still
-        // be encoded once, including when a later clean span resumes scanning.
         let unicode = "é🦀"
         let escaped_unicode = "%C3%A9%F0%9F%A6%80"
-        assert encode_url_part("${dense}${unicode}${dense}${plain}${unicode}${plain}", set) ==
-            "${expected}${escaped_unicode}${expected}${plain}${escaped_unicode}${plain}"
+        let mixed = "${dense}${unicode}${dense}${plain}${unicode}${plain}"
+        let escaped_mixed = "${expected}${escaped_unicode}${expected}${plain}${escaped_unicode}${plain}"
+        assert encode_url_part(mixed, set) == escaped_mixed
+        // A clean initial sample selects the scanner. Its later scalar batch
+        // can end inside a UTF-8 scalar before clean spans resume.
+        assert encode_url_part(" ${plain}${mixed}", set) == "%20${plain}${escaped_mixed}"
     }
 }
 
