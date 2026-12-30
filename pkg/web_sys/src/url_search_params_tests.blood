@@ -299,6 +299,14 @@ test "duplicate edits preserve order, first position and filtered values" {
     assert budgeted.size() == 0
 }
 
+test "unfiltered delete compacts separated matches and leaves copies intact" {
+    let params = URLSearchParams.new("before=kept&tag=one&middle=value-longer-than-inline&tag=two&after=kept&tag=three")
+    let copy = params.clone()
+    copy.delete("tag")
+    assert copy.entries() == [("before", "kept"), ("middle", "value-longer-than-inline"), ("after", "kept")]
+    assert params.get_all("tag") == ["one", "two", "three"]
+}
+
 test "mutations keep a realistic URL href synchronized" {
     let query = std.bytes.Bytes.new()
     query.push_str("q=trail+running+shoes~sale&page=2")

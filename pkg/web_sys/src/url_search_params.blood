@@ -200,10 +200,23 @@ pub fn URLSearchParams.delete(mut params: URLSearchParams, name: str, value: Opt
     let length = params.pairs.len()
     let has_value: bool = value is .Some(_)
     let want: str = value ?? ""
-    params.pairs.retain { pair =>
-        !(pair.0 == name && (!has_value || pair.1 == want))
+    let first = params.pairs.find_index { pair => pair.0 == name && (!has_value || pair.1 == want) }
+    let .Some(start) = first else { return }
+
+    // Leave the prefix untouched and borrow the tail mutably once. The
+    // first match creates a gap, so every retained item in the tail shifts.
+    let kept: u64 = 0
+    {
+        let tail = params.pairs.items.slice_mut(start, length)
+        for i in 1..length - start {
+            if tail[i].0 != name || (has_value && tail[i].1 != want) {
+                std.slice.swap(mut tail, kept, i)
+                kept += 1
+            }
+        }
     }
-    if params.pairs.len() != length { params.replacements.reset() }
+    params.pairs.truncate(start + kept)
+    params.replacements.reset()
 }
 
 /// The number of pairs.
