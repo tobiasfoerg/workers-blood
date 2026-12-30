@@ -132,10 +132,15 @@ priv fn parse_mime(raw: str, a: u64, b: u64) -> Option<ParsedMime> {
     while first < b && is_http_ws(bytes[first]) { first += 1 }
     let last = b
     while last > first && is_http_ws(bytes[last - 1]) { last -= 1 }
+    // Keep nearby slashes and short malformed members on the scalar path.
+    let short_end = first + std.num.min(last - first, 12)
+    let slash = std.bytes.find_byte(bytes, first, short_end, '/')
+    if slash == short_end && slash < last { slash = std.bytes.find_byte(bytes, slash, last, '/') }
+    if slash == first || slash == last { return .None }
     let input: view str = raw[first..last]
     let n = input.len()
-    let pos = std.bytes.find_byte(bytes, first, last, '/') - first
-    if pos == n || !valid_name(input[0..pos]) { return .None }
+    let pos = slash - first
+    if !valid_name(input[0..pos]) { return .None }
     pos += 1
     let subtype_start = pos
     while pos < n && input.byte(pos) != ';' { pos += 1 }
@@ -273,6 +278,7 @@ priv fn extract_mime_value(raw: str) -> Option<ParsedMime> {
         let end = header_separator(raw, start, ',')
         let value_start = start
         start = end + 1
+        if end == value_start { continue }
         let .Some(temp) = parse_mime(raw, value_start, end) else { continue }
         if temp.essence == "*/*" { continue }
         let current: Option<str> = .None
