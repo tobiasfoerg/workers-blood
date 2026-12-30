@@ -15,6 +15,13 @@ pub fn URL.set_pathname(mut url: URL, value: str) {
         return
     }
 
+    if !file && !value.is_empty() && !value.starts_with("/")
+        && relative_path(value, special) is .Some(path) {
+        url.inner.path = move path
+        url.refresh()
+        return
+    }
+
     let input = url_strip_tabs(value)
     if input.is_empty() && !special && url.has_authority() {
         url.inner.path = ""
@@ -30,6 +37,54 @@ pub fn URL.set_pathname(mut url: URL, value: str) {
         url.inner.path = parsed.path.clone()
     }
     url.refresh()
+}
+
+// The path percent-encode set also treats '?' and '#' as path data here.
+priv const PATH_STOPS: std.bytes.ByteSet = std.bytes.ByteSet.range(127, 255)
+    .union(std.bytes.ByteSet.ascii_ctrl_or(b" \"#<>?^`{}"))
+
+priv fn relative_path(value: str, special: bool) -> Option<str> {
+    let bytes: [u8] = value
+    let at = std.bytes.find_byte3(bytes, 0, bytes.len, '.', '%', '\\')
+    while at < bytes.len {
+        let b = bytes[at]
+        if b == '\\' && special { return .None }
+        // Only a segment starting with '.' or '%2e' can be a dot segment.
+        if at == 0 || bytes[at - 1] == '/' {
+            if b == '.' || (b == '%' && bytes.len - at >= 3 && bytes[at + 1] == '2'
+                && (bytes[at + 2] | 32) == 'e') { return .None }
+        }
+        at = std.bytes.find_byte3(bytes, at + 1, bytes.len, '.', '%', '\\')
+    }
+    // Stripping a tab or newline can expose a separator or form a dot segment.
+    if std.bytes.find_byte3(bytes, 0, bytes.len, '\t', '\r', '\n') < bytes.len { return .None }
+
+    let .Some(first) = PATH_STOPS.find_first(bytes, 0) else {
+        let path = "/"
+        path.push(value)
+        return .Some(move path)
+    }
+    let out = std.text.Builder.with_capacity(value.len() + 1)
+    out.push_byte('/')
+    let start = 0
+    let stop = first
+    while stop < bytes.len {
+        let b = bytes[stop]
+        if start < stop { out.push_str_range(value, start, stop - start) }
+        out.push_byte('%')
+        out.push_hex(b.to_u64(), 2, .Upper)
+        start = stop + 1
+        stop = start
+        // Check nearby escapes directly; use the bulk scan for longer spans.
+        while stop < bytes.len && stop - start < 16 && !PATH_STOPS.contains(bytes[stop]) {
+            stop += 1
+        }
+        if stop - start == 16 {
+            stop = PATH_STOPS.find_first(bytes, stop) ?? bytes.len
+        }
+    }
+    if start < bytes.len { out.push_str_range(value, start, bytes.len - start) }
+    .Some(out.finish())
 }
 
 /// Replaces the fragment; empty input removes it, while `"#"` leaves a bare delimiter.
