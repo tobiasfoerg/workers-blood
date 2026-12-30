@@ -32,6 +32,12 @@ test "D1 first column keeps the bookmark on unsafe or overflow recovery" {
     assert unsafe_reply.bookmark == .Some("resume") && unsafe_reply.metadata.is_empty()
     assert overflow_reply.bookmark == .Some("resume")
     assert overflow_reply.metadata.len() == 1 && overflow_reply.metadata[0].rows_read == 1
+
+    let valid = b"[0,255]"
+    let completed = b"{\"tag\":\"firstColumn\",\"binding\":\"DB\",\"bookmark\":\"resume\"}"
+    assert native_d1(0, completed, valid) is .Success(_)
+    assert native_d1(0, unsafe_info, valid) is .Error(.ResultUnavailable(_))
+    assert native_d1(0, overflow_info, valid) is .Error(.ResultUnavailable(_))
 }
 
 test "D1 first column counts raw value bytes and an escaped bookmark at the exact limit" {
