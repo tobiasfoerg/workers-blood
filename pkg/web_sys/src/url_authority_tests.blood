@@ -16,6 +16,41 @@ test "protocol accepts scheme syntax and elides the new default port" {
     assert url.href() == "https://user@example.com/a?word=%20#top"
 }
 
+test "protocol overrides ignore long suffixes without allocating for them" {
+    let suffix = std.text.repeat("A", 65536)
+    let valid = "\tHt\nTp\rS://ignored.example/$suffix\t"
+    let invalid_first = "\t0https:$suffix"
+    let invalid_later = "http\u{000c}s:$suffix"
+    let url = URL.new("http://user@example.com:443/a?word=%20#top")?
+
+    let before = std.perf.heap_bytes()
+    url.set_protocol(valid)
+    url.set_protocol(invalid_first)
+    url.set_protocol(invalid_later)
+    assert std.perf.heap_bytes() - before < 1024
+    assert url.href() == "https://user@example.com/a?word=%20#top"
+    assert url.params.get("word") == .Some(" ")
+}
+
+test "protocol overrides preserve syntax across the short scheme scan boundary" {
+    let suffix = std.text.repeat("A", 128)
+    let ten_tabs = std.text.repeat("\t", 10)
+    let eleven_tabs = std.text.repeat("\t", 11)
+    let url = URL.new("http://example.com:443/path?#")?
+    url.set_protocol("${ten_tabs}HTTPS:$suffix")
+    assert url.href() == "https://example.com/path?#"
+    url.set_protocol("${eleven_tabs}https\u{000b}:$suffix")
+    assert url.href() == "https://example.com/path?#"
+    url.set_protocol("${eleven_tabs}ftp:$suffix")
+    assert url.href() == "ftp://example.com/path?#"
+
+    let custom = URL.new("custom://example.com:443/a")?
+    custom.set_protocol("A0+\t.-:$suffix")
+    assert custom.href() == "a0+.-://example.com:443/a"
+    custom.set_protocol("${eleven_tabs}LONG-CUSTOM+SCHEME.2:$suffix")
+    assert custom.href() == "long-custom+scheme.2://example.com:443/a"
+}
+
 test "authority setters preserve the live query, fragment and credentials" {
     let url = URL.new("https://user:pass@example.com:8443/path?#")?
     url.params.append("q", "hello world")
