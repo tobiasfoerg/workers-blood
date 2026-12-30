@@ -461,7 +461,7 @@ Package {
     ]
     caps: []
     ffi: Ffi {
-        symbols: ["worker_start", "worker_stream", "worker_fetch", "worker_read", "worker_pull", "worker_drop",
+        symbols: ["worker_start", "worker_stream", "worker_fetch", "worker_read", "worker_read_chunk", "worker_pull", "worker_drop",
             "worker_wait_until", "worker_admit", "worker_cache_resume", "worker_resume", "blood_console_write", "blood_wait_until", "blood_pass_through",
             "blood_env_read", "worker_body", "blood_trace_record", "blood_trace_id", "blood_span_id", "blood_parent_id",
             "blood_now_ms", "blood_abort_schedule", "worker_abort_timer", "worker_release_timer",

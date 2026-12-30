@@ -158,7 +158,7 @@ priv fn finish_response(move response: worker.Response, invocation: u64, head_on
     if mode == 16 { return 0 }
     flags = mode
     if head_only && mode == 0 { payload = .None }
-    length = match payload { .None => 0, .Some(data) => data.len().to_u32() }
+    if payload is .Some(data) { length = data.len().to_u32() } else { length = 0 }
     init_length = init.len().to_u32()
     std.hot.box_new(Reply { body: move payload, init: std.bytes.of_str(init) })
 }
@@ -172,12 +172,29 @@ pub fn pull(previous: [u8], bytes: [u8], done: bool, cancelled: bool, mut length
 pub fn read(handle: u64, mut out: [u8], mut init: [u8]) -> bool {
     std.hot.with_box_mut<Reply, bool>(handle) { response =>
         for i in 0..response.init.len() { init[i] = response.init[i] }
-        match response.body {
-            .None => false,
-            .Some(bytes) => {
-                for i in 0..bytes.len() { out[i] = bytes[i] }
-                true
-            },
+        if response.body is .Some(bytes) {
+            for i in 0..bytes.len() { out[i] = bytes[i] }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+@export("worker_read_chunk")
+pub fn read_chunk(handle: u64, offset: u32, mut out: [u8], mut init: [u8], include_init: bool) -> bool {
+    std.hot.with_box_mut<Reply, bool>(handle) { response =>
+        if include_init {
+            if init.len() != response.init.len() { return false }
+            for i in 0..response.init.len() { init[i] = response.init[i] }
+        }
+        if response.body is .Some(bytes) {
+            let start = offset.to_u64()
+            if start > bytes.len() || out.len() > bytes.len() - start { return false }
+            for i in 0..out.len() { out[i] = bytes[start + i] }
+            true
+        } else {
+            false
         }
     }
 }

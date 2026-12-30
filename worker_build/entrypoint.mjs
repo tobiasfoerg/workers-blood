@@ -6,6 +6,7 @@ const decoder = new TextDecoder();
 const exactDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const levels = ["log", "debug", "info", "warn", "error"];
 const tracing = TRACING_ENABLED;
+const outputChunkSize = 64 * 1024;
 const invocations = new Map();
 let nextInvocation = 1n;
 
@@ -258,15 +259,37 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
         (length > bodyLimit || extra > metadataLimit)) {
       return { flags: 0, body: encoder.encode("Response exceeds SDK limits"), extra: encoder.encode('{"status":500}') };
     }
-    const capacity = Math.max(1, length + extra);
+    if (length <= outputChunkSize) {
+      const capacity = Math.max(1, length + extra);
+      const output = allocate(capacity);
+      try {
+        const present = wasm.worker_read(handle, output, length, output + length, extra);
+        const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
+        return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
+      } finally {
+        wasm.blood_free(output, capacity);
+      }
+    }
+    const body = new Uint8Array(length);
+    const extraBytes = new Uint8Array(extra);
+    const capacity = outputChunkSize + extra;
     const output = allocate(capacity);
     try {
-      const present = wasm.worker_read(handle, output, length, output + length, extra);
-      const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
-      return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
+      for (let offset = 0; offset < length; offset += outputChunkSize) {
+        const chunk = Math.min(outputChunkSize, length - offset);
+        const includeExtra = offset === 0;
+        const present = wasm.worker_read_chunk(
+          handle, offset, output, chunk, output + outputChunkSize, includeExtra ? extra : 0, includeExtra,
+        );
+        if (!present) throw new TypeError("Invalid buffered response read");
+        const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
+        body.set(bytes.subarray(0, chunk), offset);
+        if (includeExtra) extraBytes.set(bytes.subarray(outputChunkSize, outputChunkSize + extra));
+      }
     } finally {
       wasm.blood_free(output, capacity);
     }
+    return { body, extra: extraBytes, flags };
   } finally {
     wasm.worker_drop(handle);
   }

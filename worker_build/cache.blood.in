@@ -120,7 +120,7 @@ priv fn pack_operation(state: [u8], command: str, move payload: Option<Vec<u8>>,
     packet.push_u32_le(state.len.to_u32())
     packet.push_bytes(state)
     packet.push_str(command)
-    length = match payload { .Some(data) => data.len().to_u32(), .None => 0 }
+    if payload is .Some(data) { length = data.len().to_u32() } else { length = 0 }
     init_length = packet.len().to_u32()
     std.hot.box_new(Reply { body: move payload, init: std.bytes.Bytes.into_vec(move packet) })
 }
