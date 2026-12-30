@@ -412,9 +412,9 @@ namespace worker
 pub fn invocation_id(ctx: Context) -> u64 { ctx.env.invocation }
 pub fn env_id(env: Env) -> u64 { env.invocation }
 
-pub fn with_invocation<T>(invocation: u64, move props: str, move version: Option<str>, call: |Env, Context| -> T from { call }) -> T {
+pub fn with_invocation<T>(invocation: u64, props: [u8], version: Option<[u8]>, call: |Env, Context| -> T from { call }) -> T {
     let env = Env { invocation }
-    let ctx = Context { env: move env, props: move props, version: move version }
+    let ctx = Context { env: move env, props, version: version.clone() }
     let response = call(ctx.env, ctx)
     let Context { env, .. } = move ctx
     let Env { .. } = move env

@@ -341,6 +341,7 @@ sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
 cp pkg/web_sys/fixtures/invocation_metadata_tests.blood.in \
   "$scratch/worker/src/invocation_metadata_tests.blood"
 (
+  set -e
   cd "$scratch"
   blood test worker/src/invocation_metadata_tests.blood --engine native
   blood test worker/src/invocation_metadata_tests.blood --engine native --release

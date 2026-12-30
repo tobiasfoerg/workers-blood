@@ -189,7 +189,7 @@ pub fn resume(state: [u8], info: [u8], bytes: [u8], metadata: [u8], code: u32, f
     let .Ok(meta) = try read_metadata(metadata) else { return 0 }
     let .Ok(value) = try std.json.decode_bytes<APP.State>(state) else { return 0 }
     provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer STORAGE_PROVIDER } {
-        let step = worker.with_invocation<worker.Step<APP.State>>(invocation, move meta.props, move meta.version) { env, ctx =>
+        let step = worker.with_invocation<worker.Step<APP.State>>(invocation, meta.props, meta.version) { env, ctx =>
             RESUME_CALLBACK(event(code, info, bytes, family, env, invocation), value, ctx)
         }
         finish_step(move step, invocation, head_only, mut length, mut init_length, mut flags)

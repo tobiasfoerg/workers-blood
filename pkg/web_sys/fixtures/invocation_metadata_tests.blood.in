@@ -16,16 +16,16 @@ test "invocation metadata checks the frame and each UTF-8 boundary" {
 
 test "absent version and failed JSON serialization remain distinct on access" {
     let missing = read_metadata(b"\x00\x00\x00\x00\x00")?
-    assert with_invocation<bool>(7, move missing.props, move missing.version) { _env, ctx =>
+    assert with_invocation<bool>(7, missing.props, missing.version) { _env, ctx =>
         (try ctx.props<str>()).is_err() && (try ctx.version<str>()) is .Ok(.None)
     }
     let empty = read_metadata(b"\x02\x00\x00\x00\x01\"\"")?
-    assert with_invocation<bool>(8, move empty.props, move empty.version) { _env, ctx =>
+    assert with_invocation<bool>(8, empty.props, empty.version) { _env, ctx =>
         (try ctx.props<str>()) is .Ok("") && (try ctx.version<str>()).is_err()
     }
 }
 
-test "metadata keeps the original JSON and owns both strings on every turn" {
+test "each turn borrows the JSON and its accessors return owned values" {
     let value = "\"\u{0}\\\r\n🎒${std.text.repeat("A", 65536)}"
     let props = std.json.encode(value)
     let version = "\"release-\\u00e9-雪-2026-12-30\""
@@ -38,12 +38,17 @@ test "metadata keeps the original JSON and owns both strings on every turn" {
     // The host can place the frame at any offset after request or state bytes.
     for turn in 1..=3 {
         let input = packet.clone()
+        let allocation = std.perf.heap_allocs()
         let meta = read_metadata(input.view_of()[1..input.len()])?
+        assert std.perf.heap_allocs() == allocation
+        let .Some(raw) = meta.version else { assert false; return }
+        assert meta.props == std.bytes.of_str(props) && raw == std.bytes.of_str(version)
+        let decoded = with_invocation<(str, str)>(turn, meta.props, meta.version) { _env, ctx =>
+            let revision = ctx.version<str>() ?? .None
+            (ctx.props<str>() ?? "", revision ?? "")
+        }
         input.clear()
         input.push_str(std.text.repeat("!", packet.len()))
-        assert meta.props == props && meta.version == .Some(version.clone())
-        assert with_invocation<bool>(turn, move meta.props, move meta.version) { _env, ctx =>
-            (ctx.props<str>() ?? "") == value && (try ctx.version<str>()) is .Ok(.Some("release-é-雪-2026-12-30"))
-        }
+        assert decoded.0 == value && decoded.1 == "release-é-雪-2026-12-30"
     }
 }
