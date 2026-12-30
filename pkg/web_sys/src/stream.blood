@@ -86,12 +86,32 @@ fn ReadableStream.active(source: ReadableStream) -> bool {
     source.invocation != 0 || source.callback || source.local.is_some()
 }
 
+// Copy only the unread local tail. For a nonempty tail whose cursor is already
+// past zero, retain one preceding byte so the nonzero start remains distinct
+// from a fresh stream (initial-BOM stripping applies only at cursor zero).
+// Drained or cancelled local streams copy zero bytes and stay active.
+fn ReadableStream.copy_local(source: ReadableStream) -> (Option<Vec<u8>>, ByteCursor) {
+    let .Some(data) = source.local else {
+        return (.None, ByteCursor { position: std.cell.Cell.new(source.cursor.position.get()) })
+    }
+    let start = source.cursor.position.get()
+    if start == 0 {
+        return (.Some(data.clone()), ByteCursor { position: std.cell.Cell.new(0) })
+    }
+    if start >= data.len() {
+        return (.Some([]), ByteCursor {})
+    }
+    let tail = data[(start - 1)..data.len()].to_vec()
+    (.Some(move tail), ByteCursor { position: std.cell.Cell.new(1) })
+}
+
 fn ReadableStream.copy_source(source: ReadableStream) -> ReadableStream {
+    let (local, cursor) = source.copy_local()
     ReadableStream {
         invocation: source.invocation, text: source.text,
         source_id: source.source_id, branch_id: source.branch_id, decode_output: source.decode_output,
         transform_id: source.transform_id, exact_length: source.exact_length,
-        local: source.local.clone(), cursor: ByteCursor { position: std.cell.Cell.new(source.cursor.position.get()) },
+        local, cursor,
         branched: std.cell.Cell.new(source.branched.get()),
         callback: source.callback,
         state: source.state.clone(),

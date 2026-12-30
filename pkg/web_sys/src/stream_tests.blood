@@ -9,6 +9,197 @@ test "tee after cancellation gives two fresh closed branches" {
     assert Response.new(.Stream(move b))?.text()? == ""
 }
 
+priv fn tee_local_len(source: ReadableStream) -> u64 {
+    let .Some(data) = source.local else { return 0 }
+    data.len()
+}
+
+priv fn tee_read_all_text(source: ReadableStream) -> str fails { BodyError } {
+    let reader = source.get_reader()?
+    let out = ""
+    while reader.read() is .Some(chunk) { out.push(chunk) }
+    reader.release_lock()
+    out
+}
+
+priv fn tee_skip_chunks(source: ReadableStream, chunks: u64) fails { BodyError } {
+    let reader = source.get_reader()?
+    for _i in 0..chunks { let _ = reader.read() }
+    reader.release_lock()
+}
+
+priv fn tee_ascii_prefix(len: u64, tail: [u8]) -> Vec<u8> {
+    let bytes = Vec.with_capacity(len + tail.len())
+    for _i in 0..len { bytes.push('a') }
+    for b in tail { bytes.push(b) }
+    bytes
+}
+
+priv fn tee_local_stream(size: u64, chunks: u64, cancelled: bool) -> ReadableStream fails { ResponseError, BodyError } {
+    let stream = Response.new(.Bytes(Vec.zeroed_u8(size)))?.text_stream()?
+    if cancelled { stream.cancel()? } else if chunks > 0 { tee_skip_chunks(stream, chunks)? }
+    stream
+}
+
+priv fn tee_check_len_pair(left: ReadableStream, right: ReadableStream, remaining: u64) fails { BodyError } {
+    assert left.length() == .Some(remaining) && right.length() == .Some(remaining)
+    assert tee_read_all_text(left)?.len() == remaining
+    assert tee_read_all_text(right)?.len() == remaining
+}
+
+priv fn tee_check_text_tail(bytes: Vec<u8>, expected: str, chunks: u64) fails { ResponseError, BodyError } {
+    let stream = Response.new(.Bytes(bytes.clone()))?.text_stream()?
+    if chunks > 0 { tee_skip_chunks(stream, chunks)? }
+    assert stream.length() == .Some(expected.len())
+    let (left, right) = tee_once(stream)
+    assert left.length() == .Some(expected.len()) && right.length() == .Some(expected.len())
+    assert tee_read_all_text(left)? == expected
+    assert tee_read_all_text(right)? == expected
+}
+
+@budget(max_heap_allocs: 1)
+priv fn tee_once(move source: ReadableStream) -> (ReadableStream, ReadableStream) {
+    source.tee()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tee_closed_without_alloc(move source: ReadableStream) fails { BodyError } {
+    let (left, right) = source.tee()
+    assert left.local.is_some() && right.local.is_some()
+    assert left.length() == .Some(0) && right.length() == .Some(0)
+    let left_reader = left.get_reader()?
+    assert left_reader.read().is_none()
+    left_reader.cancel()
+    left_reader.release_lock()
+    let right_reader = right.get_reader()?
+    assert right_reader.read().is_none()
+    right_reader.cancel()
+    right_reader.release_lock()
+}
+
+test "local tee copies only unread tail and keeps empty branches active" {
+    for size in [4096u64, 65536, 1048576, 4194304] {
+        let chunks = (size + 65535) / 65536
+        let fresh = tee_local_stream(size, 0, false)?
+        let before_allocs = std.perf.heap_allocs()
+        let before_bytes = std.perf.heap_bytes()
+        let (left, right) = tee_once(fresh)
+        assert std.perf.heap_allocs() - before_allocs <= 1
+        assert std.perf.heap_bytes() - before_bytes <= size + 64
+        assert tee_local_len(left) <= size && tee_local_len(right) <= size
+        tee_check_len_pair(left, right, size)?
+
+        let drained = tee_local_stream(size, chunks, false)?
+        assert tee_local_len(drained) <= size
+        let before_bytes = std.perf.heap_bytes()
+        let before_copies = std.perf.buffer_copies()
+        tee_closed_without_alloc(move drained)?
+        assert std.perf.heap_bytes() - before_bytes <= 0
+        assert std.perf.buffer_copies() - before_copies <= 0
+
+        let cancelled = tee_local_stream(size, 0, true)?
+        let before_bytes = std.perf.heap_bytes()
+        let before_copies = std.perf.buffer_copies()
+        tee_closed_without_alloc(move cancelled)?
+        assert std.perf.heap_bytes() - before_bytes <= 0
+        assert std.perf.buffer_copies() - before_copies <= 0
+
+        if size > 65536 {
+            for mode in ["half", "late"] {
+                let take = if mode == "half" { chunks / 2 } else { chunks - 1 }
+                let remaining = size - std.num.min(size, take * 65536)
+                let partial = tee_local_stream(size, take, false)?
+                let before_allocs = std.perf.heap_allocs()
+                let before_bytes = std.perf.heap_bytes()
+                let (left, right) = tee_once(partial)
+                assert std.perf.heap_allocs() - before_allocs <= 1
+                assert std.perf.heap_bytes() - before_bytes <= remaining + 64
+                assert tee_local_len(right) <= remaining + 1
+                tee_check_len_pair(left, right, remaining)?
+            }
+        }
+    }
+
+    let tiny_bytes = tee_ascii_prefix(65537, [])
+    let tiny = Response.new(.Bytes(move tiny_bytes))?.text_stream()?
+    tee_skip_chunks(tiny, 1)?
+    let (left, right) = tiny.tee()
+    assert tee_local_len(right) <= 2
+    assert left.length() == .Some(1) && right.length() == .Some(1)
+    assert tee_read_all_text(left)? == "a"
+    assert tee_read_all_text(right)? == "a"
+}
+
+test "local tee preserves malformed UTF-8 and mid-stream BOM semantics" {
+    let malformed = tee_ascii_prefix(65536, [0xff, 0xc3, 0x28, 0xe2, 0x82, 0x41, 0xf0, 0x9f, 0x8c])
+    let expected = std.text.from_utf8_lossy(malformed[65536..malformed.len()])
+    tee_check_text_tail(malformed, expected, 1)?
+
+    let split = tee_ascii_prefix(65535, [0xe2, 0x82, 0xac, 0xff, 0x41])
+    let expected_split = std.text.from_utf8_lossy(split[65535..split.len()])
+    tee_check_text_tail(split, expected_split, 1)?
+
+    let fresh_bom: Vec<u8> = [239, 187, 191, 0x41, 0x42]
+    tee_check_text_tail(fresh_bom, "AB", 0)?
+
+    let mid_bom = tee_ascii_prefix(65536, [239, 187, 191, 0x41, 0xf0, 0x9f, 0x8c, 0x8d, 0xff, 0x42])
+    let stream = Response.new(.Bytes(mid_bom.clone()))?.text_stream()?
+    tee_skip_chunks(stream, 1)?
+    let expected = "\u{feff}A🌍�B"
+    assert stream.length() == .Some(expected.len())
+    let (original, first_copy) = tee_once(stream)
+    assert original.length() == .Some(expected.len()) && first_copy.length() == .Some(expected.len())
+    assert tee_local_len(first_copy) <= mid_bom.len() - 65536 + 1
+    let (repeat_old, compacted) = tee_once(first_copy)
+    assert repeat_old.length() == .Some(expected.len()) && compacted.length() == .Some(expected.len())
+    assert tee_local_len(compacted) <= mid_bom.len() - 65536 + 1
+    let (read_branch, material_branch) = tee_once(compacted)
+    assert read_branch.length() == .Some(expected.len()) && material_branch.length() == .Some(expected.len())
+    let reader = read_branch.get_reader()?
+    let chunk = reader.read() ?? ""
+    assert chunk == expected
+    assert read_branch.length() == .Some(0)
+    assert reader.read().is_none()
+    reader.release_lock()
+    let response = Response.new(.Stream(move material_branch))?
+    assert response.bytes()? == std.bytes.of_str(expected)
+    let request = Request.new("https://example.test/upload", RequestInit {
+        method: .Some("POST"), duplex: .Some(.Half), body: .Stream(move original),
+    })?
+    assert request.bytes()? == std.bytes.of_str(expected)
+}
+
+test "local tee repeats and BodyInit copies preserve unread state" {
+    let bytes = tee_ascii_prefix(262144, [])
+    let stream = Response.new(.Bytes(bytes.clone()))?.text_stream()?
+    tee_skip_chunks(stream, 1)?
+    let expected = std.text.from_utf8_lossy(bytes[65536..bytes.len()])
+    let (left, right) = tee_once(stream)
+    assert tee_local_len(right) <= expected.len() + 1
+    let current = right
+    for _i in 0..8 {
+        let (extra, next) = tee_once(current)
+        assert tee_local_len(next) <= expected.len() + 1
+        assert extra.length() == .Some(expected.len()) && next.length() == .Some(expected.len())
+        assert tee_read_all_text(extra)? == expected
+        current = next
+    }
+    let second_reader = current.get_reader()?
+    let first_part = second_reader.read() ?? ""
+    assert !first_part.is_empty()
+    second_reader.release_lock()
+    let (a, b) = current.tee()
+    let remaining = expected[first_part.len()..expected.len()]
+    assert a.length() == .Some(remaining.len()) && b.length() == .Some(remaining.len())
+    assert tee_read_all_text(a)? == remaining
+    let response = Response.new(.Stream(move left))?
+    assert response.text()? == expected
+    let request = Request.new("https://example.test/upload", RequestInit {
+        method: .Some("POST"), duplex: .Some(.Half), body: .Stream(move b),
+    })?
+    assert request.text()? == remaining
+}
+
 test "a disturbed local text stream cannot be reused as a BodyInit after release" {
     let response = Response.new(.Text("abc"))?
     let (a, b) = response.text_stream()?.tee()
