@@ -55,7 +55,7 @@ pub fn incoming(head: [u8], bytes: [u8], live: u64) -> Option<Request> needs { A
 pub fn outbound_parts(move request: Request) -> (str, str, Vec<Vec<str>>, BufferedBody, AbortSignal, RequestRedirect) {
     let pairs: Vec<Vec<str>> = []
     for pair in request.headers.raw_entries() {
-        if (pair.0 == "cookie" || pair.0 == "authorization") && request.should_omit_credential(pair.0) { continue }
+        if request.should_omit_credential(pair.0) { continue }
         pairs.push([pair.0.clone(), pair.1.clone()])
     }
     let Request { url, method, body, signal, redirect, .. } = move request

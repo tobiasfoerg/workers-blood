@@ -140,6 +140,76 @@ test "header validation precedes mutation and immutable guards" {
     assert (try copy.headers.set("", "x")) is .Err(.InvalidName)
 }
 
+priv fn worker_inherited_request(headers: Headers) -> Request fails { RequestError } {
+    Request.new(Request {
+        worker: true, inherited_credentials: true,
+        url: "https://example.org/", headers: headers.clone(),
+    }, RequestInit { redirect: .Some(.Manual) })?
+}
+
+test "Worker credential omission preserves duplicates and tracks edits for both credentials" {
+    let request = worker_inherited_request(Headers.new([
+        ("CoOkIe", "inherited=1"), ("cookie", ""), ("AuthoriZation", "inherited=2"),
+    ])?)?
+    assert request.should_omit_credential("cookie")
+    assert request.should_omit_credential("authorization")
+    assert !request.should_omit_credential("x-other")
+    let clone = request.try_clone()?
+    clone.headers.append("COOKIE", "appended")?
+    assert clone.should_omit_credential("cookie")
+    assert clone.headers.get("cookie")? == .Some("inherited=1, , appended")
+    let edited = clone.try_clone()?
+    edited.headers.set("Cookie", "worker=1")?
+    assert !edited.should_omit_credential("cookie")
+    assert edited.should_omit_credential("authorization")
+    edited.headers.delete("AUTHORIZATION")?
+    assert !edited.should_omit_credential("authorization")
+    edited.headers.append("authorization", "")?
+    assert edited.headers.raw_entries() == [
+        ("cookie", "worker=1"), ("authorization", ""),
+    ]
+}
+
+test "Worker credential removed on a Response forwards a fresh append" {
+    let worker = worker_inherited_request(Headers.new([("Cookie", "inherited=1")])?)?
+    worker.headers.append("Cookie", "appended")?
+    assert worker.should_omit_credential("cookie")
+    let response = Response.new_worker(.Empty, ResponseInit { headers: worker.headers.clone() })?
+    response.headers.delete("Cookie")?
+    assert !response.headers.has("cookie")?
+    worker.headers = response.headers.clone()
+    let copied = Request.new_worker(worker, RequestInit { redirect: .Some(.Manual) })?
+    assert !copied.headers.has("cookie")?
+    copied.headers.append("Cookie", "fresh")?
+    assert !copied.should_omit_credential("cookie")
+    assert copied.headers.get("cookie")? == .Some("fresh")
+}
+
+test "Worker credential appends avoid quadratic allocations" {
+    let headers = Request.new_worker("https://example.org/")?.headers
+    let start_bytes = std.perf.heap_bytes()
+    let start_allocs = std.perf.heap_allocs()
+    for _ in 0..512 { headers.append("X-Long", "0123456789")? }
+    for i in 0..512 { headers.append("X-Unique-$i", "0123456789")? }
+    assert headers.raw_entries().len() == 1024
+    assert std.perf.heap_bytes() - start_bytes < 1_000_000
+    assert std.perf.heap_allocs() - start_allocs < 100
+    let inherited = Headers.new()?
+    for i in 0..256 { inherited.append("X-Pad-$i", "value")? }
+    inherited.append("Authorization", "inherited=1")?
+    inherited.append("CoOkIe", "inherited=2")?
+    let request = worker_inherited_request(inherited)?
+    let bytes = std.perf.heap_bytes()
+    let allocs = std.perf.heap_allocs()
+    for _ in 0..512 { request.headers.append("Authorization", "next")? }
+    for _ in 0..512 { request.headers.append("COOKIE", "next")? }
+    assert request.should_omit_credential("authorization")
+    assert request.should_omit_credential("cookie")
+    assert request.headers.raw_entries().len() == 1282
+    assert std.perf.heap_bytes() - bytes < 1_000_000
+    assert std.perf.heap_allocs() - allocs < 100
+}
+
 test "request guards filter forbidden names, methods and combined no-cors values" {
     let req = Request.new("https://example.org/")?
     req.headers.set("Host", "elsewhere")?

@@ -28,12 +28,19 @@ priv enum HeaderGuard {
 pub struct Headers {
     priv guard: HeaderGuard = .None,
     priv pairs: Vec<(str, str)> = [],
-    // Names whose current values were supplied entirely by the Worker.
+    // Credential names whose current values were supplied entirely by the Worker.
     priv replaced: Vec<str> = [],
 }
 
+// Single source for Worker outbound credential omission names.
+priv fn is_credential_header_name(name: str) -> bool {
+    name == "cookie" || name == "authorization"
+}
+
 priv fn Headers.note_replacement(mut h: Headers, name: str) {
-    if h.guard is .Worker && !h.replaced.contains(name) { h.replaced.push(name.clone()) }
+    if h.guard is .Worker && is_credential_header_name(name) && !h.replaced.contains(name) {
+        h.replaced.push(name.clone())
+    }
 }
 
 // Fetch appends the extracted Blob type directly, preserving trailing spaces.
@@ -274,7 +281,17 @@ pub fn Headers.append(mut h: Headers, raw_name: str, raw_value: str) fails { Hea
         }
         if !is_no_cors_safelisted(name, combined) { return }
     }
-    if h.guard is .Worker && combined_raw(h, name).is_none() { h.note_replacement(name) }
+    if h.guard is .Worker && is_credential_header_name(name) && !h.replaced.contains(name) {
+        // Reverse presence finds the latest same-name entry. Each gap before an
+        // append is scanned once per credential, so appends stay amortized linear.
+        let present = false
+        let i = h.pairs.len()
+        while i > 0 {
+            i -= 1
+            if h.pairs[i].0 == name { present = true; break }
+        }
+        if !present { h.replaced.push(name.clone()) }
+    }
     h.pairs.push((move name, move value))
     if h.guard is .RequestNoCors { remove_privileged_no_cors(mut h) }
 }

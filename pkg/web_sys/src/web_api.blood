@@ -71,10 +71,12 @@ impl Body for Request {
     fn headers(value: Self) -> view Headers { value.headers }
 }
 
-// Called by the staged adapter only for header names it classifies as
-// credentials. Appending to an existing inherited value does not replace it.
+// Called by the staged adapter for every stored header name. Only credential
+// names can be omitted; appending to an existing inherited value does not
+// replace it.
 fn Request.should_omit_credential(req: Request, name: str) -> bool {
-    req.inherited_credentials && !req.headers.replaced.contains(name)
+    req.inherited_credentials && is_credential_header_name(name) &&
+        !req.headers.replaced.contains(name)
 }
 
 pub fn Request.json<T: std.Json>(r: Request) -> T fails { BodyError } {
