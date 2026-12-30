@@ -567,7 +567,7 @@ pub fn D1Raw.row(raw: D1Raw, index: u64) -> Option<Vec<D1Value>> {
 
 /// One positional cell from a raw result, if present.
 pub fn D1Raw.cell(raw: D1Raw, row: u64, column: u64) -> Option<D1Value> {
-    let cells = raw.rows.get_cloned(row) ?? []
+    let .Some(cells) = raw.rows.get_view(row) else { return .None }
     cells.get_cloned(column)
 }
 
@@ -592,7 +592,7 @@ pub fn D1Row.text(row: D1Row, name: str) -> Option<str> {
 /// An integer column, when the cell is a safe integer; `.None` for a missing,
 /// SQL NULL or wrong-type cell.
 pub fn D1Row.int(row: D1Row, name: str) -> Option<i64> {
-    match row.columns.lookup(name) {
+    match row.columns.get_view_str(name) {
         .Some(.Int(value)) => .Some(value),
         _ => .None,
     }
@@ -601,7 +601,7 @@ pub fn D1Row.int(row: D1Row, name: str) -> Option<i64> {
 /// A numeric column as an IEEE-754 float; integer cells convert exactly.
 /// `.None` for a missing, SQL NULL or wrong-type cell.
 pub fn D1Row.real(row: D1Row, name: str) -> Option<f64> {
-    match row.columns.lookup(name) {
+    match row.columns.get_view_str(name) {
         .Some(.Real(value)) => .Some(value),
         .Some(.Int(value)) => .Some(value.to_f64()),
         _ => .None,
@@ -610,7 +610,7 @@ pub fn D1Row.real(row: D1Row, name: str) -> Option<f64> {
 
 /// Whether the named column exists and is SQL NULL.
 pub fn D1Row.null(row: D1Row, name: str) -> bool {
-    row.columns.lookup(name) is .Some(.Null)
+    row.columns.get_view_str(name) is .Some(.Null)
 }
 
 /// Alias for [[D1Row.null]].
@@ -649,7 +649,7 @@ pub fn D1Row.try_text(row: D1Row, name: str) -> Result<str, D1ColumnError> {
 
 /// An integer column, distinguishing missing, NULL and wrong-type cells.
 pub fn D1Row.try_int(row: D1Row, name: str) -> Result<i64, D1ColumnError> {
-    match row.columns.lookup(name) {
+    match row.columns.get_view_str(name) {
         .Some(.Int(value)) => .Ok(value),
         .Some(.Null) => .Err(.Null),
         .Some(_) => .Err(.Mismatch),
@@ -660,7 +660,7 @@ pub fn D1Row.try_int(row: D1Row, name: str) -> Result<i64, D1ColumnError> {
 /// A numeric column as an IEEE-754 float, distinguishing missing, NULL and
 /// wrong-type cells; integer cells convert exactly.
 pub fn D1Row.try_real(row: D1Row, name: str) -> Result<f64, D1ColumnError> {
-    match row.columns.lookup(name) {
+    match row.columns.get_view_str(name) {
         .Some(.Real(value)) => .Ok(value),
         .Some(.Int(value)) => .Ok(value.to_f64()),
         .Some(.Null) => .Err(.Null),
