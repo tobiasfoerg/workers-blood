@@ -418,8 +418,10 @@ priv fn step_euc_kr(mut state: MultibyteState, byte: u8, eos: bool) -> Multibyte
     .Error
 }
 
+// Specialize the loop for the ASCII option at each call site.
+@inline(always)
 priv fn decode_multibyte(
-    mut decoder: TextDecoder, input: [u8], stream: bool,
+    mut decoder: TextDecoder, input: [u8], stream: bool, ascii_runs: bool = false,
 ) -> str fails { TextDecoderError } {
     let output = std.text.with_capacity(input.len())
     let fatal = decoder.fatal()
@@ -451,7 +453,20 @@ priv fn decode_multibyte(
         match action {
             .Continue => {}
             .Finished => break,
-            .Emit(scalar) => std.text.push_scalar(mut output, scalar),
+            .Emit(scalar) => {
+                if scalar < 0x80 {
+                    output.push_byte(scalar.to_u8())
+                    // In the stateless encodings, emitting a scalar leaves no
+                    // pending prefix. Restored bytes still take precedence.
+                    // Skip the scan unless the next word is entirely ASCII.
+                    if ascii_runs && replay.replay_len == 0 && input.len() - at >= 8
+                        && (std.bytes.load_u64_le(input, at) & 0x8080808080808080) == 0 {
+                        at = append_ascii_run(mut output, input, at)?
+                    }
+                } else {
+                    output.push(std.text.from_scalar(scalar))
+                }
+            },
             .EmitPair(first, second) => {
                 std.text.push_scalar(mut output, first)
                 std.text.push_scalar(mut output, second)
@@ -472,6 +487,19 @@ priv fn decode_multibyte(
         }
     }
     output
+}
+
+priv fn append_ascii_run(mut output: str, input: [u8], start: u64) -> u64 fails { TextDecoderError } {
+    let at = start
+    let end = std.bytes.find_non_ascii(input, start + 8, input.len())
+    // push_utf8 appends up to two 23-byte inline strings without allocating
+    // a temporary string. Keep larger runs in those allocation-free chunks.
+    while at < end {
+        let next = if end - at <= 46 { end } else { at + 46 }
+        output.push_utf8(input[at..next]) catch { _ => fail .InvalidData }
+        at = next
+    }
+    at
 }
 
 priv fn decode_shift_jis(
