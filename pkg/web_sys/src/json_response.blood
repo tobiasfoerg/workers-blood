@@ -72,9 +72,23 @@ priv fn write_response_item(
 ) fails { std.json.Bad, std.Malformed } {
     let at = pull.offset()
     scan_response_value(mut pull, kind, mut layout)?
-    layout.fallback.sort()
-    layout.fields.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
-    write_response_value(mut out, raw, mut at, layout)?
+    // Wide arrays usually record offsets in source order already.
+    for i in 1..layout.fallback.len() {
+        if layout.fallback[i - 1] > layout.fallback[i] {
+            layout.fallback.sort()
+            break
+        }
+    }
+    for i in 1..layout.fields.len() {
+        if layout.fields[i - 1].start > layout.fields[i].start {
+            layout.fields.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
+            break
+        }
+    }
+    layout.next_fallback = 0
+    layout.next_field = 0
+    write_response_value(mut out, raw, mut at, mut layout)?
+    if at != pull.offset() { fail std.Malformed { at } }
 }
 
 @derive(Copy)
@@ -89,6 +103,8 @@ priv struct ResponseJsonLayout {
     // Container-valued fields of fallback objects. Grouping their keys can
     // jump over values without rescanning nested trees.
     fields: Vec<ResponseJsonSpan> = [],
+    next_fallback: u64 = 0,
+    next_field: u64 = 0,
 }
 
 priv fn scan_response_value(
@@ -171,17 +187,17 @@ priv fn scan_response_object(
 // The pull pass has already checked structure and depth. Token offsets let a
 // canonical object render its surviving fields in property order.
 priv fn write_response_value(
-    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, layout: ResponseJsonLayout,
+    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, mut layout: ResponseJsonLayout,
 ) fails { std.Malformed } {
     let start = std.json.skip_ws(raw, at)
     match std.json.lex(raw, mut at) {
         .Number => write_response_number(mut out, std.num.parse_f64_bytes(raw[start..at])?),
         .Str => write_response_string(mut out, raw[start + 1..at - 1]),
         .Open => {
-            if response_fallback(layout.fallback, start) {
-                write_response_object_canonical(mut out, raw, mut at, layout)?
+            if response_fallback(mut layout, start) {
+                write_response_object_canonical(mut out, raw, mut at, mut layout)?
             } else {
-                write_response_object(mut out, raw, mut at, layout)?
+                write_response_object(mut out, raw, mut at, mut layout)?
             }
         },
         .OpenList => {
@@ -189,7 +205,7 @@ priv fn write_response_value(
             let first = true
             while response_has_item(raw, mut at, ']', first)? {
                 if !first { out.push_byte(',') }
-                write_response_value(mut out, raw, mut at, layout)?
+                write_response_value(mut out, raw, mut at, mut layout)?
                 first = false
             }
             out.push_byte(']')
@@ -213,16 +229,28 @@ priv fn response_has_item(raw: [u8], mut at: u64, close: u8, first: bool) -> boo
     true
 }
 
-priv fn response_fallback(offsets: Vec<u64>, at: u64) -> bool {
+priv fn response_fallback(mut layout: ResponseJsonLayout, at: u64) -> bool {
+    let next = layout.next_fallback
+    let count = layout.fallback.len()
+    // Replay usually follows source order. Reordered or discarded fields can
+    // move backward or skip a recorded object, so verify the hint first.
+    if next < count && layout.fallback[next] == at {
+        layout.next_fallback = next + 1
+        return true
+    }
+    if (next == 0 || layout.fallback[next - 1] < at) &&
+        (next == count || at < layout.fallback[next]) {
+        return false
+    }
     let lo: u64 = 0
-    let hi = offsets.len()
+    let hi = count
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        let offset = offsets[mid]
-        if offset == at { return true }
-        if offset < at { lo = mid + 1 } else { hi = mid }
+        if layout.fallback[mid] < at { lo = mid + 1 } else { hi = mid }
     }
-    false
+    let found = lo < count && layout.fallback[lo] == at
+    layout.next_fallback = if found { lo + 1 } else { lo }
+    found
 }
 
 priv fn write_response_number(mut out: std.bytes.Bytes, number: f64) {
@@ -368,7 +396,7 @@ priv fn response_key(raw: [u8], mut at: u64) -> [u8] fails { std.Malformed } {
 
 // Small objects already in JavaScript property order keep their raw keys.
 priv fn write_response_object(
-    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, layout: ResponseJsonLayout,
+    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, mut layout: ResponseJsonLayout,
 ) fails { std.Malformed } {
     out.push_byte('{')
     let first = true
@@ -378,13 +406,13 @@ priv fn write_response_object(
         out.push_byte('"')
         out.push_bytes(key)
         out.push_str("\":")
-        write_response_value(mut out, raw, mut at, layout)?
+        write_response_value(mut out, raw, mut at, mut layout)?
         first = false
     }
     out.push_byte('}')
 }
 
-priv fn skip_response_field(raw: [u8], mut at: u64, spans: Vec<ResponseJsonSpan>) fails { std.Malformed } {
+priv fn skip_response_field(raw: [u8], mut at: u64, mut layout: ResponseJsonLayout) fails { std.Malformed } {
     let start = std.json.skip_ws(raw, at)
     if start == raw.len { fail std.Malformed { at } }
     if raw[start] != '{' && raw[start] != '[' {
@@ -392,25 +420,31 @@ priv fn skip_response_field(raw: [u8], mut at: u64, spans: Vec<ResponseJsonSpan>
         if at == start { fail std.Malformed { at } }
         return
     }
-    let lo: u64 = 0
-    let hi = spans.len()
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if spans[mid].start < start { lo = mid + 1 } else { hi = mid }
+    let field = layout.next_field
+    let count = layout.fields.len()
+    if field == count || layout.fields[field].start != start {
+        let lo: u64 = 0
+        let hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if layout.fields[mid].start < start { lo = mid + 1 } else { hi = mid }
+        }
+        field = lo
     }
-    if lo == spans.len() || spans[lo].start != start { fail std.Malformed { at } }
-    at = spans[lo].end
+    if field == count || layout.fields[field].start != start { fail std.Malformed { at } }
+    at = layout.fields[field].end
+    layout.next_field = field + 1
 }
 
 priv fn write_response_object_canonical(
-    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, layout: ResponseJsonLayout,
+    mut out: std.bytes.Bytes, raw: [u8], mut at: u64, mut layout: ResponseJsonLayout,
 ) fails { std.Malformed } {
     let fields: Vec<ResponseJsonField> = []
     let first = true
     while response_has_item(raw, mut at, '}', first)? {
         let key_raw = response_key(raw, mut at)?
         let start = at
-        skip_response_field(raw, mut at, layout.fields)?
+        skip_response_field(raw, mut at, mut layout)?
         fields.push(response_field(key_raw, ResponseJsonSpan { start, end: at }))
         first = false
     }
@@ -422,7 +456,8 @@ priv fn write_response_object_canonical(
         out.push_str(field.key)
         out.push_byte(':')
         let value_at = field.value.start
-        write_response_value(mut out, raw, mut value_at, layout)?
+        write_response_value(mut out, raw, mut value_at, mut layout)?
+        if value_at != field.value.end { fail std.Malformed { at: value_at } }
     }
     out.push_byte('}')
 }

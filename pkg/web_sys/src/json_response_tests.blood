@@ -315,6 +315,30 @@ test "Response.json handles wide fallback objects with container values on both 
         .err() is .Some(.InvalidJson)
 }
 
+test "Response.json replays wrapped array offsets after skipped and reordered fields" {
+    let text = r#"{"outer":{"rows":[
+        {"drop":{"2":[],"1":[]},"b":{"\u0061":[1],"a":[2]},
+         "2":{"2":[3],"1":[4]},"drop":false},
+        {"plain":[{"tag":"{[]}","number":-0}]},
+        {"tail":[{"b":1,"1":2,"b":3},{"x":4},{"\u0062":5,"b":6}]}
+    ]}}"#
+    let want = r#"{"outer":{"rows":[{"2":{"1":[4],"2":[3]},"drop":false,"b":{"a":[2]}},{"plain":[{"tag":"{[]}","number":0}]},{"tail":[{"1":2,"b":3},{"x":4},{"b":6}]}]}}"#
+    let raw = ResponseJsonRaw { text }
+    assert Response.json(raw)?.text()? == want
+    assert Response.json_worker(raw)?.text()? == raw.text
+}
+
+test "Response.json rejects malformed late array elements after local fallbacks" {
+    let rows = ""
+    for _ in 0..64 { rows.push(r#"{"a":[],"\u0061":0},{"plain":[true]},"#) }
+    for tail in ["[1,]", r#"{"bad":"\q"}"#, "true false"] {
+        let array = "[$rows$tail]"
+        let wrapped = "{\"outer\":{\"rows\":$array}}"
+        assert (try Response.json(ResponseJsonRaw { text: array })).err() is .Some(.InvalidJson)
+        assert (try Response.json(ResponseJsonRaw { text: wrapped })).err() is .Some(.InvalidJson)
+    }
+}
+
 test "Response.json rejects malformed custom Json output before applying init" {
     let result = try Response.json(ResponseJsonRaw { text: "{} []" }, ResponseInit { status: 199 })
     assert result.err() is .Some(.InvalidJson)
