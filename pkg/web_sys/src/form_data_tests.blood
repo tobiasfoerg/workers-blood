@@ -426,3 +426,122 @@ test "FormData compacts large alternating workloads" {
         j += 1
     })
 }
+
+priv fn mp_search_push_fill(mut out: std.bytes.Bytes, value: u8, count: u64) {
+    let i: u64 = 0
+    while i < count {
+        out.push_byte(value)
+        i += 1
+    }
+}
+
+priv fn mp_search_push_repeat(mut out: std.bytes.Bytes, pattern: str, count: u64) {
+    let i: u64 = 0
+    while i < count {
+        out.push_str(pattern)
+        i += 1
+    }
+}
+
+priv fn mp_search_fill(value: u8, size: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(size)
+    mp_search_push_fill(mut out, value, size)
+    out.into_vec()
+}
+
+priv fn mp_search_repeat(pattern: str, count: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(pattern.len() * count)
+    mp_search_push_repeat(mut out, pattern, count)
+    out.into_vec()
+}
+
+priv fn mp_search_dense_prefix(prefix: u8, pattern: str, count: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(10 + pattern.len() * count)
+    mp_search_push_fill(mut out, prefix, 10)
+    mp_search_push_repeat(mut out, pattern, count)
+    out.into_vec()
+}
+
+priv fn mp_search_file_body(boundary: str, payload: [u8], preamble: [u8], closed: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(preamble.len() + payload.len() + boundary.len() * 2 + 256)
+    out.push_bytes(preamble)
+    if preamble.len() > 0 { out.push_str("\r\n") }
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob.bin\"\r\n")
+    out.push_str("Content-Type: application/octet-stream\r\n\r\n")
+    out.push_bytes(payload)
+    if closed {
+        out.push_str("\r\n--")
+        out.push_str(boundary)
+        out.push_str("--\r\n")
+    }
+    out.into_vec()
+}
+
+priv fn mp_search_parse_file(boundary: str, payload: [u8], preamble: [u8]) -> Vec<u8> fails { FormDataError } {
+    let body = mp_search_file_body(boundary, payload, preamble, true)
+    let form = provide { TestFileClock } { FormData.parse_multipart(body.view_of(), boundary)? }
+    let .Some(.File(file)) = form.get_view("file") else { fail .Malformed }
+    file.bytes()
+}
+
+priv fn mp_search_reject_unclosed(boundary: str, payload: [u8]) -> bool {
+    let body = mp_search_file_body(boundary, payload, [], false)
+    let err = provide { TestFileClock } { (try FormData.parse_multipart(body.view_of(), boundary)).err() }
+    err is .Some(.Malformed)
+}
+
+test "multipart search validates near misses at short and maximum boundaries" {
+    let boundary70 = "0123456789012345678901234567890123456789012345678901234567890123456789"
+    for i in 0..2 {
+        let boundary = if i == 0 { "b" } else { boundary70 }
+        let count: u64 = if boundary.len() == 1 { 8 } else { 4 }
+        let near_payload = mp_search_repeat("\r\n--${boundary}X", count)
+        assert mp_search_parse_file(boundary, near_payload.view_of(), [])? == near_payload
+        let padded_payload = mp_search_repeat("\r\n--${boundary} \tZ", count)
+        assert mp_search_parse_file(boundary, padded_payload.view_of(), [])? == padded_payload
+        assert mp_search_reject_unclosed(boundary, near_payload.view_of())
+        assert mp_search_reject_unclosed(boundary, padded_payload.view_of())
+    }
+}
+
+test "multipart search handles dense CR and LF payloads and dense prefix near matches" {
+    let boundary = "search-boundary"
+    let near = "\r\n--${boundary}Z"
+    let dense_prefix = mp_search_dense_prefix(13, near, 8)
+    assert mp_search_parse_file(boundary, dense_prefix.view_of(), [])? == dense_prefix
+    let cr_payload = mp_search_fill(13, 128)
+    assert mp_search_parse_file(boundary, cr_payload.view_of(), [])? == cr_payload
+    let lf_payload = mp_search_fill(10, 128)
+    assert mp_search_parse_file(boundary, lf_payload.view_of(), [])? == lf_payload
+    let preamble = mp_search_dense_prefix(13, near, 8)
+    assert mp_search_parse_file(boundary, [97, 98, 99], preamble.view_of())? == [97, 98, 99]
+}
+
+test "multipart search covers scalar probe, SIMD chunk, and scalar tail boundaries" {
+    let boundary = "boundary"
+    let sizes: Vec<u64> = [0, 1, 15, 16, 17, 31, 32, 33, 34, 35, 47, 48, 49, 64]
+    for i in 0..sizes.len() {
+        let payload = mp_search_fill(120, sizes[i])
+        assert mp_search_parse_file(boundary, payload.view_of(), [])? == payload
+    }
+    let near_run = mp_search_repeat("\r\n--${boundary}X", 3)
+    let lane_offset: u64 = 16 + 31
+    for delta in 0..3 {
+        let prefix = mp_search_fill(97, lane_offset + delta)
+        let payload = std.bytes.Bytes.with_capacity(prefix.len() + near_run.len() + 40)
+        payload.push_bytes(prefix.view_of())
+        payload.push_bytes(near_run.view_of())
+        payload.push_bytes(mp_search_fill(98, 40).view_of())
+        let bytes = payload.into_vec()
+        assert mp_search_parse_file(boundary, bytes.view_of(), [])? == bytes
+    }
+    let trunc_prefix = mp_search_fill(97, lane_offset)
+    let trunc = std.bytes.Bytes.with_capacity(trunc_prefix.len() + 4)
+    trunc.push_bytes(trunc_prefix.view_of())
+    trunc.push_str("\r\n--")
+    let truncated = trunc.into_vec()
+    assert mp_search_reject_unclosed(boundary, truncated.view_of())
+    assert mp_search_parse_file(boundary, truncated.view_of(), [])? == truncated
+}

@@ -590,6 +590,47 @@ priv fn parse_part_headers(data: [u8], start: u64) -> (PartHeaders, u64) fails {
     (PartHeaders { name, filename, content_type }, pos)
 }
 
+/// Locate a CRLF-preceded multipart delimiter. A short scalar probe handles
+/// small parts, then 32-byte masks find CRLF-- candidates before validating the
+/// exact boundary, with a scalar tail for the remaining bytes.
+@inline(always)
+priv fn find_multipart_delimiter(data: [u8], start: u64, boundary: str) -> Option<u64> {
+    let n = data.len()
+    let cr = std.simd.u8x32.splat(13)
+    let lf = std.simd.u8x32.splat(10)
+    let dash = std.simd.u8x32.splat(45)
+    let pos = start
+    let probe_end = start + 16
+    while pos < n && pos < probe_end {
+        if data[pos] == 13 && pos + 1 < n && data[pos + 1] == 10 &&
+            delimiter_line_at(data, pos + 2, boundary) {
+            return .Some(pos)
+        }
+        pos += 1
+    }
+    // Four overlapping 32-byte loads at pos..pos+3 need 35 remaining bytes.
+    while pos + 35 <= n {
+        let mask = (std.simd.u8x32.load_slice(data, pos) == cr).bitmask()
+        if mask != 0 { mask &= (std.simd.u8x32.load_slice(data, pos + 1) == lf).bitmask() }
+        if mask != 0 { mask &= (std.simd.u8x32.load_slice(data, pos + 2) == dash).bitmask() }
+        if mask != 0 { mask &= (std.simd.u8x32.load_slice(data, pos + 3) == dash).bitmask() }
+        while mask != 0 {
+            let at = pos + std.u32.trailing_zeros(mask).to_u64()
+            if delimiter_line_at(data, at + 2, boundary) { return .Some(at) }
+            mask &= mask - 1
+        }
+        pos += 32
+    }
+    while pos < n {
+        if data[pos] == 13 && pos + 1 < n && data[pos + 1] == 10 &&
+            delimiter_line_at(data, pos + 2, boundary) {
+            return .Some(pos)
+        }
+        pos += 1
+    }
+    .None
+}
+
 /// Parse multipart/form-data bytes with the extracted MIME boundary. A
 /// preamble before the first delimiter is ignored; the delimiter must start at
 /// byte 0 or immediately after CRLF. Header lines and delimiters use CRLF,
@@ -600,22 +641,12 @@ priv fn parse_part_headers(data: [u8], start: u64) -> (PartHeaders, u64) fails {
 /// Transport padding after delimiters and the closing epilogue are ignored.
 fn FormData.parse_multipart(bytes: [u8], boundary: str) -> FormData needs { FileClock } fails { FormDataError } {
     if !valid_boundary(boundary) { fail .InvalidBoundary }
-    let n = bytes.len()
     let form = FormData.new()
-    let pos = 0
-    if !delimiter_line_at(bytes, 0, boundary) {
-        let scan: u64 = 0
-        let found = false
-        while scan < n {
-            if bytes[scan] == 13 && at_str(bytes, scan, "\r\n") &&
-                delimiter_line_at(bytes, scan + 2, boundary) {
-                pos = scan + 2
-                found = true
-                break
-            }
-            scan += 1
-        }
-        if !found { fail .Malformed }
+    let pos = if delimiter_line_at(bytes, 0, boundary) {
+        0
+    } else {
+        let .Some(scan) = find_multipart_delimiter(bytes, 0, boundary) else { fail .Malformed }
+        scan + 2
     }
     let finished = false
     while !finished {
@@ -626,7 +657,7 @@ fn FormData.parse_multipart(bytes: [u8], boundary: str) -> FormData needs { File
         if at_str(bytes, pos, "--") {
             pos += 2
             pos = skip_ows(bytes, pos)
-            if pos == n || at_str(bytes, pos, "\r\n") {
+            if pos == bytes.len() || at_str(bytes, pos, "\r\n") {
                 finished = true
                 break
             }
@@ -637,19 +668,8 @@ fn FormData.parse_multipart(bytes: [u8], boundary: str) -> FormData needs { File
         pos += 2
         let (headers, after_headers) = parse_part_headers(bytes, pos)?
         pos = after_headers
-        let body_start = pos
-        let body_end = n
-        let found = false
-        while pos < n {
-            if at_str(bytes, pos, "\r\n") && delimiter_line_at(bytes, pos + 2, boundary) {
-                body_end = pos
-                found = true
-                break
-            }
-            pos += 1
-        }
-        if !found { fail .Malformed }
-        let body = bytes[body_start..body_end]
+        let .Some(body_end) = find_multipart_delimiter(bytes, pos, boundary) else { fail .Malformed }
+        let body = bytes[pos..body_end]
         let part_name = headers.name
         let has_filename = headers.filename.is_some()
         let filename = match move headers.filename {
