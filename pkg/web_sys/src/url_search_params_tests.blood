@@ -73,6 +73,76 @@ test "sort is stable and compares UTF-16 code units" {
     assert empty.entries().is_empty()
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sort_alloc_free(mut params: URLSearchParams) {
+    params.sort()
+}
+
+test "sort orders long shared prefixes and supplementary scalars by UTF-16 code units" {
+    let prefix = "common_prefix_that_exceeds_inline_string_storage_"
+    let p = URLSearchParams.from_entries([
+        ("${prefix}\u{E000}", "pua"),
+        ("${prefix}a", "first"),
+        ("${prefix}😀", "emoji"),
+        ("${prefix}\u{10000}", "high"),
+        ("${prefix}", "prefix"),
+        ("${prefix}a", "second"),
+        ("${prefix}Z", "upper"),
+        ("${prefix}é", "accent"),
+        ("${prefix}\u{D7FF}", "before-supp"),
+        ("${prefix}\u{10FFFF}", "max"),
+        ("${prefix}\u{FFFF}", "bmp-max"),
+    ])
+    p.sort()
+    assert p.entries() == [
+        ("common_prefix_that_exceeds_inline_string_storage_", "prefix"),
+        ("${prefix}Z", "upper"),
+        ("${prefix}a", "first"),
+        ("${prefix}a", "second"),
+        ("${prefix}é", "accent"),
+        ("${prefix}\u{D7FF}", "before-supp"),
+        ("${prefix}\u{10000}", "high"),
+        ("${prefix}😀", "emoji"),
+        ("${prefix}\u{10FFFF}", "max"),
+        ("${prefix}\u{E000}", "pua"),
+        ("${prefix}\u{FFFF}", "bmp-max"),
+    ]
+}
+
+test "sort invalidates attached URLs and preserves duplicates and later fields" {
+    let sorted = URL.new("https://example.org/p?a=hello%20world&b=x~y#frag")?
+    sort_alloc_free(mut sorted.params)
+    assert sorted.search() == "?a=hello+world&b=x%7Ey"
+    assert sorted.href() == "https://example.org/p?a=hello+world&b=x%7Ey#frag"
+
+    let sorted_unicode = URL.new("https://example.org/p?a=x%20y&%C3%A9=2&%F0%9F%98%80=3&%EE%80%80=4#frag")?
+    sort_alloc_free(mut sorted_unicode.params)
+    assert sorted_unicode.search() == "?a=x+y&%C3%A9=2&%F0%9F%98%80=3&%EE%80%80=4"
+
+    let url = URL.new("https://example.org/p?b=2&a=first&a=second&%C3%A9=accent&%F0%9F%98%80=astral&%EE%80%80=pua#frag")?
+    url.params.sort()
+    assert url.search() == "?a=first&a=second&b=2&%C3%A9=accent&%F0%9F%98%80=astral&%EE%80%80=pua"
+    url.params.append("new", "field value")
+    assert url.href() == "https://example.org/p?a=first&a=second&b=2&%C3%A9=accent&%F0%9F%98%80=astral&%EE%80%80=pua&new=field+value#frag"
+
+    let ordered = URLSearchParams.new()
+    for i in 0..300 {
+        ordered.append("key_${i + 1000}", "value_${i}")
+    }
+    let before = ordered.entries()
+    sort_alloc_free(mut ordered)
+    assert ordered.entries() == before
+}
+
+test "sort handles empty and single inputs without allocation" {
+    let empty = URLSearchParams.new()
+    sort_alloc_free(mut empty)
+    assert empty.size() == 0
+    let single = URLSearchParams.from_entries([("b", "1")])
+    sort_alloc_free(mut single)
+    assert single.entries() == [("b", "1")]
+}
+
 test "mutation, lookup and iteration cover the standard surface" {
     let p = URLSearchParams.new()
     assert p.size() == 0

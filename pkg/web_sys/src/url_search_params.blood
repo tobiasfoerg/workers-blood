@@ -204,27 +204,34 @@ pub fn URLSearchParams.for_each(params: URLSearchParams, f: (str, str) -> () fai
     }
 }
 
+// UTF-8 byte order matches UTF-16 code-unit order except that supplementary
+// scalars (UTF-8 lead F0..F4; UTF-16 high surrogate D800..DBFF) sort before
+// U+E000..FFFF (lead EE..EF). The first differing UTF-8 byte identifies the case.
+priv fn utf16_cmp(a: str, b: str) -> std.Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let at = std.bytes.common_prefix_len(ab, bb)
+    if at == ab.len || at == bb.len {
+        return std.Ord.cmp(ab.len, bb.len)
+    }
+    let x = ab[at]
+    let y = bb[at]
+    let reverse = (x >= 0xEE && x <= 0xEF && y >= 0xF0 && y <= 0xF4)
+        || (y >= 0xEE && y <= 0xEF && x >= 0xF0 && x <= 0xF4)
+    if x < y {
+        if reverse { .Greater } else { .Less }
+    } else {
+        if reverse { .Less } else { .Greater }
+    }
+}
+
 /// Stable-sorts pairs by name using UTF-16 code units, as WHATWG URLSearchParams.sort requires.
 /// Even a no-op sort switches a URL query to form encoding.
 pub fn URLSearchParams.sort(mut params: URLSearchParams) {
     params.original = .None
-    let n: u64 = params.pairs.len()
-    if n < 2 { return }
-    let keys: Vec<Vec<u16>> = Vec.with_capacity(n)
-    let order: Vec<u64> = Vec.with_capacity(n)
-    for i in 0..n {
-        keys.push(std.utf16.utf8_to_utf16(params.pairs[i].0))
-        order.push(i)
-    }
-    order.sort_by(|a: u64, b: u64| -> std.Ordering {
-        std.slice.cmp(keys[a].view_of(), keys[b].view_of())
+    params.pairs.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering {
+        utf16_cmp(a.0, b.0)
     })
-    let sorted: Vec<(str, str)> = Vec.with_capacity(n)
-    for i in 0..n {
-        let at: u64 = order[i]
-        sorted.push((params.pairs[at].0.clone(), params.pairs[at].1.clone()))
-    }
-    params.pairs = move sorted
 }
 
 /// Serializes the list as `application/x-www-form-urlencoded`, without a leading `?`.
