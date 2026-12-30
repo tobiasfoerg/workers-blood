@@ -347,49 +347,19 @@ priv fn r2_storage_class(value: str) -> Option<R2StorageClass> {
     .None
 }
 
-priv fn r2_native_object(value: R2NativeObject) -> Option<R2Object> {
+priv fn r2_native_object(move value: R2NativeObject) -> Option<R2Object> {
     let .Some(storage_class) = r2_storage_class(value.storage_class) else { return .None }
-    let http_metadata = if value.http_metadata is .Some(metadata) {
-        R2HttpMetadata {
-            content_type: metadata.content_type.clone(),
-            content_language: metadata.content_language.clone(),
-            content_disposition: metadata.content_disposition.clone(),
-            content_encoding: metadata.content_encoding.clone(),
-            cache_control: metadata.cache_control.clone(),
-            cache_expiry_ms: metadata.cache_expiry_ms,
-        }
-    } else { R2HttpMetadata {} }
-    let custom_metadata: Map<str, str> = Map.new()
-    if value.custom_metadata is .Some(metadata) {
-        for entry in metadata.keys_view() {
-            if metadata.lookup(entry) is .Some(item) {
-                custom_metadata.insert(entry.clone(), item.clone())
-            }
-        }
-    }
-    let checksums = R2Checksums {}
-    if value.checksums is .Some(metadata) {
-        checksums.md5 = metadata.md5.clone()
-        checksums.sha1 = metadata.sha1.clone()
-        checksums.sha256 = metadata.sha256.clone()
-        checksums.sha384 = metadata.sha384.clone()
-        checksums.sha512 = metadata.sha512.clone()
-    }
-    let range: Option<R2Range> = match value.range {
-        .Some(item) => .Some(R2Range { offset: item.offset, length: item.length, suffix: item.suffix }),
-        .None => .None,
-    }
     .Some(R2Object {
-        key: value.key.clone(),
-        version: value.version.clone(),
+        key: move value.key,
+        version: move value.version,
         size: value.size,
-        etag: value.etag.clone(),
-        http_etag: value.http_etag.clone(),
-        checksums: move checksums,
+        etag: move value.etag,
+        http_etag: move value.http_etag,
+        checksums: (move value.checksums).unwrap_or(R2Checksums {}),
         uploaded_ms: value.uploaded_ms,
-        http_metadata: move http_metadata,
-        custom_metadata: move custom_metadata,
-        range: move range,
+        http_metadata: (move value.http_metadata).unwrap_or(R2HttpMetadata {}),
+        custom_metadata: (move value.custom_metadata).unwrap_or(Map.new()),
+        range: value.range,
         storage_class,
     })
 }
@@ -397,20 +367,15 @@ priv fn r2_native_object(value: R2NativeObject) -> Option<R2Object> {
 priv fn r2_native_page(bytes: [u8]) -> Option<R2Page> {
     let .Ok(page) = try std.json.decode_bytes<R2NativePage>(bytes) else { return .None }
     let objects: Vec<R2Object> = []
-    let i: u64 = 0
-    while i < page.objects.len() {
-        let .Some(object) = r2_native_object(page.objects[i]) else { return .None }
+    for item in move page.objects {
+        let .Some(object) = r2_native_object(move item) else { return .None }
         objects.push(move object)
-        i += 1
     }
-    let delimited: Vec<str> = if page.delimited_prefixes is .Some(values) {
-        values.clone()
-    } else { [] }
     .Some(R2Page {
         objects: move objects,
-        delimited_prefixes: move delimited,
+        delimited_prefixes: (move page.delimited_prefixes).unwrap_or([]),
         truncated: page.truncated,
-        cursor: page.cursor.clone(),
+        cursor: move page.cursor,
     })
 }
 
@@ -471,7 +436,7 @@ priv fn r2_success(facts: NativeFacts, bytes: [u8], env: Env, invocation: u64) -
         let .Ok(native) = try std.json.decode_bytes<R2NativeObject>(bytes) else {
             return .Error(.Unavailable)
         }
-        let .Some(object) = r2_native_object(native) else { return .Error(.Unavailable) }
+        let .Some(object) = r2_native_object(move native) else { return .Error(.Unavailable) }
         return .Found(move object)
     }
     if tag == "get" {
@@ -479,7 +444,7 @@ priv fn r2_success(facts: NativeFacts, bytes: [u8], env: Env, invocation: u64) -
         let .Ok(native) = try std.json.decode_bytes<R2NativeObject>(bytes) else {
             return .Error(.Unavailable)
         }
-        let .Some(object) = r2_native_object(native) else { return .Error(.Unavailable) }
+        let .Some(object) = r2_native_object(move native) else { return .Error(.Unavailable) }
         if facts.source == 0 { return .PreconditionFailed(move object) }
         let size = object.size
         let length = size
@@ -497,7 +462,7 @@ priv fn r2_success(facts: NativeFacts, bytes: [u8], env: Env, invocation: u64) -
         let .Ok(native) = try std.json.decode_bytes<R2NativeObject>(bytes) else {
             return .Error(.Unavailable)
         }
-        let .Some(object) = r2_native_object(native) else { return .Error(.Unavailable) }
+        let .Some(object) = r2_native_object(move native) else { return .Error(.Unavailable) }
         return .Stored(move object)
     }
     if tag == "list" {
@@ -522,7 +487,7 @@ priv fn r2_success(facts: NativeFacts, bytes: [u8], env: Env, invocation: u64) -
         let .Ok(native) = try std.json.decode_bytes<R2NativeObject>(bytes) else {
             return .Error(.Unavailable)
         }
-        let .Some(object) = r2_native_object(native) else { return .Error(.Unavailable) }
+        let .Some(object) = r2_native_object(move native) else { return .Error(.Unavailable) }
         return .Stored(move object)
     }
     if tag == "abort" { return .Aborted }
