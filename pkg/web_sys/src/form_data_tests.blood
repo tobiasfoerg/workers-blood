@@ -391,6 +391,39 @@ test "FormData delete compacts mixed duplicates stably" {
     assert empty.keys().is_empty()
 }
 
+test "deleting mixed form values only compacts the edited copy" {
+    let remove = std.text.repeat("discard-é", 9)
+    let keep = std.text.repeat("preserve-雪", 9)
+    let filename = "surviving-file-with-a-heap-owned-name.bin"
+    let form = FormData.new()
+    form.append_text("head", "untouched")
+    form.append_text(remove, "first value stored on the heap")
+    let file = file_from_mime([0, 5, 255], filename, "application/x-test; a=b")
+    file.last_modified = 73
+    form.append_file(keep, move file)
+    for i in 0..256 { form.append_text("field-$i", "prior") }
+    form.append_file(remove, file_from_mime([1, 2], "removed.bin", "application/octet-stream"))
+    form.append_text("tail", "last value")
+    for _ in 0..65 { form.set_text("field-0", "warmed") }
+
+    let copy = form.clone()
+    copy.delete("${remove}-missing")
+    assert copy.keys() == form.keys()
+    copy.delete(remove)
+    assert !copy.has(remove) && form.get_all(remove).len() == 2
+    let expected = form.keys()
+    expected.retain { name => name != remove }
+    assert copy.keys() == expected
+
+    copy.set_text("field-0", "shifted")
+    assert copy.get_view("field-0") is .Some(.Text("shifted"))
+    assert form.get_view("field-0") is .Some(.Text("warmed"))
+    form.delete(keep)
+    let .Some(.File(kept)) = copy.get_view(keep) else { assert false; return }
+    assert kept.name == filename && kept.type_ == "application/x-test; a=b"
+    assert kept.last_modified == 73 && kept.bytes() == [0, 5, 255]
+}
+
 test "FormData set compacts mixed duplicates at the first position" {
     let form = FormData.new()
     form.append_text("lead", "zero")

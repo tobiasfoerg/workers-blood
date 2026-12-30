@@ -144,8 +144,23 @@ pub fn FormData.get_all(f: FormData, name: str) -> Vec<FormValue> {
 
 pub fn FormData.delete(mut f: FormData, name: str) {
     let length = f.entries.len()
-    f.entries.retain { entry => entry.name != name }
-    if f.entries.len() != length { f.replacements.reset() }
+    let first = f.entries.find_index { entry => entry.name == name }
+    let .Some(start) = first else { return }
+
+    // The first match creates a gap. Leave the prefix alone and move the
+    // surviving entries through one mutable tail slice.
+    let kept: u64 = 0
+    {
+        let tail = f.entries.items.slice_mut(start, length)
+        for i in 1..length - start {
+            if tail[i].name != name {
+                std.slice.swap(mut tail, kept, i)
+                kept += 1
+            }
+        }
+    }
+    f.entries.truncate(start + kept)
+    f.replacements.reset()
 }
 
 /// Replace the first entry with this name and remove its duplicates, or append.
