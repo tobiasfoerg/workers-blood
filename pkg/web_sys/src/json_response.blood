@@ -119,6 +119,7 @@ priv fn write_response_subtree(
             let last_brace = std.bytes.rfind_byte(raw, '{')
             if last_brace is .Some(last) {
                 if !document_streamable(raw, last)? {
+                    if kind is .Array && write_response_chains(mut out, value, raw)? { return }
                     write_response_json_cursor(mut out, value)?
                     return
                 }
@@ -127,6 +128,128 @@ priv fn write_response_subtree(
         },
         _ => write_response_json_cursor(mut out, value)?,
     }
+}
+
+// Single-child wrappers already in canonical form can be copied verbatim.
+// Only optimize deep chains with a small scalar-only object at the leaf.
+priv const RESPONSE_CHAIN_MIN_DEPTH: u64 = 8;
+priv const RESPONSE_CHAIN_MIN_BYTES: u64 = 96;
+priv const RESPONSE_CHAIN_MAX_BYTES: u64 = 1024;
+
+@derive(Copy)
+priv struct ResponseChainLeaf {
+    start: u64,
+    end: u64,
+    item_len: u64,
+}
+
+priv fn response_chain_leaf(raw: [u8], first_item: bool) -> Option<ResponseChainLeaf> fails { std.json.Bad } {
+    let pull = std.json.Pull.new(raw)
+    let kind = if first_item {
+        pull.enter_array()?
+        pull.next_elem_kind()?
+    } else {
+        pull.next_doc()?
+    }
+    let .Some(first_kind) = kind else { return .None }
+    let start = pull.offset()
+    let current = first_kind
+    let depth: u64 = 0
+    let leaf: u64 = 0
+    while true {
+        let at = pull.offset()
+        if current is .Array {
+            pull.enter_array()?
+            let .Some(child) = pull.next_elem_kind()? else { return .None }
+            if pull.offset() != at + 1 { return .None }
+            current = child
+        } else if current is .Object {
+            pull.enter_object()?
+            let .Some(key) = pull.next_field_key()? else { return .None }
+            let child = pull.peek_kind()?
+            if !(child is .Array || child is .Object) {
+                leaf = at
+                break
+            }
+            // Only `{`, two quotes, and `:` may surround the raw key.
+            if pull.offset() != at + key.len + 4 || std.json.find_escape(key, 0) != key.len { return .None }
+            current = child
+        } else {
+            return .None
+        }
+        depth += 1
+    }
+
+    if depth < RESPONSE_CHAIN_MIN_DEPTH { return .None }
+    pull.skip_value()?
+    let count: u64 = 1
+    while pull.next_field_key()?.is_some() {
+        let field = pull.peek_kind()?
+        if count == 16 || field is .Array || field is .Object { return .None }
+        pull.skip_value()?
+        count += 1
+    }
+
+    // The full document is already validated, so consecutive close tokens
+    // must close the wrappers just entered. Whitespace or a sibling's comma
+    // leaves this item on the original path.
+    let end = pull.offset()
+    if raw.len - end < depth { return .None }
+    for i in end..end + depth {
+        if raw[i] != ']' && raw[i] != '}' { return .None }
+    }
+    .Some(ResponseChainLeaf { start: leaf - start, end: end - start, item_len: end + depth - start })
+}
+
+priv fn write_response_chains(mut out: std.bytes.Bytes, value: std.json.Cursor, raw: [u8])
+    -> bool fails { std.json.Bad, std.Malformed } {
+    // Probe only a prefix. A shape mismatch or reaching the end of the
+    // prefix leaves the validated document on its original path.
+    let prefix = raw[0..std.num.min(raw.len, RESPONSE_CHAIN_MAX_BYTES)]
+    let .Some(leaf) = response_chain_leaf(prefix, true) catch { std.json.Bad { .. } => .None } else { return false }
+    let items = value
+    let .Some(first) = items.next_elem()? else { return false }
+    let first_raw = first.raw()?
+    if first_raw.len < RESPONSE_CHAIN_MIN_BYTES { return false }
+    out.push_byte('[')
+    write_response_chain(mut out, first_raw, leaf)?
+    let misses: u64 = 0
+    while items.next_elem()? is .Some(item) {
+        out.push_byte(',')
+        let next = item.raw()?
+        let initial = next[0]
+        // These validated literals already have their canonical spelling.
+        if initial == 'n' || initial == 't' || initial == 'f' {
+            out.push_bytes(next)
+            continue
+        }
+        // Most heterogeneous array items cannot hold a chain. Avoid opening
+        // a second parser for ordinary scalars and small containers.
+        if next.len >= RESPONSE_CHAIN_MIN_BYTES && next.len <= RESPONSE_CHAIN_MAX_BYTES &&
+            (initial == '[' || initial == '{') {
+            // After a run of near misses, sample candidate containers.
+            // A match restores full probing.
+            if misses < 4 || misses % 4 == 0 {
+                if response_chain_leaf(next, false)? is .Some(at) {
+                    write_response_chain(mut out, next, at)?
+                    misses = 0
+                    continue
+                }
+            }
+            misses += 1
+        }
+        write_response_json_cursor(mut out, item)?
+    }
+    out.push_byte(']')
+    true
+}
+
+priv fn write_response_chain(mut out: std.bytes.Bytes, raw: [u8], leaf: ResponseChainLeaf)
+    fails { std.json.Bad, std.Malformed } {
+    if leaf.item_len != raw.len { fail std.Malformed { at: leaf.item_len } }
+    out.push_bytes(raw[0..leaf.start])
+    write_response_object_cursor(mut out, std.json.Cursor.new(raw[leaf.start..leaf.end]), .Cursor)?
+    out.push_bytes(raw[leaf.end..raw.len])
 }
 
 priv fn write_response_json(mut out: std.bytes.Bytes, raw: [u8], kind: std.json.Kind) fails { std.json.Bad, std.Malformed } {

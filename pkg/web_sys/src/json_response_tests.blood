@@ -214,6 +214,31 @@ test "Response.json discards a duplicate root payload without per-object allocat
     assert Response.json(raw)?.text()? == r#"{"payload":0,"other":1}"#
 }
 
+test "Response.json discards fallback rows in a duplicate root payload without per-object allocations" {
+    let rows = "["
+    for i in 0..1024 {
+        if i > 0 { rows.push(",") }
+        rows.push(r#"{"a":[],"a":[]}"#)
+    }
+    rows.push("]")
+    let text = "{\"payload\":$rows,\"other\":1,\"payload\":0}"
+    let raw = ResponseJsonRaw { text: text.clone() }
+    render_with_budget(raw)?
+    assert Response.json(raw)?.text()? == r#"{"payload":0,"other":1}"#
+}
+
+test "Response.json validates escapes in overwritten root values" {
+    for text in [
+        r#"{"payload":"\q","payload":0}"#,
+        r#"{"payload":[{"a":"\u12g4"}],"payload":0}"#,
+        r#"{"payload":[{"\u123":[]}],"payload":0}"#,
+    ] {
+        assert (try Response.json(ResponseJsonRaw { text: text.clone() })).err() is .Some(.InvalidJson)
+    }
+    let text = r#"{"payload":[{"a":"\udfff"}],"payload":0}"#
+    assert Response.json(ResponseJsonRaw { text })?.text()? == r#"{"payload":0}"#
+}
+
 test "Response.json preserves property order through nested fallbacks" {
     let raw = ResponseJsonRaw { text: r#"[
         {"z":{"x":1},"a":[2],"z":3},
@@ -252,6 +277,153 @@ test "Response.json canonicalizes fallbacks after nested streaming containers" {
         }
     }
     assert Response.json(ResponseJsonRaw { text: wrapped })?.text()? == want
+}
+
+test "Response.json renders alternating fallback objects and arrays near the depth limit" {
+    let text = r#"{"2":2,"1":1}"#
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..(std.json.MAX_DEPTH - 1) / 2 {
+        // The escaped duplicate forces fallback after both container spans
+        // have been read. The first value should never be formatted.
+        text = "[{\"keep\":[1e999],\"data\":$text,\"\\u006beep\":-0}]"
+        want = "[{\"keep\":0,\"data\":$want}]"
+    }
+    assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == want
+    assert Response.json_worker(ResponseJsonRaw { text: text.clone() })?.text()? == text
+
+    let arrays = r#"{"\u0061":2}"#
+    let canonical = r#"{"a":2}"#
+    for _ in 0..std.json.MAX_DEPTH - 1 {
+        arrays = "[$arrays]"
+        canonical = "[$canonical]"
+    }
+    assert Response.json(ResponseJsonRaw { text: arrays })?.text()? == canonical
+}
+
+test "Response.json handles wide fallback objects with container values on both sides of the limit" {
+    let fields = ""
+    for i in 0..18 {
+        fields.push("\"key_$i\":[{\"plain\":$i}],")
+    }
+    let text = " \n{ $fields \"7\":{\"\\u0032\":2,\"1\":1},\"key_0\":-0 } \n"
+    let rest = fields[fields.find(",\"key_1\"")? + 1..fields.len() - 1]
+    let want = "{\"7\":{\"1\":1,\"2\":2},\"key_0\":0,$rest}"
+    assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == want
+    assert Response.json_worker(ResponseJsonRaw { text: text.clone() })?.text()? == text
+    assert (try Response.json(ResponseJsonRaw { text: r#"[{"drop":[{"bad":1,}],"drop":0}]"# }))
+        .err() is .Some(.InvalidJson)
+}
+
+test "Response.json preserves wrapped array output after skipped and reordered fields" {
+    let text = r#"{"outer":{"rows":[
+        {"drop":{"2":[],"1":[]},"b":{"\u0061":[1],"a":[2]},
+         "2":{"2":[3],"1":[4]},"drop":false},
+        {"plain":[{"tag":"{[]}","number":-0}]},
+        {"tail":[{"b":1,"1":2,"b":3},{"x":4},{"\u0062":5,"b":6}]}
+    ]}}"#
+    let want = r#"{"outer":{"rows":[{"2":{"1":[4],"2":[3]},"drop":false,"b":{"a":[2]}},{"plain":[{"tag":"{[]}","number":0}]},{"tail":[{"1":2,"b":3},{"x":4},{"b":6}]}]}}"#
+    let raw = ResponseJsonRaw { text }
+    assert Response.json(raw)?.text()? == want
+    assert Response.json_worker(raw)?.text()? == raw.text
+}
+
+test "Response.json rejects malformed late array elements after duplicate keys" {
+    let rows = ""
+    for _ in 0..64 { rows.push(r#"{"a":[],"\u0061":0},{"plain":[true]},"#) }
+    for tail in ["[1,]", r#"{"bad":"\q"}"#, "true false"] {
+        let array = "[$rows$tail]"
+        let wrapped = "{\"outer\":{\"rows\":$array}}"
+        assert (try Response.json(ResponseJsonRaw { text: array })).err() is .Some(.InvalidJson)
+        assert (try Response.json(ResponseJsonRaw { text: wrapped })).err() is .Some(.InvalidJson)
+    }
+}
+
+test "Response.json canonicalizes deep unary items and keeps later sibling containers" {
+    let chain = r#"{"2":2,"\u0031":9,"1":1}"#
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..31 {
+        chain = "[{\"nest\":$chain}]"
+        want = "[{\"nest\":$want}]"
+    }
+    let later = r#"[{"nested":{"2":2,"1":1},"\u006eested":0},{"tail":-0}]"#
+    let invalid = "[$chain,$later,[1,]]"
+    assert (try Response.json(ResponseJsonRaw { text: invalid })).err() is .Some(.InvalidJson)
+    let text = "[ $chain,$later,[ { \"\\u006eest\": $chain } ],$chain ]"
+    let later_want = r#"[{"nested":0},{"tail":0}]"#
+    assert Response.json(ResponseJsonRaw { text })?.text()? == "[$want,$later_want,[{\"nest\":$want}],$want]"
+}
+
+@budget(max_heap_allocs: 64)
+priv fn render_deep_chain_with_budget(raw: ResponseJsonRaw) -> str fails { ResponseError, BodyError } {
+    Response.json(raw)?.text()?
+}
+
+test "Response.json renders a deep unary chain without allocating per wrapper" {
+    let text = r#"{"2":2,"1":1}"#
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..48 {
+        text = "[{\"nest\":$text}]"
+        want = "[{\"nest\":$want}]"
+    }
+    let raw = ResponseJsonRaw { text: "[$text,null,{}]" }
+    let expected = "[$want,null,{}]"
+    assert render_deep_chain_with_budget(raw)? == expected
+    assert render_deep_chain_with_budget(raw)? == expected
+}
+
+test "Response.json renders eligible deep items after consecutive near misses" {
+    let chain = r#"{"2":2,"1":1}"#
+    let want_chain = r#"{"1":1,"2":2}"#
+    let near = "[$chain,false]"
+    let want_near = "[$want_chain,false]"
+    for _ in 0..16 {
+        chain = "[{\"nest\":$chain}]"
+        want_chain = "[{\"nest\":$want_chain}]"
+        near = "[{\"nest\":$near}]"
+        want_near = "[{\"nest\":$want_near}]"
+    }
+    let text = "[$chain"
+    let want = "[$want_chain"
+    for _ in 0..9 {
+        text.push(",$near")
+        want.push(",$want_near")
+    }
+    for _ in 0..8 {
+        text.push(",$chain")
+        want.push(",$want_chain")
+    }
+    text.push("]")
+    want.push("]")
+    let raw = ResponseJsonRaw { text }
+    assert Response.json(raw)?.text()? == want
+    assert Response.json(raw)?.text()? == want
+}
+
+test "Response.json enforces maximum depth for compact and whitespace-padded unary items" {
+    let compact = r#"{"2":2,"1":1}"#
+    let spaced = "{ \"2\" : 2, \"1\" : 1 }"
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..(std.json.MAX_DEPTH - 2) / 2 {
+        compact = "[{\"nest\":$compact}]"
+        spaced = "[ { \"nest\" : $spaced } ]"
+        want = "[{\"nest\":$want}]"
+    }
+    for text in ["[$compact]", " [ \n$compact \t ] ", " [ \n$spaced \t ] "] {
+        assert Response.json(ResponseJsonRaw { text: text.clone() })?.text()? == "[$want]"
+        assert (try Response.json(ResponseJsonRaw { text: "[$text]" })).err() is .Some(.InvalidJson)
+    }
+}
+
+test "Response.json falls back when a validated deep item exceeds the probe prefix" {
+    let payload = ""
+    for _ in 0..1200 { payload.push("x") }
+    let text = "{\"2\":\"$payload\",\"1\":true,\"2\":false}"
+    let want = r#"{"1":true,"2":false}"#
+    for _ in 0..20 {
+        text = "[{\"nest\":$text}]"
+        want = "[{\"nest\":$want}]"
+    }
+    assert Response.json(ResponseJsonRaw { text: "[$text]" })?.text()? == "[$want]"
 }
 
 test "Response.json rejects malformed custom Json output before applying init" {
