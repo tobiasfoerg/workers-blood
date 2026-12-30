@@ -64,29 +64,35 @@ priv fn FormData.append_entry(mut f: FormData, name: str, move value: FormValue)
 
 priv fn FormData.set_entry(mut f: FormData, name: str, move value: FormValue) {
     let length = f.entries.len()
-    let hit = f.replacements.unique(length, name) { i => f.entries[i].name == name }
-    if hit is .Some(i) {
-        f.entries[i].value = move value
+    let hit = f.replacements.lookup(name) { i => f.entries[i].name == name }
+    if hit < FIELD_INDEX_SCAN {
+        f.entries[hit].value = move value
         return
     }
-    let first = length
-    let index: u64 = 0
-    f.entries.retain { entry =>
-        let at = index
-        index += 1
-        if entry.name != name { true }
-        else if first == length { first = at; true }
-        else { false }
+    if hit == FIELD_INDEX_SCAN {
+        let first = length
+        let index: u64 = 0
+        f.entries.retain { entry =>
+            let at = index
+            index += 1
+            if entry.name != name { true }
+            else if first == length { first = at; true }
+            else { false }
+        }
+        if first != length {
+            f.entries[first].value = move value
+            if f.entries.len() != length {
+                f.replacements.reset()
+            } else if f.replacements.start(length, name) {
+                for i in 0..length { f.replacements.add(i, f.entries[i].name) }
+            }
+            return
+        }
     }
-    if first == length {
-        f.append_entry(name, move value)
-        return
-    }
-    f.entries[first].value = move value
-    if f.entries.len() != length {
-        f.replacements.reset()
-    } else if f.replacements.start(length, name) {
-        for i in 0..length { f.replacements.add(length, i, f.entries[i].name) }
+
+    f.entries.push(FormEntry { name: name.clone(), value: move value })
+    if f.replacements.insert(length, name) {
+        for i in 0..f.entries.len() { f.replacements.add(i, f.entries[i].name) }
     }
 }
 

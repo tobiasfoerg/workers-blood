@@ -128,29 +128,35 @@ pub fn URLSearchParams.append(mut params: URLSearchParams, name: str, value: str
 pub fn URLSearchParams.set(mut params: URLSearchParams, name: str, value: str) {
     params.original = .None
     let length = params.pairs.len()
-    let hit = params.replacements.unique(length, name) { i => params.pairs[i].0 == name }
-    if hit is .Some(i) {
-        params.pairs[i].1 = value.clone()
+    let hit = params.replacements.lookup(name) { i => params.pairs[i].0 == name }
+    if hit < FIELD_INDEX_SCAN {
+        params.pairs[hit].1 = value.clone()
         return
     }
-    let first = length
-    let index: u64 = 0
-    params.pairs.retain { pair =>
-        let at = index
-        index += 1
-        if pair.0 != name { true }
-        else if first == length { first = at; true }
-        else { false }
+    if hit == FIELD_INDEX_SCAN {
+        let first = length
+        let index: u64 = 0
+        params.pairs.retain { pair =>
+            let at = index
+            index += 1
+            if pair.0 != name { true }
+            else if first == length { first = at; true }
+            else { false }
+        }
+        if first != length {
+            params.pairs[first].1 = value.clone()
+            if params.pairs.len() != length {
+                params.replacements.reset()
+            } else if params.replacements.start(length, name) {
+                for i in 0..length { params.replacements.add(i, params.pairs[i].0) }
+            }
+            return
+        }
     }
-    if first == length {
-        params.append(name, value)
-        return
-    }
-    params.pairs[first].1 = value.clone()
-    if params.pairs.len() != length {
-        params.replacements.reset()
-    } else if params.replacements.start(length, name) {
-        for i in 0..length { params.replacements.add(length, i, params.pairs[i].0) }
+
+    params.pairs.push((name.clone(), value.clone()))
+    if params.replacements.insert(length, name) {
+        for i in 0..params.pairs.len() { params.replacements.add(i, params.pairs[i].0) }
     }
 }
 
