@@ -308,17 +308,23 @@ priv fn append_escaped_name_range(mut out: std.bytes.Bytes, value: [u8], normali
     while i < end {
         let c = value[i]
         i += 1
-        if c == '\r' || c == '\n' {
-            if normalize_newlines {
-                out.push_str("%0D%0A")
-                if c == '\r' && i < n && value[i] == '\n' { i += 1 }
-            } else if c == '\r' {
-                out.push_str("%0D")
+        if c == '\r' {
+            // CRLF has the same wire representation in names and filenames.
+            let crlf = i < n && value[i] == '\n'
+            if crlf || normalize_newlines {
+                out.push_bytes(['%', '0', 'D', '%', '0', 'A'])
             } else {
-                out.push_str("%0A")
+                out.push_bytes(['%', '0', 'D'])
+            }
+            if crlf { i += 1 }
+        } else if c == '\n' {
+            if normalize_newlines {
+                out.push_bytes(['%', '0', 'D', '%', '0', 'A'])
+            } else {
+                out.push_bytes(['%', '0', 'A'])
             }
         } else if c == '"' {
-            out.push_str("%22")
+            out.push_bytes(['%', '2', '2'])
         } else {
             out.push_byte(c)
         }
@@ -338,7 +344,7 @@ priv fn append_escaped_name(mut out: std.bytes.Bytes, value: str, normalize_newl
         if escape == n { return }
         // After a long literal run, resume scanning soon. Otherwise, batch
         // nearby escapes so dense input stays on the scalar path.
-        let window: u64 = if escape - i >= 32 { 4 } else { 32 }
+        let window: u64 = if escape - i >= 32 { 4 } else { 128 }
         let end = escape + std.num.min(window, n - escape)
         // A CRLF can cross the end of the scalar window.
         i = append_escaped_name_range(mut out, data, normalize_newlines, escape, end)

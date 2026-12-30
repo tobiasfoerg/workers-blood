@@ -23,7 +23,7 @@ test "multipart response escapes names and filenames at scan boundaries" {
 
 test "multipart response preserves CRLF and UTF-8 across escape windows and skips colliding boundaries" {
     let gap = ""
-    for _ in 0..30 { gap.push("x") }
+    for _ in 0..126 { gap.push("x") }
     let collision = "----BloodFormDataBoundary0000000000000001"
     let boundary = "----BloodFormDataBoundary0000000000000002"
     let form = FormData.new()
@@ -31,11 +31,14 @@ test "multipart response preserves CRLF and UTF-8 across escape windows and skip
     form.append_text("\"${gap}\r\n${collision}🐈", "line\nend")
     // The UTF-8 character starts at the last byte of the scalar window.
     form.append_text("\"${gap}🐈", "second")
+    form.append_file("file", file_from_mime([255], "\"${gap}\r\n\r", "text/plain"))
     let response = Response.new(.FormData(move form))?
     assert response.headers.get("content-type")? == .Some("multipart/form-data; boundary=${boundary}")
     let expected = std.bytes.Bytes.new()
     expected.push_str("--${boundary}\r\nContent-Disposition: form-data; name=\"%22${gap}%0D%0A${collision}🐈\"\r\n\r\nline\r\nend\r\n")
     expected.push_str("--${boundary}\r\nContent-Disposition: form-data; name=\"%22${gap}🐈\"\r\n\r\nsecond\r\n")
-    expected.push_str("--${boundary}--\r\n")
+    expected.push_str("--${boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%22${gap}%0D%0A%0D\"\r\nContent-Type: text/plain\r\n\r\n")
+    expected.push_byte(255)
+    expected.push_str("\r\n--${boundary}--\r\n")
     assert response.bytes()? == expected.into_vec()
 }
