@@ -387,6 +387,7 @@ priv fn check_cjk_ascii_runs(
 test "CJK ASCII runs match scalar output across replay, every split, and fatal flush" {
     for label in ["gbk", "gb18030"] {
         check_cjk_ascii_runs(label, b"\x81\x40\x81\x30\x81\x30", b"\x81\x30!\x81\x30\x81A", b"\x81\x30\x81")?
+        check_multibyte_splits(label, b"\x81\x30!0123456789abcdef", "�0!0123456789abcdef")?
     }
     check_cjk_ascii_runs("big5", b"\x88\x62\xa4\x40", b"\xa4\x20\xff", b"\xa4")?
     check_cjk_ascii_runs("euc-jp", b"\x8e\xa1\x8f\xa2\xaf", b"\x8f\xa1\x20\xff", b"\x8f\xa1")?
