@@ -418,8 +418,6 @@ priv fn step_euc_kr(mut state: MultibyteState, byte: u8, eos: bool) -> Multibyte
     .Error
 }
 
-// Specialize the loop for the ASCII option at each call site.
-@inline(always)
 priv fn decode_multibyte(
     mut decoder: TextDecoder, input: [u8], stream: bool, ascii_runs: bool = false,
 ) -> str fails { TextDecoderError } {
