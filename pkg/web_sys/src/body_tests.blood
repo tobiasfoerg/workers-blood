@@ -84,6 +84,47 @@ test "text strips one BOM and replaces invalid UTF-8 while binary readers preser
     assert res.text()? == "a�"
 }
 
+test "owned text bodies preserve UTF-8, NUL, BOM and consumption" {
+    let tail = std.text.repeat("é", 4096)
+    let value = "\u{feff}\u{0}$tail"
+    let expected = std.bytes.of_str(value)
+    let response = Response.new(.Text(move value))?
+    assert response.headers.get("content-type")? == .Some("text/plain;charset=UTF-8")
+    assert !response.body_used()
+    assert response.try_clone()?.bytes()? == expected
+    assert response.text()? == "\u{0}$tail"
+    assert response.body_used()
+    assert (try response.bytes()).err() is .Some(.Used)
+
+    let empty = std.text.with_capacity(128 * 1024)
+    let response = Response.new(.Text(move empty))?
+    assert response.headers.get("content-type")? == .Some("text/plain;charset=UTF-8")
+    assert response.body.stream_length() == .Some(0)
+    assert response.bytes()?.is_empty()
+    assert response.body_used()
+}
+
+test "text bodies do not retain oversized reserved string buffers" {
+    for len in [13u64, 8192] {
+        let value = std.text.with_capacity(128 * 1024)
+        value.push(std.text.repeat("x", len))
+        let expected = std.bytes.of_str(value)
+        let request = Request.new("https://example.org/", RequestInit {
+            method: .Some("POST"),
+            headers: .Some(Headers.new([("Content-Type", "application/custom")])?),
+            body: .Text(move value),
+        })?
+        assert request.headers.get("content-type")? == .Some("application/custom")
+        if request.body.data is .Some(stored) {
+            assert stored.cap() < 128 * 1024
+        } else {
+            assert false
+        }
+        assert request.bytes()? == expected
+        assert request.body_used()
+    }
+}
+
 test "form serialization preserves duplicate fields, literal plus and leading question marks" {
     let params = URLSearchParams.new("??k=one+two&x=%2B&x=%zz")
     assert params.get("?k") == .Some("one two")

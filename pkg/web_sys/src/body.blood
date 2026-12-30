@@ -34,6 +34,18 @@ pub struct BufferedBody {
     priv from_stream: bool = false,
 }
 
+priv const TEXT_BODY_MAX_SLACK: u64 = 4096
+
+priv fn text_body_bytes(move text: str) -> Vec<u8> {
+    // Keep the existing copy for small bodies, including small texts built in
+    // a large reserved string. Only larger bodies benefit from buffer reuse.
+    if text.len() < TEXT_BODY_MAX_SLACK { return std.bytes.of_str(text) }
+    let bytes = std.text.into_bytes(move text).into_vec()
+    // Don't retain an oversized string allocation for the life of the body.
+    if bytes.cap() - bytes.len() > TEXT_BODY_MAX_SLACK { return bytes.view_of().to_vec() }
+    move bytes
+}
+
 fn extract(move input: BodyInit) -> (BufferedBody, str) {
     let (data, mime) = match move input {
         .Empty => { return (BufferedBody {}, "") },
@@ -45,7 +57,7 @@ fn extract(move input: BodyInit) -> (BufferedBody, str) {
             return (BufferedBody { live: move stream }, "")
         },
         .Bytes(bytes) => (move bytes, ""),
-        .Text(text) => (std.bytes.of_str(text), "text/plain;charset=UTF-8"),
+        .Text(text) => (text_body_bytes(move text), "text/plain;charset=UTF-8"),
         .Blob(blob) => {
             let Blob { data, type_ } = move blob
             (move data, move type_)
