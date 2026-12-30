@@ -19,6 +19,47 @@ test "Worker init construction does not allocate another owned header list" {
     assert changed.headers.raw_entries() == original.headers.raw_entries()
 }
 
+test "Worker init releases emptied header storage without losing credential replacement markers" {
+    let url = URL.new("https://example.test/")?
+    let original = Request.new_worker(url)?
+    original.headers.delete("Cookie")?
+    for _i in 0..4096 { original.headers.append("X-Discard", "a")? }
+    original.headers.delete("X-Discard")?
+    assert original.headers.pairs.cap() >= 4096
+    let headers = move original.headers
+    headers.freeze()
+    let request = Request.new_worker(url, RequestInit { headers: .Some(move headers) })?
+    assert request.headers.pairs.cap() == 0
+    assert request.headers.replaced == ["cookie"]
+    request.headers.append("Cookie", "session=new")?
+    assert request.headers.get("cookie")? == .Some("session=new")
+}
+
+test "Worker init compacts duplicate sets and response-filtered header lists" {
+    let url = URL.new("https://example.test/")?
+    let edited = Request.new_worker(url)?
+    for _i in 0..4096 { edited.headers.append("Authorization", "previous")? }
+    edited.headers.set("Authorization", "new")?
+    assert edited.headers.pairs.cap() >= 4096
+    let request = Request.new_worker(url, RequestInit { headers: .Some(move edited.headers) })?
+    assert request.headers.pairs.cap() <= 2
+    assert request.headers.raw_entries() == [("authorization", "new")]
+    assert request.headers.replaced == ["authorization"]
+
+    for kept in [20u64, 42, 43, 64] {
+        let headers = Headers.new()?
+        for _i in 0..kept { headers.append("X-Keep", "a")? }
+        for _i in kept..128 { headers.append("Set-Cookie", "discard")? }
+        let response = Response.new(.Empty, ResponseInit { headers: move headers })?
+        assert response.headers.pairs.cap() == 128
+        let request = Request.new_worker(url, RequestInit { headers: .Some(move response.headers) })?
+        assert request.headers.pairs.len() == kept
+        assert request.headers.get_set_cookie().is_empty()
+        if kept <= 42 { assert request.headers.pairs.cap() <= kept * 2 }
+        else { assert request.headers.pairs.cap() == 128 }
+    }
+}
+
 test "owned Worker init headers adopt the Worker guard and preserve stored lines" {
     let response = Response.new_worker(.Blob(Blob.new([], "text/plain ")), ResponseInit {
         headers: Headers.new([

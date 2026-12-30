@@ -164,7 +164,10 @@ priv fn configure(move req: Request, move init: RequestInit, input: BufferedBody
     if req.worker {
         // Both explicit headers and the copy made by copy_head are owned.
         // The Worker guard can reuse all stored lines and replacement markers.
-        if init.headers.is_some() { req.headers = init.headers.take().unwrap_or(Headers {}) }
+        if init.headers.is_some() {
+            req.headers = init.headers.take().unwrap_or(Headers {})
+            req.headers.compact_sparse_pairs()
+        }
         req.headers.guard = guard
     } else if changed {
         req.headers = try {

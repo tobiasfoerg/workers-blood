@@ -444,6 +444,18 @@ fn Headers.freeze(mut h: Headers) {
     h.guard = .Immutable
 }
 
+// Edited lists can have far more slots than live pairs. Keep ordinary growth
+// headroom, but don't pin a large, mostly empty buffer in the new request.
+fn Headers.compact_sparse_pairs(mut h: Headers) {
+    let capacity = h.pairs.cap()
+    let length = h.pairs.len()
+    if length == 0 && capacity > 0 {
+        h.pairs = []
+    } else if capacity >= 128 && length <= capacity / 3 {
+        h.pairs = h.pairs.clone()
+    }
+}
+
 /// Reapply a browser request guard before combining duplicates. One unsafe line must not
 /// discard earlier accepted values for that name.
 fn Headers.for_request(source: Headers, guard: HeaderGuard) -> Headers fails { HeaderError } {
