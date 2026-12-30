@@ -651,6 +651,15 @@ priv fn kv_detail_parse(text: str) -> Option<KvDetail> {
     .Some(KvDetail { metadata, cache_status })
 }
 
+priv fn kv_json_size<T: std.Json>(value: T) -> u64 {
+    // The derived writers advance the byte cursor even when no bytes can be written.
+    let scratch = std.bytes.Bytes.new()
+    let empty = scratch.slice_mut(0, 0)
+    let size: u64 = 0
+    std.Json.to_json(value, mut empty, mut size)
+    size
+}
+
 priv fn kv_page_result(bytes: [u8], unsafe: bool, overflow: bool) -> KvResult {
     if unsafe { return .Error(.InvalidJson) }
     let result = try std.json.decode_bytes<KvWirePage>(bytes)
@@ -674,7 +683,7 @@ priv fn kv_page_result(bytes: [u8], unsafe: bool, overflow: bool) -> KvResult {
         list_complete: page.list_complete,
         cache_status: page.cache_status,
     }
-    if std.json.encode(output.clone()).len > KV_BODY_LIMIT {
+    if kv_json_size<KvPage>(output) > KV_BODY_LIMIT {
         return .Error(.LimitExceeded)
     }
     .Page(move output)
@@ -784,7 +793,7 @@ priv fn kv_many_result(bytes: [u8], meta: bool, json_values: bool, unsafe: bool,
         })
     }
     if overflow { return .Error(.LimitExceeded) }
-    if std.json.encode(entries.clone()).len > KV_BODY_LIMIT {
+    if kv_json_size<Vec<KvEntry>>(entries) > KV_BODY_LIMIT {
         return .Error(.LimitExceeded)
     }
     .Many(move entries)
