@@ -62,3 +62,50 @@ for slot in 1 2 3 4 5; do curl -i -X DELETE "$BASE/r2/object?slot=$slot"; done
 ```
 
 To reset the bucket, stop Wrangler and remove `examples/r2/.wrangler/state`.
+
+### Verify streamed downloads
+
+The stock `r2#dev` script builds with `--tracing`, which keeps the traced
+adapter and rebuilds automatically. To exercise the untraced download path
+locally, build without `--tracing` and start Wrangler with a copy of the
+config that has no custom build step:
+
+```sh
+cd examples/r2
+blood run worker_build -- r2_demo.fetch --stream --typed
+mkdir -p .wrangler/untraced
+cp build/entrypoint.mjs build/worker.wasm .wrangler/untraced/
+jq 'del(."$schema", .build) | .main = "entrypoint.mjs"' wrangler.jsonc > .wrangler/untraced/wrangler.jsonc
+pnpm exec wrangler dev --config .wrangler/untraced/wrangler.jsonc --persist-to .wrangler/untraced/state --local --ip 127.0.0.1 --port 18933 --inspector-port 18934
+```
+
+Then set `BASE=http://127.0.0.1:18933` in another terminal. With either local
+Worker running, use disposable slots 7 and 8 to compare the full response and
+a nonzero-offset range byte for byte. The full response and HEAD advertise
+the object length; the `206` advertises the slice length.
+
+```sh
+scratch=$(mktemp -d)
+dd if=/dev/urandom of="$scratch/object" bs=1048576 count=8 2>/dev/null
+curl -fsS -X PUT --data-binary @"$scratch/object" "$BASE/r2/object?slot=7"
+curl -fsS -D "$scratch/full.headers" -o "$scratch/full" "$BASE/r2/object?slot=7"
+cmp "$scratch/object" "$scratch/full"
+tr -d '\r' < "$scratch/full.headers" | grep -ix 'content-length: 8388608'
+curl -fsSI "$BASE/r2/object?slot=7" | tr -d '\r' | grep -ix 'content-length: 8388608'
+
+dd if="$scratch/object" of="$scratch/slice" bs=1048576 skip=1 count=2 2>/dev/null
+curl -fsS -D "$scratch/range.headers" -o "$scratch/range" \
+  "$BASE/r2/range?slot=7&offset=1048576&length=2097152"
+cmp "$scratch/slice" "$scratch/range"
+tr -d '\r' < "$scratch/range.headers" > "$scratch/range.http"
+grep -Ei '^HTTP/[^ ]+ 206\b' "$scratch/range.http"
+grep -ix 'content-length: 2097152' "$scratch/range.http"
+grep -ix 'content-range: bytes 1048576-3145727/8388608' "$scratch/range.http"
+
+curl -fsS -X PUT --data-binary '' "$BASE/r2/object?slot=8"
+curl -fsS -D "$scratch/empty.headers" -o "$scratch/empty" "$BASE/r2/object?slot=8"
+test ! -s "$scratch/empty"
+tr -d '\r' < "$scratch/empty.headers" | grep -ix 'content-length: 0'
+curl -fsS -X DELETE "$BASE/r2/object?slot=7"
+curl -fsS -X DELETE "$BASE/r2/object?slot=8"
+```

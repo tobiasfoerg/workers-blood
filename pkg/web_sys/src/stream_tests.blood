@@ -176,10 +176,20 @@ test "length declarations follow stream copies and are cleared by output changes
     let native = ReadableStream { invocation: 1, source_id: 9 }
     let sized = native.with_length(4294967297)
     assert sized.length() == .Some(4294967297)
-    let transform = sized.pipe_through()?
+    assert !sized.length_changed
+    let same = sized.with_length(4294967297)
+    assert !same.length_changed
+    let overridden = same.with_length(7)
+    assert overridden.length() == .Some(7)
+    assert overridden.length_changed
+    let (kept, other) = overridden.tee()
+    assert kept.length_changed && other.length_changed
+    let transform = kept.pipe_through()?
     assert transform.length().is_none()
+    assert !transform.length_changed
     let (a, b) = transform.with_length(123).tee()
     assert a.length() == .Some(123) && b.length() == .Some(123)
+    assert !a.length_changed && !b.length_changed
     assert Response.new()?.body.stream_length().is_none()
     let raw = Response.new(.Bytes([239, 187, 191, 255, 65]))?
     assert raw.body.stream_length() == .Some(5)

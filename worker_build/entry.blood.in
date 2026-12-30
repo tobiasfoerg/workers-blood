@@ -75,6 +75,7 @@ priv struct Reply {
 priv struct ResponseInit {
     @std.Json(rename: "encodeBody") encoding: str,
     exact_length: Option<u64>,
+    @std.Json(omit_empty: true) length_changed: Option<bool> = .None,
     status: u16,
     @std.Json(rename: "statusText", omit_empty: true) status_text: str,
     headers: HeaderPairs,
@@ -149,6 +150,7 @@ priv fn finish_response(move response: worker.Response, invocation: u64, head_on
     let worker.Response { inner, cf: metadata, manual_encoding } = move response
     let web_api.Response { status, status_text, headers, body, .. } = move inner
     let init = std.json.encode(ResponseInit {
+        length_changed: if body.length_changed() { .Some(true) } else { .None },
         encoding: if manual_encoding { "manual" } else { "automatic" }, exact_length: body.stream_length(),
         status, status_text: move status_text, headers: header_pairs(move headers), cf: move metadata,
     })

@@ -159,7 +159,12 @@ the slice and `object.size` for the whole object. Replay HTTP metadata with
 `write_http_metadata` and set `ETag` separately from `http_etag`. The
 [example](../examples/r2/src/main.blood) verifies size with HEAD before
 mapping ambiguous native code 0 to HTTP 416 at EOF. A concurrent write
-can change size between calls.
+can change size between calls. On untraced builds, an unmodified R2 body
+with an active request signal and unchanged declared length pipes directly
+into the exact-length response stream instead of a JS relay; request abort
+and destination cancellation still cancel the R2 stream, and scope release
+finishes when the native pipe settles. Traced builds keep the existing
+adapter and tracing behavior.
 
 Delete up to 1,000 keys or complete up to 10,000 unique part receipts in
 one operation. Each list travels in the 4 MiB payload. Preserve opaque
