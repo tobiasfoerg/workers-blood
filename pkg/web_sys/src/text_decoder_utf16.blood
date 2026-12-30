@@ -6,10 +6,34 @@ priv struct Utf16State {
     priv leading_surrogate: Option<u32> = .None,
 }
 
+priv const UTF16_ASCII_MIN_BYTES: u64 = 256
+priv const UTF16_ASCII_LE_MASK: [u8; 16] = [
+    0x80, 0xff, 0x80, 0xff, 0x80, 0xff, 0x80, 0xff,
+    0x80, 0xff, 0x80, 0xff, 0x80, 0xff, 0x80, 0xff,
+]
+// A shuffle index outside 0..16 produces zero, leaving room for the other half.
+priv const UTF16_ASCII_FIRST_HALF: [u8; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 32, 32, 32, 32, 32, 32, 32, 32]
+priv const UTF16_ASCII_SECOND_HALF: [u8; 16] = [32, 32, 32, 32, 32, 32, 32, 32, 0, 2, 4, 6, 8, 10, 12, 14]
+
 priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str fails { TextDecoderError } {
     let big_endian = decoder.encoding_id is .Utf16Be
-    let fatal = decoder.fatal()
     let keep_bom = decoder.ignore_bom()
+    // Let the scalar path handle chunks that start or end inside a code unit,
+    // or start with a pending high surrogate.
+    if input.len() >= UTF16_ASCII_MIN_BYTES && input.len() % 2 == 0 &&
+        decoder.utf16.leading_byte.is_none() && decoder.utf16.leading_surrogate.is_none() {
+        let start: u64 = 0
+        if !decoder.bom_seen && !keep_bom {
+            let first = if big_endian { std.bytes.load_u16_be(input, 0) } else { std.bytes.load_u16_le(input, 0) }
+            if first == 0xfeff { start = 2 }
+        }
+        if try_utf16_ascii(input[start..input.len()], big_endian) is .Some(ascii) {
+            decoder.bom_seen = true
+            return ascii
+        }
+    }
+
+    let fatal = decoder.fatal()
     let output = std.text.with_capacity(input.len())
     for byte in input {
         let .Some(first) = decoder.utf16.leading_byte else {
@@ -48,4 +72,49 @@ priv fn decode_utf16(mut decoder: TextDecoder, input: [u8], stream: bool) -> str
         append_decode_error(mut output, fatal)?
     }
     output
+}
+
+// Input consists of whole UTF-16 code units with any stripped BOM removed.
+priv fn try_utf16_ascii(input: [u8], big_endian: bool) -> Option<str> {
+    let low: u64 = if big_endian { 1 } else { 0 }
+    let high = 1 - low
+    // Reject the high bit of each low byte and all bits of each high byte.
+    // XOR swaps the alternating masks for BE; its low bytes also shift by one.
+    let swap_mask = std.simd.u8x16.splat(if big_endian { 0x7f } else { 0 })
+    let mask = std.simd.u8x16.from_array(UTF16_ASCII_LE_MASK) ^ swap_mask
+    let zero = std.simd.u8x16.splat(0)
+    let n = input.len()
+    let vector_end = n - n % 32
+    let at: u64 = 0
+    while at < vector_end {
+        let a = std.simd.u8x16.load(input, at)
+        let b = std.simd.u8x16.load(input, at + 16)
+        if std.simd.boolx16.any(((a | b) & mask) != zero) { return .None }
+        at += 32
+    }
+    while at < n {
+        if input[at + high] != 0 || input[at + low] >= 128 { return .None }
+        at += 2
+    }
+
+    // Reject mixed chunks before allocating; this buffer becomes the string.
+    let out = std.bytes.Bytes.zeroed(n / 2)
+    let dst = out.slice_mut(0, n / 2)
+    let shift = std.simd.u8x16.splat(low.to_u8())
+    let first = std.simd.u8x16.wrapping_add(std.simd.u8x16.from_array(UTF16_ASCII_FIRST_HALF), shift)
+    let second = std.simd.u8x16.wrapping_add(std.simd.u8x16.from_array(UTF16_ASCII_SECOND_HALF), shift)
+    at = 0
+    while at < vector_end {
+        let a = std.simd.u8x16.load(input, at)
+        let b = std.simd.u8x16.load(input, at + 16)
+        let narrowed = std.simd.u8x16.swizzle(a, first) | std.simd.u8x16.swizzle(b, second)
+        std.simd.u8x16.store(narrowed, mut dst, at / 2)
+        at += 32
+    }
+    while at < n {
+        dst[at / 2] = input[at + low]
+        at += 2
+    }
+    let text = out.into_str() catch { std.Malformed { .. } => return .None }
+    .Some(move text)
 }
