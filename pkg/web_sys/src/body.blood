@@ -114,6 +114,9 @@ priv struct ParsedMime {
     params: Vec<(str, str)>,
 }
 
+// Keep short and duplicate-heavy lists on the allocation-free lookup path.
+priv const MIME_PARAM_SCAN_LIMIT: u64 = 32
+
 // HTTP quoted-string token code points, including TAB and 0x80..0xFF.
 priv fn mime_quoted_token_value(value: str) -> bool {
     for c in value.chars() {
@@ -138,6 +141,7 @@ priv fn parse_mime(raw: str) -> Option<ParsedMime> {
     if !valid_name(input[subtype_start..subtype_end]) { return .None }
     let essence = std.text.ascii_lower_str(input[0..subtype_end].clone())
     let params: Vec<(str, str)> = []
+    let names = std.BTreeSet.new<str>()
     while pos < n {
         pos += 1
         while pos < n && is_http_ws(input.byte(pos)) { pos += 1 }
@@ -181,12 +185,19 @@ priv fn parse_mime(raw: str) -> Option<ParsedMime> {
             value = input[value_start..value_end].clone()
             if value.is_empty() { continue }
         }
-        if valid_name(name) && mime_quoted_token_value(value) {
-            let exists = false
-            for p in params {
-                if p.0 == name { exists = true }
+        if !valid_name(name) || !mime_quoted_token_value(value) { continue }
+        if params.len() <= MIME_PARAM_SCAN_LIMIT {
+            let duplicate = for p in params {
+                if p.0 == name { break true }
+            } else { false }
+            if duplicate { continue }
+            params.push((move name, move value))
+            if params.len() > MIME_PARAM_SCAN_LIMIT {
+                for p in params { let _ = names.insert(p.0.clone()) }
             }
-            if !exists { params.push((move name, move value)) }
+        } else if !names.contains(name) {
+            let _ = names.insert(name.clone())
+            params.push((move name, move value))
         }
     }
     .Some(ParsedMime { essence: move essence, params: move params })

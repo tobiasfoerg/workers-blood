@@ -93,6 +93,34 @@ test "blob MIME extraction keeps first duplicate parameter and ignores malformed
     assert res.blob()?.type_ == "text/plain;charset=utf-8"
 }
 
+test "blob MIME extraction preserves parameter order and charset with many parameters" {
+    let raw = "Text/Plain;CHARSET=\u{7f}"
+    let params = ""
+    for i in 0u64..80 {
+        raw.push(";X-$i=One")
+        params.push(";x-$i=One")
+    }
+    raw.push(";Charset=MiXeD;CHARSET=ignored, text/plain;Keep=\"a;b\"")
+    raw.push(params)
+    raw.push(";KEEP=duplicate;X-79=duplicate")
+    let res = Response.new(.Bytes([]), ResponseInit {
+        headers: Headers.new([("Content-Type", raw)])?,
+    })?
+    // Both comma-separated values get their own parameter lookup.
+    assert res.blob()?.type_() == "text/plain;keep=\"a;b\"${params};charset=MiXeD"
+}
+
+test "multipart decoding keeps the first valid boundary with many MIME parameters" {
+    let mime = "multipart/form-data;BOUNDARY="
+    for i in 0u64..80 { mime.push(";X-$i=One") }
+    mime.push(";Boundary=\"MiXeD\";BOUNDARY=ignored")
+    let res = Response.new(.Text("--MiXeD\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nok\r\n--MiXeD--\r\n"), ResponseInit {
+        headers: Headers.new([("Content-Type", mime)])?,
+    })?
+    let form = provide { TestFileClock } { res.form_data()? }
+    assert form.get("x") is .Some(.Text("ok"))
+}
+
 test "blob MIME extraction carries charset only across matching essences" {
     let inherited = Response.new(.Bytes([]), ResponseInit {
         headers: Headers.new([
