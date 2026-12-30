@@ -62,13 +62,26 @@ pub fn URL.set_password(mut url: URL, value: str) {
 
 // Parse only the initial run of digits after ignoring ASCII tabs and newlines.
 priv fn url_authority_port_prefix(value: str) -> Option<u16> {
+    let bytes: [u8] = value
+    let end = bytes.len()
+    let i: u64 = 0
     let port: u64 = 0
     let has_digits = false
-    for i in 0..value.len() {
-        let b = value.byte(i)
+    while i < end {
+        let b = bytes[i]
+        i += 1
         if b < '0' || b > '9' {
-            if b == '\t' || b == '\n' || b == '\r' { continue }
-            break
+            if b != '\t' && b != '\n' && b != '\r' { break }
+            // Skip long runs of ignored bytes without copying the input.
+            let tab = std.simd.u8x16.splat('\t')
+            let lf = std.simd.u8x16.splat('\n')
+            let cr = std.simd.u8x16.splat('\r')
+            while end - i >= 16 {
+                let block = std.simd.u8x16.load(bytes, i)
+                if std.simd.boolx16.any((block != tab) & (block != lf) & (block != cr)) { break }
+                i += 16
+            }
+            continue
         }
         has_digits = true
         port = port * 10 + (b - '0').to_u64()
@@ -83,7 +96,7 @@ pub fn URL.set_port(mut url: URL, value: str) {
     if value.is_empty() {
         url.inner.port = .None
     } else {
-        let .Some(port) = url_authority_port_prefix(url_strip_tabs(value)) else { return }
+        let .Some(port) = url_authority_port_prefix(value) else { return }
         url.inner.port = if url_authority_default_port(url.inner.scheme) == .Some(port) { .None } else { .Some(port) }
     }
     url.refresh()
