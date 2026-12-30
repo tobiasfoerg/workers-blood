@@ -120,6 +120,22 @@ priv fn expected_text_multipart(boundary: str, name: str, value: str) -> Vec<u8>
     std.bytes.of_str("--${boundary}\r\nContent-Disposition: form-data; name=\"${name}\"\r\n\r\n${value}\r\n--${boundary}--\r\n")
 }
 
+test "FormData response bulk-normalizes text newlines without changing ordinary bytes" {
+    let prefix = ""
+    for _ in 0..256 { prefix.push("ordinary-λ-") }
+    let form = FormData.new()
+    form.append_text("note", "${prefix}\r\n\r\n\n\r\r\nend")
+    let response = Response.new(.FormData(move form))?
+    let actual = response.bytes()?
+    let boundary = boundary_for(1)
+    let expected = expected_text_multipart(
+        boundary,
+        "note",
+        "${prefix}\r\n\r\n\r\n\r\n\r\nend",
+    )
+    assert actual == expected
+}
+
 test "multipart boundary selection scans every entry component with gaps and duplicates" {
     let form = FormData.new()
     form.append_text(boundary_for(7), "plain")

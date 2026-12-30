@@ -336,19 +336,28 @@ priv fn append_normalized_text(mut out: std.bytes.Bytes, value: str) {
     let n = value.len()
     let i: u64 = 0
     while i < n {
-        let c = value.byte(i)
-        if c == 13 {
-            out.push_byte(13)
-            out.push_byte(10)
-            if i + 1 < n && value.byte(i + 1) == 10 { i += 2 } else { i += 1 }
-        } else if c == 10 {
-            out.push_byte(13)
-            out.push_byte(10)
-            i += 1
-        } else {
-            out.push_byte(c)
-            i += 1
+        if value.byte(i) == 13 || value.byte(i) == 10 {
+            while i < n && (value.byte(i) == 13 || value.byte(i) == 10) {
+                if value.byte(i) == 13 {
+                    out.push_byte(13)
+                    out.push_byte(10)
+                    i += 1
+                    if i < n && value.byte(i) == 10 { i += 1 }
+                } else {
+                    out.push_byte(13)
+                    out.push_byte(10)
+                    i += 1
+                }
+            }
+            continue
         }
+        let newline = std.bytes.find_byte2(value, i, n, 13, 10)
+        out.push_bytes(value[i..newline])
+        if newline == n { return }
+        out.push_byte(13)
+        out.push_byte(10)
+        i = newline + 1
+        if value.byte(newline) == 13 && i < n && value.byte(i) == 10 { i += 1 }
     }
 }
 
