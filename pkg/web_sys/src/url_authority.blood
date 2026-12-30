@@ -72,15 +72,7 @@ priv fn url_authority_port_prefix(value: str) -> Option<u16> {
         i += 1
         if b < '0' || b > '9' {
             if b != '\t' && b != '\n' && b != '\r' { break }
-            // Skip long runs of ignored bytes without copying the input.
-            let tab = std.simd.u8x16.splat('\t')
-            let lf = std.simd.u8x16.splat('\n')
-            let cr = std.simd.u8x16.splat('\r')
-            while end - i >= 16 {
-                let block = std.simd.u8x16.load(bytes, i)
-                if std.simd.boolx16.any((block != tab) & (block != lf) & (block != cr)) { break }
-                i += 16
-            }
+            i = url_authority_skip_tabs(bytes, i)
             continue
         }
         has_digits = true
@@ -102,23 +94,25 @@ pub fn URL.set_port(mut url: URL, value: str) {
     url.refresh()
 }
 
-priv fn url_authority_skip_host_tabs(bytes: [u8], from: u64) -> u64 {
+priv const URL_AUTHORITY_TABS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\t\n\r")
+
+priv fn url_authority_skip_tabs(bytes: [u8], from: u64) -> u64 {
     let i = from
     let len = bytes.len()
-    let tab = std.simd.u8x32.splat('\t')
-    let lf = std.simd.u8x32.splat('\n')
-    let cr = std.simd.u8x32.splat('\r')
-    while len - i >= 32 {
-        let block = std.simd.u8x32.load(bytes, i)
-        if std.simd.boolx32.any((block != tab) & (block != lf) & (block != cr)) { break }
-        i += 32
+    let tab = std.simd.u8x16.splat('\t')
+    let lf = std.simd.u8x16.splat('\n')
+    let cr = std.simd.u8x16.splat('\r')
+    // Locate the end of short runs directly; let the byte set scan the longer runs.
+    while i - from < 64 && len - i >= 16 {
+        let block = std.simd.u8x16.load(bytes, i)
+        let kept = ((block != tab) & (block != lf) & (block != cr)).bitmask()
+        if kept != 0 { return i + kept.trailing_zeros().to_u64() }
+        i += 16
     }
-    while i < len {
-        let b = bytes[i]
-        if b != '\t' && b != '\n' && b != '\r' { break }
-        i += 1
-    }
-    i
+    if i == len { return i }
+    let b = bytes[i]
+    if b != '\t' && b != '\n' && b != '\r' { return i }
+    URL_AUTHORITY_TABS.find_first_not(bytes, i + 1) ?? len
 }
 
 priv fn url_authority_set_host(mut url: URL, input: str, hostname_only: bool) {
@@ -147,7 +141,7 @@ priv fn url_authority_set_host(mut url: URL, input: str, hostname_only: bool) {
             '\t' | '\n' | '\r' => {
                 // Copy only UTF-8 spans between ignored ASCII runs.
                 if start < i { clean.push(input[start..i]) }
-                i = url_authority_skip_host_tabs(bytes, i + 1)
+                i = url_authority_skip_tabs(bytes, i + 1)
                 start = i
                 continue
             },

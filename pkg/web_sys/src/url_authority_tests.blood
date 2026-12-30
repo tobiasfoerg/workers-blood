@@ -84,6 +84,20 @@ test "host override allocation does not scale with the ignored suffix" {
     assert url.href() == "https://other.example/path"
 }
 
+test "host setter skips long control runs within a port before an ignored suffix" {
+    let controls = std.text.repeat("\t\r\n", 21845)
+    let suffix = std.text.repeat("A", 65536)
+    let input = "New.example:${controls}0${controls}8${controls}1/$suffix\t9"
+    let url = URL.new("https://old.example:8443/path?q=one+two#f")?
+
+    url.set_hostname(input)
+    assert url.host() == "old.example:8443"
+    let before = std.perf.heap_bytes()
+    url.set_host(input)
+    assert std.perf.heap_bytes() - before < 1024
+    assert url.href() == "https://new.example:81/path?q=one+two#f"
+}
+
 test "host overrides skip long ignored runs without changing empty host rules" {
     let tabs = std.text.repeat("\t", 65536)
     let mixed = std.text.repeat("\t\r\n", 21845)
