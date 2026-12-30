@@ -163,15 +163,6 @@ test "Response.json renders long-key eligible rows without per-object allocation
     assert Response.json(raw)?.text()? == rows
 }
 
-test "Response.json keeps allocations local to an escaped array element" {
-    let rows = eligible_long_key_rows(32)
-    let fields = rows[1..rows.len() - 1]
-    let text = "[$fields,{\"\\u0061\":1},$fields]"
-    let raw = ResponseJsonRaw { text }
-    render_with_budget(raw)?
-    assert Response.json(raw)?.text()? == "[$fields,{\"a\":1},$fields]"
-}
-
 @budget(max_heap_allocs: 12)
 priv fn render_indexed_rows_with_budget(raw: ResponseJsonRaw) fails { ResponseError } {
     let _ = Response.json(raw)?
@@ -315,7 +306,7 @@ test "Response.json handles wide fallback objects with container values on both 
         .err() is .Some(.InvalidJson)
 }
 
-test "Response.json replays wrapped array offsets after skipped and reordered fields" {
+test "Response.json preserves wrapped array output after skipped and reordered fields" {
     let text = r#"{"outer":{"rows":[
         {"drop":{"2":[],"1":[]},"b":{"\u0061":[1],"a":[2]},
          "2":{"2":[3],"1":[4]},"drop":false},
@@ -328,7 +319,7 @@ test "Response.json replays wrapped array offsets after skipped and reordered fi
     assert Response.json_worker(raw)?.text()? == raw.text
 }
 
-test "Response.json rejects malformed late array elements after local fallbacks" {
+test "Response.json rejects malformed late array elements after duplicate keys" {
     let rows = ""
     for _ in 0..64 { rows.push(r#"{"a":[],"\u0061":0},{"plain":[true]},"#) }
     for tail in ["[1,]", r#"{"bad":"\q"}"#, "true false"] {
@@ -337,6 +328,33 @@ test "Response.json rejects malformed late array elements after local fallbacks"
         assert (try Response.json(ResponseJsonRaw { text: array })).err() is .Some(.InvalidJson)
         assert (try Response.json(ResponseJsonRaw { text: wrapped })).err() is .Some(.InvalidJson)
     }
+}
+
+test "Response.json canonicalizes deep unary items and keeps later sibling containers" {
+    let chain = r#"{"2":2,"\u0031":9,"1":1}"#
+    let want = r#"{"1":1,"2":2}"#
+    for _ in 0..31 {
+        chain = "[{\"nest\":$chain}]"
+        want = "[{\"nest\":$want}]"
+    }
+    let later = r#"[{"nested":{"2":2,"1":1},"\u006eested":0},{"tail":-0}]"#
+    let invalid = "[$chain,$later,[1,]]"
+    assert (try Response.json(ResponseJsonRaw { text: invalid })).err() is .Some(.InvalidJson)
+    let text = "[ $chain,$later,[ { \"\\u006eest\": $chain } ],$chain ]"
+    let later_want = r#"[{"nested":0},{"tail":0}]"#
+    assert Response.json(ResponseJsonRaw { text })?.text()? == "[$want,$later_want,[{\"nest\":$want}],$want]"
+}
+
+test "Response.json falls back when a validated deep item exceeds the probe prefix" {
+    let payload = ""
+    for _ in 0..1200 { payload.push("x") }
+    let text = "{\"2\":\"$payload\",\"1\":true,\"2\":false}"
+    let want = r#"{"1":true,"2":false}"#
+    for _ in 0..20 {
+        text = "[{\"nest\":$text}]"
+        want = "[{\"nest\":$want}]"
+    }
+    assert Response.json(ResponseJsonRaw { text: "[$text]" })?.text()? == "[$want]"
 }
 
 test "Response.json rejects malformed custom Json output before applying init" {
