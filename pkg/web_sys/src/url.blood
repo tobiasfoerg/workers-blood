@@ -28,11 +28,38 @@ priv fn url_parse_with_base(input: str, base: Option<str>) -> std.url.Url fails 
         .None => parse_url(input)?,
         .Some(base_url) => {
             let parsed_base = parse_url(base_url)?
+            if url_has_plain_absolute_authority(input) { return parse_url(input)? }
             let resolved = parsed_base.resolve(input)?
             url_idna_validate_authority(input, resolved, parsed_base.scheme)?
             resolved
         },
     }
+}
+
+// Literal HTTP(S) slashes enter the same authority state with or without a
+// base. Use std.url.parse's fast path for plain domains followed by a path;
+// leave credentials, ports, IP literals and non-ASCII authorities to resolve.
+// Requiring a leading letter in every label also excludes numeric final labels.
+priv fn url_has_plain_absolute_authority(input: str) -> bool {
+    let start: u64 = if input.starts_with("https://") { 8 }
+        else if input.starts_with("http://") { 7 }
+        else { return false }
+    let bytes: [u8] = input
+    let label_start = true
+    for i in start..input.len() {
+        let b = bytes[i]
+        if b == '/' { return !label_start }
+        if b >= 'a' && b <= 'z' {
+            label_start = false
+        } else if label_start {
+            return false
+        } else if b == '.' {
+            label_start = true
+        } else if (b < '0' || b > '9') && b != '-' {
+            return false
+        }
+    }
+    false
 }
 
 // Shared by the URL and Fetch constructors.
