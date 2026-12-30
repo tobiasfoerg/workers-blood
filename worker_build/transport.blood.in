@@ -1,5 +1,11 @@
 namespace web_api
 
+// Reuse the portable serializer for metadata crossing a JS object boundary.
+pub fn native_json(text: str) -> str fails { ResponseError } {
+    let .Some(data) = checked_document(text, false)? else { fail .InvalidJson }
+    std.text.from_utf8_slice(data) catch { _ => fail .InvalidJson }
+}
+
 @derive(std.Json)
 priv struct Incoming {
     method: str,
@@ -55,6 +61,8 @@ pub fn incoming(head: [u8], bytes: [u8], live: u64) -> Option<Request> needs { A
 pub fn outbound_parts(move request: Request) -> (str, str, Vec<Vec<str>>, BufferedBody, AbortSignal, RequestRedirect) {
     let pairs: Vec<Vec<str>> = []
     for pair in request.headers.raw_entries() {
+        if pair.0 == "host" || pair.0 == "content-length" || pair.0 == "connection" ||
+            pair.0 == "transfer-encoding" || pair.0 == "upgrade" || pair.0 == "proxy-authorization" { continue }
         if (pair.0 == "cookie" || pair.0 == "authorization") && request.should_omit_credential(pair.0) { continue }
         pairs.push([pair.0.clone(), pair.1.clone()])
     }

@@ -22,7 +22,7 @@ fn json_response_bytes<T: std.Json>(value: T, worker: bool) -> Vec<u8> fails { R
 }
 
 // None means the original bytes are valid and can be sent directly.
-priv fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { ResponseError } {
+fn checked_document(encoded: [u8], worker: bool) -> Option<Vec<u8>> fails { ResponseError } {
     if !std.bytes.is_valid_utf8(encoded) { fail .InvalidJson }
     let input = std.json.Cursor.new(encoded)
     let .Some(root) = input.next_doc() catch { _ => fail .InvalidJson } else { fail .InvalidJson }
