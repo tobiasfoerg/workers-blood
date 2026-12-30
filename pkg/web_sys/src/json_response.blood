@@ -265,9 +265,9 @@ fn property_index(key: [u8]) -> u64 {
     std.num.min(index, not_index)
 }
 
-// Stream small ordinary objects in insertion order without rescanning nested
-// values. Wider objects, array-index keys, escapes and duplicate keys are
-// routed by the eligibility pass to the general Cursor canonicalizer.
+// Stream small objects already in JavaScript property order. Wider objects,
+// out-of-order indices, escaped keys and possible duplicates use the Cursor
+// canonicalizer.
 priv fn write_response_object(mut out: std.bytes.Bytes, mut pull: std.json.Pull)
     fails { std.json.Bad, std.Malformed } {
     pull.enter_object()?
