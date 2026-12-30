@@ -102,6 +102,17 @@ test "native CRLF-terminated records avoid per-part allocations" {
     assert blob.data == std.bytes.of_str(expected)
 }
 
+test "native endings normalize empty records without joining adjacent parts" {
+    let parts: Vec<BlobPart> = [.Text("\r"), .Text("\n"), .Text("\r\n"), .Text("行\r")]
+    let newline = if std.os.windows() { "\r\n" } else { "\n" }
+    let expected = "${newline}${newline}${newline}行${newline}"
+    assert Blob.from_parts(parts, "", .Native).text() == expected
+    assert Blob.from_parts(parts).text() == "\r\n\r\n行\r"
+    provide { TestFileClock } {
+        assert File.from_parts(parts, "records", "", .Some(0), .Native).text() == expected
+    }
+}
+
 test "File clock distinguishes an omitted timestamp from explicit epoch zero" {
     provide { TestFileClock } {
         assert File.new([], "current").last_modified() == 1736179000123
