@@ -1,0 +1,70 @@
+namespace web_api
+
+// Only repeated replacements in a stable list need a lookup table. The
+// original list remains the source of truth for order and duplicate removal.
+struct FieldIndex {
+    edits: u16 = 0,
+    warmup: u16 = FIELD_INDEX_WARMUP,
+    links: Vec<u16> = [],
+}
+
+priv const FIELD_INDEX_WARMUP: u16 = 64
+priv const FIELD_INDEX_MAX_WARMUP: u16 = 512
+priv const FIELD_INDEX_NAME_LIMIT: u64 = 64
+
+fn FieldIndex.reset(mut index: FieldIndex) {
+    if index.edits == 0 { return }
+    if !index.links.is_empty() {
+        index.links = []
+        // Back off after structural edits repeatedly drop the table.
+        index.warmup = std.num.min(index.warmup * 2, FIELD_INDEX_MAX_WARMUP)
+    }
+    index.edits = 0
+}
+
+// One link per position followed by about one bucket head per four positions.
+// Use an odd bucket count: sequential short names can cluster in the low
+// bits when the list length is a power of two. Positions are one-based.
+priv fn field_buckets(length: u64) -> u64 { (length / 4) | 1 }
+
+priv fn field_bucket(length: u64, name: str) -> u64 {
+    length + std.Hash.hash(name) % field_buckets(length)
+}
+
+// Called only after a replacement that left all positions intact. True
+// reserves a table for the caller to populate with `add`.
+fn FieldIndex.start(mut index: FieldIndex, length: u64, name: str) -> bool {
+    // Bound the table to about 40 KiB and skip hashing long names.
+    if length < 256 || length > 16384 || name.len() > FIELD_INDEX_NAME_LIMIT || !index.links.is_empty() {
+        return false
+    }
+    index.edits += 1
+    if index.edits <= index.warmup { return false }
+    index.links = Vec.filled(length + field_buckets(length), 0)
+    true
+}
+
+fn FieldIndex.add(mut index: FieldIndex, length: u64, i: u64, name: str) {
+    if name.len() > FIELD_INDEX_NAME_LIMIT { return }
+    let bucket = field_bucket(length, name)
+    index.links[i] = index.links[bucket]
+    index.links[bucket] = (i + 1).to_u16()
+}
+
+// A hash only narrows the search. Check exact equality and fall back to
+// the normal scan on duplicates, missing keys, or a crowded bucket.
+fn FieldIndex.unique(index: FieldIndex, length: u64, name: str, matches: (u64) -> bool) -> Option<u64> {
+    if index.links.is_empty() || name.len() > FIELD_INDEX_NAME_LIMIT { return .None }
+    let link = index.links[field_bucket(length, name)]
+    let found: Option<u64> = .None
+    for _ in 0..32 {
+        if link == 0 { return found }
+        let i = link.to_u64() - 1
+        if matches(i) {
+            if found.is_some() { return .None }
+            found = .Some(i)
+        }
+        link = index.links[i]
+    }
+    if link == 0 { found } else { .None }
+}

@@ -8,6 +8,7 @@ pub struct URLSearchParams {
     // URL queries retain their original spelling until the first list update,
     // including no-op delete/sort. Some("") preserves a bare '?'.
     priv original: Option<str> = .None,
+    priv replacements: FieldIndex = FieldIndex {},
 }
 
 /// Decodes one form key or value: `+` is a space, `%XX` escapes decode, malformed escapes stay
@@ -118,6 +119,7 @@ pub fn URLSearchParams.from_record(init: Map<str, str>) -> URLSearchParams {
 /// Appends a new `(name, value)` pair without removing existing pairs.
 pub fn URLSearchParams.append(mut params: URLSearchParams, name: str, value: str) {
     params.original = .None
+    params.replacements.reset()
     params.pairs.push((name.clone(), value.clone()))
 }
 
@@ -125,18 +127,30 @@ pub fn URLSearchParams.append(mut params: URLSearchParams, name: str, value: str
 /// appends when `name` is absent.
 pub fn URLSearchParams.set(mut params: URLSearchParams, name: str, value: str) {
     params.original = .None
-    let first: Option<u64> = .None
+    let length = params.pairs.len()
+    let hit = params.replacements.unique(length, name) { i => params.pairs[i].0 == name }
+    if hit is .Some(i) {
+        params.pairs[i].1 = value.clone()
+        return
+    }
+    let first = length
     let index: u64 = 0
     params.pairs.retain { pair =>
-        let keep = pair.0 != name || first.is_none()
-        if pair.0 == name && first.is_none() { first = .Some(index) }
+        let at = index
         index += 1
-        keep
+        if pair.0 != name { true }
+        else if first == length { first = at; true }
+        else { false }
     }
-    if first is .Some(at) {
-        params.pairs[at].1 = value.clone()
-    } else {
-        params.pairs.push((name.clone(), value.clone()))
+    if first == length {
+        params.append(name, value)
+        return
+    }
+    params.pairs[first].1 = value.clone()
+    if params.pairs.len() != length {
+        params.replacements.reset()
+    } else if params.replacements.start(length, name) {
+        for i in 0..length { params.replacements.add(length, i, params.pairs[i].0) }
     }
 }
 
@@ -177,11 +191,13 @@ pub fn URLSearchParams.has(params: URLSearchParams, name: str, value: Option<str
 /// Removes every pair named `name`, or only those also holding `value` when given.
 pub fn URLSearchParams.delete(mut params: URLSearchParams, name: str, value: Option<str> = .None) {
     params.original = .None
+    let length = params.pairs.len()
     let has_value: bool = value is .Some(_)
     let want: str = value ?? ""
     params.pairs.retain { pair =>
         !(pair.0 == name && (!has_value || pair.1 == want))
     }
+    if params.pairs.len() != length { params.replacements.reset() }
 }
 
 /// The number of pairs.
@@ -248,6 +264,7 @@ priv fn utf16_cmp(a: str, b: str) -> std.Ordering {
 /// Even a no-op sort switches a URL query to form encoding.
 pub fn URLSearchParams.sort(mut params: URLSearchParams) {
     params.original = .None
+    params.replacements.reset()
     params.pairs.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering {
         utf16_cmp(a.0, b.0)
     })

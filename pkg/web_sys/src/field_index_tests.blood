@@ -1,0 +1,111 @@
+namespace web_api
+
+test "field index bounds its table and rebuilds only after a longer stable run" {
+    let index = FieldIndex {}
+    let at_cap = std.text.repeat("é", 32)
+    let over_cap = "${at_cap}x"
+    for _ in 0..129 {
+        assert !index.start(255, at_cap)
+        assert !index.start(16385, at_cap)
+        assert !index.start(16384, over_cap)
+    }
+    for _ in 0..64 { assert !index.start(16384, at_cap) }
+    assert index.start(16384, at_cap)
+    index.add(16384, 16383, at_cap)
+    assert index.unique(16384, at_cap) { i => i == 16383 } == .Some(16383)
+
+    for _ in 0..3 {
+        index.reset()
+        for _ in 0..65 { assert !index.start(256, at_cap) }
+    }
+    for _ in 65..128 { assert !index.start(256, at_cap) }
+    assert index.start(256, at_cap)
+    index.reset()
+    for _ in 0..129 { assert !index.start(256, at_cap) }
+}
+
+test "ordered replacement scans for a duplicate beyond the probe limit" {
+    let target = "dupe\u{0}雪"
+    let length: u64 = 256
+    let bucket = field_bucket(length, target)
+    let names: Vec<str> = [target.clone()]
+    for i in 0..5000 {
+        let name = "collision-$i"
+        if field_bucket(length, name) == bucket { names.push(move name) }
+        if names.len() == 32 { break }
+    }
+    assert names.len() == 32
+    names.push(target.clone())
+    for i in 0..500 {
+        let name = "other-$i"
+        if field_bucket(length, name) != bucket { names.push(move name) }
+        if names.len() == length { break }
+    }
+    assert names.len() == length
+
+    let params = URLSearchParams.new()
+    let form = FormData.new()
+    for name in names {
+        params.append(name, "old")
+        form.append_text(name, "old")
+    }
+    for _ in 0..65 {
+        params.set(names[33], "warm")
+        form.set_text(names[33], "warm")
+    }
+    assert !params.replacements.links.is_empty()
+    assert !form.replacements.links.is_empty()
+
+    params.set(target, "new")
+    let file = file_from_mime([255, 0, 3], "old.bin", "application/x-test")
+    file.last_modified = 22
+    form.set_file(target, file, .Some("new.bin"))
+    let expected = names.clone()
+    expected.remove(32)?
+    assert params.keys() == expected && form.keys() == expected
+    assert params.get_all(target) == ["new"]
+    let .Some(.File(updated)) = form.get_view(target) else { assert false; return }
+    assert updated.name == "new.bin" && updated.type_ == "application/x-test"
+    assert updated.last_modified == 22 && updated.bytes() == [255, 0, 3]
+    assert params.replacements.links.is_empty()
+    assert form.replacements.links.is_empty()
+}
+
+test "ordered replacements remain local to copies after sort, delete and append" {
+    let params = URLSearchParams.new()
+    let form = FormData.new()
+    let long = std.text.repeat("é", 33)
+    params.append(long, "long")
+    form.append_text(long, "long")
+    for i in 0..256 {
+        params.append("k-${255 - i}", "old")
+        form.append_text("k-${255 - i}", "old")
+    }
+    for _ in 0..65 {
+        params.set("k-0", "warm")
+        form.set_text("k-0", "warm")
+    }
+
+    let sorted = params.clone()
+    sorted.sort()
+    sorted.set("k-0", "sorted")
+    assert sorted.entries()[0] == ("k-0", "sorted")
+    assert sorted.replacements.links.is_empty()
+    assert params.keys()[0] == long && params.get("k-0") == .Some("warm")
+    params.delete("k-0", .Some("missing"))
+    assert !params.replacements.links.is_empty()
+    params.delete("k-255", .Some("old"))
+    params.set("k-254", "shifted")
+    assert params.entries()[1] == ("k-254", "shifted")
+
+    let copied = form.clone()
+    copied.set_text(long, "copied long")
+    assert !copied.replacements.links.is_empty()
+    copied.append_text("k-0", "duplicate")
+    copied.set_text("k-0", "deduped")
+    assert copied.get_all("k-0").len() == 1
+    assert copied.get_view("k-0") is .Some(.Text("deduped"))
+    assert copied.get_view(long) is .Some(.Text("copied long"))
+    assert form.get_view("k-0") is .Some(.Text("warm"))
+    assert form.get_view(long) is .Some(.Text("long"))
+}
