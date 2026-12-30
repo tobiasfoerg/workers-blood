@@ -81,18 +81,22 @@ pub fn File.from_parts(parts: [BlobPart], name: str, type_: str = "", last_modif
     File.new(process_parts(parts, endings), name, type_, last_modified)
 }
 
+priv const NON_PRINTABLE_ASCII: std.bytes.ByteSet =
+    std.bytes.ByteSet.range(0, 0x1f).union(std.bytes.ByteSet.range(0x7f, 0xff))
+priv const UNNORMALIZED_TYPE_BYTES: std.bytes.ByteSet =
+    NON_PRINTABLE_ASCII.union(std.bytes.ByteSet.range('A', 'Z'))
+
 fn normalize_type(value: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(value.len())
-    for i in 0..value.len() {
-        let c = value.byte(i)
-        if c < 32 || c > 126 { return "" }
-        if c >= 65 && c <= 90 {
-            out.push_byte(c + 32)
-        } else {
-            out.push_byte(c)
-        }
+    if value.is_empty() { return "" }
+    let .Some(first) = UNNORMALIZED_TYPE_BYTES.find_first(value, 0) else {
+        // Keep short types inline and copy longer types without their spare capacity.
+        if value.len() <= 23 { return value.clone() }
+        let out = std.text.Builder.from_str(value)
+        return out.finish()
     }
-    out.into_str_lossy()
+    // The prefix was already checked; validate the rest before allocating.
+    if NON_PRINTABLE_ASCII.find_first(value, first).is_some() { return "" }
+    std.text.ascii_lower_str(value)
 }
 
 /// Construct a `Blob` by moving `data`. `type_` defaults to the empty string

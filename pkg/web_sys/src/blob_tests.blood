@@ -128,3 +128,32 @@ test "empty parts and clamped slices create non-null blobs with normalized types
     assert original.slice(std.i64.MIN, std.i64.MAX, "TEXT/PLAIN").type_ == "text/plain"
     assert original.slice(2, 1).size() == 0
 }
+
+test "Blob and File types fold ASCII while preserving printable spaces and punctuation" {
+    let original = Blob.new([65])
+    let file = provide { TestFileClock } { File.new([65], "original") }
+    for len in [0u64, 15, 16, 23, 24, 31, 32, 63, 64, 4096] {
+        let prefix = std.text.repeat("x", len)
+        let mime = "${prefix} A B Z [@]~ "
+        let normalized = "${prefix} a b z [@]~ "
+        assert Blob.new([], mime).type_() == normalized
+        assert Blob.new([], normalized).type_() == normalized
+        assert original.slice(0, 1, mime).type_() == normalized
+        assert file.slice(0, 1, mime).type_() == normalized
+        assert provide { TestFileClock } { File.new([], "test", mime).type_() == normalized }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reject_blob_type(mime: str) -> Blob {
+    Blob.new([], mime)
+}
+
+test "Blob type rejection does not allocate even when invalid bytes follow a long printable prefix" {
+    let prefix = std.text.repeat("x", 4096)
+    for invalid in ["\u{0}", "\u{1f}", "\u{7f}", "é", "😀"] {
+        assert reject_blob_type("$invalid$prefix").type_().is_empty()
+        assert reject_blob_type("$prefix$invalid").type_().is_empty()
+        assert reject_blob_type("A$prefix$invalid").type_().is_empty()
+    }
+}
