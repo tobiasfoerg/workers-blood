@@ -92,15 +92,31 @@ fn valid_name(name: str) -> bool {
     true
 }
 
+@inline
 priv fn valid_value(value: str) -> bool {
-    if value.len() > 0 {
+    let n = value.len()
+    if n > 0 {
         let first = value.byte(0)
-        let last = value.byte(value.len() - 1)
+        let last = value.byte(n - 1)
         if first == '\t' || first == ' ' || last == '\t' || last == ' ' { return false }
     }
-    for c in value.chars() {
-        // Fetch header values are ByteStrings, not HTTP reason phrases.
-        if c == 0 || c == '\r' || c == '\n' || c > 255 { return false }
+    // Fetch header values are ByteStrings, not HTTP reason phrases. In valid UTF-8,
+    // a code point exceeds U+00FF exactly when a byte exceeds 0xC3.
+    let bytes: [u8] = value
+    let i: u64 = 0
+    if n >= 32 {
+        let zero = std.simd.u8x32.splat(0)
+        let lf = std.simd.u8x32.splat('\n')
+        let cr = std.simd.u8x32.splat('\r')
+        let max = std.simd.u8x32.splat(0xC3)
+        while i + 32 <= n {
+            let v = std.simd.u8x32.load(bytes, i)
+            if ((v == zero) | (v == lf) | (v == cr) | (v > max)).any() { return false }
+            i += 32
+        }
+    }
+    for b in bytes[i..n] {
+        if b == 0 || b == '\r' || b == '\n' || b > 0xC3 { return false }
     }
     true
 }
