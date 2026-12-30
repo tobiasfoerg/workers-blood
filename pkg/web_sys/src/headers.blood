@@ -201,14 +201,29 @@ priv fn is_no_cors_safelisted(name: str, value: str) -> bool {
 
 // Fetch's get, decode, and split preserves quoted strings, including commas.
 fn header_separator(value: str, start: u64, separator: u8) -> u64 {
-    let quoted = false
+    let bytes: [u8] = value
+    let n = bytes.len
     let i = start
-    while i < value.len() {
-        let b = value.byte(i)
-        if !quoted && b == separator { return i }
-        if b == '"' { quoted = !quoted }
-        else if quoted && b == '\\' && i + 1 < value.len() { i += 1 }
+    while i < n {
+        // Avoid a block search for adjacent separators and short list members.
+        let short_end = if n - i > 32 { i + 9 } else { i }
+        while i < short_end {
+            let b = bytes[i]
+            if b == separator { return i }
+            if b == '"' { break }
+            i += 1
+        }
+        if i == short_end {
+            i = std.bytes.find_byte2(bytes, i, n, separator, '"')
+            if i == n || bytes[i] == separator { return i }
+        }
         i += 1
+        while i < n {
+            let b = bytes[i]
+            i += 1
+            if b == '"' { break }
+            if b == '\\' && i < n { i += 1 }
+        }
     }
     i
 }
