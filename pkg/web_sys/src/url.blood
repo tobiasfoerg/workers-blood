@@ -219,36 +219,63 @@ priv const URL_QUERY_STOPS: std.bytes.ByteSet = URL_COMMON_STOPS.union(std.bytes
 priv const URL_SPECIAL_QUERY_STOPS: std.bytes.ByteSet = URL_COMMON_STOPS.union(std.bytes.ByteSet.of(b"#'"))
 priv const URL_FRAGMENT_STOPS: std.bytes.ByteSet = URL_COMMON_STOPS.union(std.bytes.ByteSet.of(b"`"))
 
-priv fn url_encode_first_stop(bytes: [u8], set: UrlEncodeSet) -> u64 {
+fn encode_url_part(value: str, set: UrlEncodeSet) -> str {
+    let len = value.len()
+    if len < 32 { return encode_url_part_scalar(value, set, 0) }
     let stops = match set {
         .Query => URL_QUERY_STOPS,
         .SpecialQuery => URL_SPECIAL_QUERY_STOPS,
         .Fragment => URL_FRAGMENT_STOPS,
-        .Userinfo => return 0,
+        .Userinfo => return encode_url_part_scalar(value, set, 0),
     }
-    stops.find_first(bytes, 0) ?? bytes.len
-}
-
-fn encode_url_part(value: str, set: UrlEncodeSet) -> str {
-    if value.len() < 32 || set is .Userinfo {
-        return encode_url_part_from(value, set, 0)
-    }
-    let start = url_encode_first_stop(value, set)
-    if start == value.len() {
+    let bytes: [u8] = value
+    let start = stops.find_first(bytes, 0) ?? len
+    if start == len {
         let unchanged = std.text.Builder.from_str(value)
         return unchanged.finish()
     }
-    encode_url_part_from(value, set, start)
+    // Sample past the first few stops. Short tails and dense input keep
+    // the scalar path without restarting the scanner throughout the tail.
+    if len - start < 128 || stops.find_first(bytes[start + 32..start + 48], 0).is_some() {
+        return encode_url_part_scalar(value, set, start)
+    }
+    encode_url_part_runs(value, set, stops, start)
+}
+
+@inline(always)
+priv fn encode_url_part_scalar(value: str, set: UrlEncodeSet, start: u64) -> str {
+    let len = value.len()
+    let out = std.bytes.Bytes.with_capacity(len)
+    if start > 0 { out.push_str_range(value, 0, start) }
+    encode_url_part_range(mut out, value, set, start, len)
+    out.into_str_lossy()
+}
+
+priv fn encode_url_part_runs(value: str, set: UrlEncodeSet, stops: std.bytes.ByteSet, start: u64) -> str {
+    let len = value.len()
+    let out = std.bytes.Bytes.with_capacity(len)
+    if start > 0 { out.push_str_range(value, 0, start) }
+    encode_url_part_range(mut out, value, set, start, start + 1)
+    let at = start + 1
+    while at < len {
+        let stop = stops.find_first(value, at) ?? len
+        let clean = stop - at
+        if clean > 0 { out.push_str_range(value, at, clean) }
+        if stop == len { break }
+        // Nearby stops indicate dense input. Use a scalar batch rather than
+        // restarting the scan for each escape or stripped byte.
+        let end = stop + if clean < 16 { std.num.min(128, len - stop) } else { 1 }
+        encode_url_part_range(mut out, value, set, stop, end)
+        at = end
+    }
+    out.into_str_lossy()
 }
 
 // Query and fragment state overrides skip tabs and newlines. Credential
 // setters encode them instead. Existing percent escapes pass through unchanged.
 @inline(always)
-priv fn encode_url_part_from(value: str, set: UrlEncodeSet, start: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(value.len())
-    // The scan stops before any byte that must be escaped or skipped.
-    if start > 0 { out.push_str_range(value, 0, start) }
-    for i in start..value.len() {
+priv fn encode_url_part_range(mut out: std.bytes.Bytes, value: str, set: UrlEncodeSet, start: u64, end: u64) {
+    for i in start..end {
         let b = value.byte(i)
         if !(set is .Userinfo) && (b == '\t' || b == '\n' || b == '\r') { continue }
         let extra = match set {
@@ -269,5 +296,4 @@ priv fn encode_url_part_from(value: str, set: UrlEncodeSet, start: u64) -> str {
             out.push_byte(b)
         }
     }
-    out.into_str_lossy()
 }
