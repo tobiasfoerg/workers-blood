@@ -116,6 +116,135 @@ test "multipart round trip keeps literal backslashes, MIME case and binary bytes
     assert parsed_file.bytes() == [0, 255, 13, 10]
 }
 
+priv fn expected_text_multipart(boundary: str, name: str, value: str) -> Vec<u8> {
+    std.bytes.of_str("--${boundary}\r\nContent-Disposition: form-data; name=\"${name}\"\r\n\r\n${value}\r\n--${boundary}--\r\n")
+}
+
+test "multipart boundary selection scans every entry component with gaps and duplicates" {
+    let form = FormData.new()
+    form.append_text(boundary_for(7), "plain")
+    form.append_text("text", "${boundary_for(2)}x${boundary_for(2)}${boundary_for(4)}")
+    let binary = std.bytes.Bytes.new()
+    binary.push_bytes([255, 0, 128, 13, 10])
+    // The first token starts at byte 63 and crosses the search block boundary.
+    for _ in 5..63 { binary.push_byte(255) }
+    binary.push_str("----BloodFormDataBoundary0000000000000001")
+    binary.push_byte(255)
+    binary.push_str(boundary_for(7))
+    binary.push_str(boundary_for(9))
+    let file_data = binary.into_vec()
+    form.append_file(
+        boundary_for(5),
+        file_from_mime(file_data.clone(), boundary_for(3), boundary_for(6)),
+    )
+    let (raw, mime) = form.multipart()
+    let chosen = boundary_for(8)
+    assert mime == "multipart/form-data; boundary=${chosen}"
+    let parsed = provide { TestFileClock } { FormData.parse_multipart(raw.view_of(), chosen)? }
+    assert parsed.keys() == [boundary_for(7), "text", boundary_for(5)]
+    let .Some(.File(file)) = parsed.get(boundary_for(5)) else {
+        assert false
+        return
+    }
+    assert file.name == boundary_for(3)
+    assert file.type_ == boundary_for(6)
+    assert file.bytes() == file_data
+}
+
+test "multipart boundary gap can be the first bit of the final bitmap byte" {
+    let text = std.bytes.Bytes.new()
+    for counter in 1..=7 { text.push_str(boundary_for(counter)) }
+    let value = text.into_str_lossy()
+    // Exactly seven token widths and no other input bytes: the limit is 8.
+    let form = FormData.new()
+    form.append_text("", value.clone())
+    let (raw, mime) = form.multipart()
+    let expected = "----BloodFormDataBoundary0000000000000008"
+    assert mime == "multipart/form-data; boundary=${expected}"
+    assert raw == expected_text_multipart(expected, "", value)
+}
+
+test "multipart boundary tokens do not span separate entry components" {
+    let form = FormData.new()
+    let token1 = boundary_for(1)
+    form.append_text("left", token1[0..40].clone())
+    form.append_text("right", token1[40..token1.len()].clone())
+    let (_, mime) = form.multipart()
+    assert mime == "multipart/form-data; boundary=${token1}"
+}
+
+test "multipart boundary selection handles case, huge counters, malformed near matches and overlaps" {
+    let form = FormData.new()
+    for counter in 1..=9 {
+        form.append_text("field_${counter}", boundary_for(counter))
+    }
+    let noisy = std.bytes.Bytes.new()
+    noisy.push_str("----BloodFormDataBoundary000000000000000")
+    noisy.push_str("----BloodFormDataBoundary000000000000000g")
+    noisy.push_str("----BloodFormDataBoundary000000000000000A")
+    noisy.push_str("----bloodformdataboundary000000000000000a")
+    noisy.push_str(boundary_for(0))
+    noisy.push_str(boundary_for(std.u64.MAX))
+    form.append_text("noise", noisy.into_str_lossy())
+    let (_, mime) = form.multipart()
+    assert mime == "multipart/form-data; boundary=${boundary_for(10)}"
+
+    let overlap = FormData.new()
+    overlap.append_text(
+        "text",
+        "----BloodFormDataBoundary----BloodFormDataBoundary${boundary_for(1)}----BloodFormDataBoundary${boundary_for(2)}",
+    )
+    let (_, overlap_mime) = overlap.multipart()
+    assert overlap_mime == "multipart/form-data; boundary=${boundary_for(3)}"
+
+    let suffix = FormData.new()
+    suffix.append_text("text", "${boundary_for(1)}${boundary_for(2)}z")
+    let (_, suffix_mime) = suffix.multipart()
+    assert suffix_mime == "multipart/form-data; boundary=${boundary_for(3)}"
+}
+
+test "multipart boundary selection preserves exact nested output bytes" {
+    let inner = FormData.new()
+    inner.append_text("note", "value")
+    let boundary1 = boundary_for(1)
+    let (inner_raw, inner_mime) = inner.multipart()
+    assert inner_mime == "multipart/form-data; boundary=${boundary1}"
+    assert inner_raw == expected_text_multipart(boundary1, "note", "value")
+
+    let outer = FormData.new()
+    outer.append_text("meta", boundary1.clone())
+    outer.append_file("nested", file_from_mime(inner_raw.clone(), "inner.txt", inner_mime))
+    let boundary2 = boundary_for(2)
+    let (outer_raw, outer_mime) = outer.multipart()
+    assert outer_mime == "multipart/form-data; boundary=${boundary2}"
+    let expected = std.bytes.Bytes.new()
+    expected.push_str("--${boundary2}\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\n${boundary1}\r\n--${boundary2}\r\nContent-Disposition: form-data; name=\"nested\"; filename=\"inner.txt\"\r\nContent-Type: ${inner_mime}\r\n\r\n")
+    expected.push_bytes(inner_raw.view_of())
+    expected.push_str("\r\n--${boundary2}--\r\n")
+    assert outer_raw == expected.into_vec()
+
+    let decoded = provide { TestFileClock } { FormData.parse_multipart(outer_raw.view_of(), boundary2)? }
+    let .Some(.Text(meta)) = decoded.get("meta") else {
+        assert false
+        return
+    }
+    assert meta == boundary1
+    let .Some(.File(nested)) = decoded.get("nested") else {
+        assert false
+        return
+    }
+    assert nested.type_ == inner_mime
+    assert nested.bytes() == inner_raw
+    let inner_decoded = provide { TestFileClock } {
+        FormData.parse_multipart(nested.bytes().view_of(), boundary1)?
+    }
+    let .Some(.Text(note)) = inner_decoded.get("note") else {
+        assert false
+        return
+    }
+    assert note == "value"
+}
+
 test "FormData filename methods preserve ordering and File metadata" {
     let form = FormData.new()
     let original = file_from_mime([255], "original.txt", "text/plain; note=MiXeD")
