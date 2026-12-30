@@ -47,6 +47,48 @@ test "canonicalizing an international authority preserves the full URL tail" {
     assert normalized.href() == "https://xn--bcher-kva.example/account/caf%C3%A9?q=it%27s#frag"
 }
 
+test "long authorities that map to plain ASCII do not rebuild the URL" {
+    let path = "/${std.text.repeat("A", 65536)}"
+    for (host, canonical) in [
+        ("%65xample.org", "example.org"),
+        ("ｅxample.org", "example.org"),
+        ("１２７.１", "127.0.0.1"),
+        ("exam\tple.org", "example.org"),
+        ("[::1]:\t443", "[::1]")
+    ] {
+        for (tail, expected_path) in [(path.clone(), path.clone()), ("$path/..", "/")] {
+            let input = "https://$host$tail"
+            let before_original = std.perf.heap_bytes()
+            let original = std.url.parse(input)?
+            let original_bytes = std.perf.heap_bytes() - before_original
+            let before = std.perf.heap_bytes()
+            let parsed = parse_url(input)?
+            let allocated = std.perf.heap_bytes() - before
+            // Allow bounded prefix work and reject another path-sized buffer.
+            assert allocated <= original_bytes + 1024
+            assert url_idna_parse_long_http(input).is_none()
+            assert parsed.text == original.text && parsed.host == canonical && parsed.path == expected_path
+            let request = Request.new(input)?
+            assert request.url == parsed.text
+        }
+    }
+}
+
+test "long Punycode URLs avoid allocating the tail during IDNA validation" {
+    let path = std.text.repeat("A", 65536)
+    let input = "https://b%C3%BCcher.example/$path"
+    let before_original = std.perf.heap_bytes()
+    let original = std.url.parse(input)?
+    url_idna_validate_authority(input, original, "")?
+    let original_bytes = std.perf.heap_bytes() - before_original
+
+    let before = std.perf.heap_bytes()
+    let parsed = parse_url(input)?
+    let allocated = std.perf.heap_bytes() - before
+    assert parsed.text == original.text && parsed.host == "xn--bcher-kva.example"
+    assert allocated + path.len() <= original_bytes
+}
+
 test "long international URLs keep IDNA failures and original error offsets" {
     let path = std.text.repeat("x", 2048)
     for (host, offset) in [("123.مثال.example", 8u64), ("a\u{200c}b.example", 8), ("bücher.xn--a", 21)] {
@@ -61,14 +103,18 @@ test "long international URLs keep IDNA failures and original error offsets" {
         assert false
     }
 
-    let prefix = "https://bücher.example:65\t536"
-    URL.new("$prefix/$path") catch {
-        std.Malformed { at } => {
-            assert at == prefix.len() - 1
-            return
-        },
+    for host in ["bücher.example", "%65xample.org", "ｅxample.org", "１２７.１", "exam\tple.org"] {
+        let prefix = "https://$host:65\t536"
+        let input = "$prefix/$path"
+        URL.new(input) catch {
+            std.Malformed { at } => {
+                assert at == prefix.len() - 1
+                assert (try Request.new(input)).err() is .Some(.InvalidUrl)
+                continue
+            },
+        }
+        assert false
     }
-    assert false
 }
 
 test "credentials and IPv6 components preserve standard serialization" {

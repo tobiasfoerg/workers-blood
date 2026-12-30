@@ -1,6 +1,6 @@
 namespace web_api
 
-// Normalize a short noncanonical authority separately so a long path can
+// Normalize a short authority separately so a long URL with Punycode can
 // still use std.url's fast parser. Leave malformed and unusual input to the
 // whole-URL parser, which reports offsets in the original string.
 @inline(never)
@@ -20,6 +20,9 @@ fn url_idna_parse_long_http(input: str) -> Option<std.url.Url> requires input.le
             // Keep the slash to avoid trimming whitespace inside the host.
             let prefix = input[0..i + 1]
             let .Ok(authority) = try std.url.parse(prefix) else { return .None }
+            // Without a possible A-label the original route skips IDNA
+            // validation and can use less memory than rebuilding the URL.
+            if !authority.host.contains("xn--") { return .None }
             if (try url_idna_validate_authority(prefix, authority, "")).is_err() { return .None }
             let canonical = std.text.concat(authority.text, input[i + 1..input.len()])
             return (try std.url.parse(canonical)).ok()
