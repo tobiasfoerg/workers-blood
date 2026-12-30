@@ -54,12 +54,23 @@ priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
     for part in parts {
         match part {
             .Text(text) => {
-                if endings is .Transparent || (!std.os.windows() && std.text.find_byte_in(text, 0, text.len(), '\r') == text.len()) {
+                if endings is .Transparent {
                     bytes.push_str(text)
-                } else {
+                } else if std.os.windows() {
                     let lf = text.replace("\r\n", "\n").replace("\r", "\n")
-                    if std.os.windows() { bytes.push_str(lf.replace("\n", "\r\n")) }
-                    else { bytes.push_str(lf) }
+                    bytes.push_str(lf.replace("\n", "\r\n"))
+                } else {
+                    let n = text.len()
+                    let cr = std.text.find_byte_in(text, 0, n, '\r')
+                    if cr == n {
+                        bytes.push_str(text)
+                    } else if n - cr == 1 || (n - cr == 2 && text.byte(cr + 1) == '\n') {
+                        // A single trailing CR or CRLF needs no temporary string.
+                        bytes.push_str_range(text, 0, cr)
+                        bytes.push_byte('\n')
+                    } else {
+                        bytes.push_str(text.replace("\r\n", "\n").replace("\r", "\n"))
+                    }
                 }
             },
             .Bytes(data) => bytes.push_bytes(data),

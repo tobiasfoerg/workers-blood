@@ -16,7 +16,7 @@ layer TestFileClock: FileClock {
 }
 
 @budget(max_heap_allocs: 20)
-priv fn append_lf_parts(parts: [BlobPart]) -> Blob {
+priv fn native_blob_with_budget(parts: [BlobPart]) -> Blob {
     Blob.from_parts(parts, "", .Native)
 }
 
@@ -84,8 +84,22 @@ test "native LF-only batch avoids per-part allocations" {
     part.push("\n")
     let parts: Vec<BlobPart> = Vec.with_capacity(4096)
     for _i in 0..4096 { parts.push(.Text(part.clone())) }
-    let blob = append_lf_parts(parts)
+    let blob = native_blob_with_budget(parts)
     assert blob.data == std.bytes.of_str(std.text.repeat(part, 4096))
+}
+
+test "native CRLF-terminated records avoid per-part allocations" {
+    if std.os.windows() { return }
+    let parts: Vec<BlobPart> = Vec.with_capacity(4096)
+    let expected = ""
+    for i in 0..4096 {
+        let line = "${i},Montréal,east,shipment for the fulfillment center"
+        parts.push(.Text("${line}\r\n"))
+        expected.push(line)
+        expected.push("\n")
+    }
+    let blob = native_blob_with_budget(parts)
+    assert blob.data == std.bytes.of_str(expected)
 }
 
 test "File clock distinguishes an omitted timestamp from explicit epoch zero" {
