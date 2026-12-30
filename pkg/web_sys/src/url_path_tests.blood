@@ -23,6 +23,64 @@ test "pathname setter normalizes segments and encodes without trimming" {
     assert url.href() == "https://example.test/?#"
 }
 
+test "relative pathname setter agrees with the parser across ASCII path bytes" {
+    let url = URL.new("https://user:pass@real.test:8443/old?keep=%2f#frag")?
+    for cp in 0u64..128 {
+        let character = std.text.Builder.new()
+        character.push_scalar(cp.to_u32())
+        let byte = character.finish()
+        let input = "accounts${byte}/asset${byte}"
+        let escaped = url_strip_tabs(input).replace("?", "%3F").replace("#", "%23")
+        let reference = std.url.resolve("https://path.invalid/", "/./${escaped}?")?
+        url.set_pathname(input)
+        assert url.pathname() == reference.path
+        assert url.href() == "https://user:pass@real.test:8443${reference.path}?keep=%2f#frag"
+    }
+}
+
+test "relative pathname setter preserves escapes and literal runs around encoded bytes" {
+    let url = URL.new("https://example.test/old?keep=old#frag")?
+    url.params.set("keep", "new value")
+    for n in [15u64, 16, 17, 31, 32, 33, 63, 64, 65, 4096] {
+        let run = std.text.repeat("A", n)
+        url.set_pathname("account/${run}%2f?#é${run}🚲/%zz/% ")
+        let expected = "/account/${run}%2f%3F%23%C3%A9${run}%F0%9F%9A%B2/%zz/%%20"
+        assert url.pathname() == expected
+        assert url.href() == "https://example.test${expected}?keep=new+value#frag"
+    }
+}
+
+test "relative pathname setter preserves parser rules for structural path bytes" {
+    let https = URL.new("https://example.test/old")?
+    let hostless = URL.new("other:/old")?
+    https.set_pathname("a\\b/%2\te%2E/file%2E.svg")
+    hostless.set_pathname("a\\b/%2\te%2E/file%2E.svg")
+    assert https.pathname() == "/a/file%2E.svg"
+    assert hostless.pathname() == "/file%2E.svg"
+
+    https.set_pathname("a\\b%2f")
+    hostless.set_pathname("a\\b%2f")
+    assert https.pathname() == "/a/b%2f"
+    assert hostless.href() == "other:/a\\b%2f"
+}
+
+test "relative pathname setter finds dot segments at scan boundaries" {
+    let url = URL.new("https://example.test/old?#")?
+    for n in [15u64, 16, 17, 30, 31, 32, 33, 62, 63, 64, 65, 127, 128, 129, 4096] {
+        let run = std.text.repeat("A", n)
+        for parent in ["..", ".%2E", "%2e.", "%2E%2e", "%2\te%2E"] {
+            url.set_pathname("${run}/${parent}/new")
+            assert url.href() == "https://example.test/new?#"
+        }
+        url.set_pathname("${run}/%2F/a./%%/%2eX")
+        assert url.href() == "https://example.test/${run}/%2F/a./%%/%2eX?#"
+    }
+
+    let repeated = std.text.repeat("a.%41/%2F/%%/", 4096)
+    url.set_pathname("${repeated}last/..\t")
+    assert url.pathname() == "/${repeated}"
+}
+
 test "rooted special pathname setter agrees with relative path normalization" {
     let paths = [
         "/", "//", "///external.test", "//user:pass@external.test:4321/asset",
