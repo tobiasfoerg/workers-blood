@@ -18,6 +18,7 @@ pub struct ReadableStream {
     priv branch_id: u64 = 0,
     priv transform_id: u64 = 0,
     priv exact_length: Option<u64> = .None,
+    priv length_changed: bool = false,
     priv decode_output: bool = false,
     priv local: Option<Vec<u8>> = .None,
     priv cursor: ByteCursor = ByteCursor {},
@@ -37,7 +38,12 @@ pub fn ReadableStream.new(move state: Vec<u8> = []) -> ReadableStream {
 /// declarations. Copies and tee branches retain it; a local stream always uses
 /// the actual remaining output size.
 pub fn ReadableStream.with_length(move source: ReadableStream, length: u64) -> ReadableStream {
-    if source.local.is_none() { source.exact_length = .Some(length) }
+    if source.local.is_none() {
+        if source.exact_length is .Some(previous) && previous != length {
+            source.length_changed = true
+        }
+        source.exact_length = .Some(length)
+    }
     source
 }
 
@@ -78,6 +84,7 @@ pub fn ReadableStream.pipe_through(
     // when teeing a transform; assign separate tokens after a tee.
     source.transform_id = std.sync.next_unique_id()
     source.exact_length = .None
+    source.length_changed = false
     source.state = move state
     source
 }
@@ -91,6 +98,7 @@ fn ReadableStream.copy_source(source: ReadableStream) -> ReadableStream {
         invocation: source.invocation, text: source.text,
         source_id: source.source_id, branch_id: source.branch_id, decode_output: source.decode_output,
         transform_id: source.transform_id, exact_length: source.exact_length,
+        length_changed: source.length_changed,
         local: source.local.clone(), cursor: ByteCursor { position: std.cell.Cell.new(source.cursor.position.get()) },
         branched: std.cell.Cell.new(source.branched.get()),
         callback: source.callback,
@@ -136,6 +144,7 @@ fn BufferedBody.take_stream(body: BufferedBody, decode: bool) -> ReadableStream 
     let stream = body.live.copy_source()
     if decode {
         stream.exact_length = .None
+        stream.length_changed = false
         if stream.callback { stream.decode_output = true } else { stream.text = true }
     }
     stream

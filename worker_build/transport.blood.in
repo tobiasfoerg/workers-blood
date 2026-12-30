@@ -125,3 +125,8 @@ pub fn outgoing(move body: BufferedBody, invocation: u64) -> (Option<Vec<u8>>, u
     }
     (move data, flags)
 }
+
+// Builder-private metadata for the staged Worker entrypoint.
+pub fn BufferedBody.length_changed(body: BufferedBody) -> bool {
+    body.live.length_changed
+}

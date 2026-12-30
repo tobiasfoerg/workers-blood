@@ -917,7 +917,10 @@ async function nativeExchange(scope, op, bytes, request) {
     };
     if (value != null) switch (op.projection) {
       case "object":
-        if (op.live && value.body) facts.source = registerSource(scope, value.body);
+        if (op.live && value.body) {
+          facts.source = registerSource(scope, value.body);
+          if (!tracing && op.tag === "get") scope.r2Source = facts.source;
+        }
         value = attributes(value);
         break;
       case "page":
@@ -1399,6 +1402,41 @@ async function handle(request, env, ctx, trace) {
       if ((reply.flags & 8) && !HAS_PULL) throw new TypeError("Missing Blood pull function for response stream");
       const native = tracing ? ctx.tracing?.startSpan?.("blood.stream") : undefined;
       streamTrace = openTrace(trace, "worker.stream", native, true);
+// @objects
+      const id = reply.flags >>> 8;
+      const source = id !== 0 && id === scope.r2Source ? scope.downloads.get(id) : undefined;
+      const signal = request.signal;
+      const length = init.exact_length;
+      // Keep every traced response on the existing adapter. For untraced
+      // plain R2 sources, also require a request signal, safe length, and no
+      // replaced length declaration; otherwise keep the existing adapter.
+      if (!tracing && (reply.flags & 255) === 1 && request.method !== "HEAD" &&
+          signal && !signal.aborted && source && Number.isSafeInteger(length) &&
+          length >= 0 && !init.length_changed) {
+        const { readable, writable } = new FixedLengthStream(length);
+        // Validate the response before claiming the source or starting I/O.
+        const response = new Response(readable, init);
+        const input = takeSource(scope, request, reply.flags);
+        scope.r2Source = 0;
+        let transfer;
+        try {
+          transfer = input.pipeTo(writable, { signal });
+        } catch (error) {
+          if (!input.locked) ctx.waitUntil(input.cancel(error).catch(() => {}));
+          throw error;
+        }
+        stream = readable;
+        // The native pipe propagates failures and cancellation in both
+        // directions. Keep scope release tied to pipe settlement.
+        try {
+          ctx.waitUntil(transfer.catch(() => {}).finally(() => releaseSources(scope)));
+        } catch (error) {
+          releaseSources(scope);
+          throw error;
+        }
+        return response;
+      }
+// @end
       const input = reply.flags & 1 ? takeSource(scope, request, reply.flags) : null;
       stream = liveBody(request, reply.flags, reply.body, streamTrace, scope, input);
       if (request.method === "HEAD") {
@@ -1422,6 +1460,9 @@ async function handle(request, env, ctx, trace) {
 // @readers
       scope.nativeTrace?.end("error");
       closeStreams(scope);
+// @end
+// @objects
+      if (!tracing && scope.r2Source) scope.r2Source = 0;
 // @end
       discardDownloads(scope);
       if (scope.pendingBody && !scope.failedOpen && !request.body.locked) {
