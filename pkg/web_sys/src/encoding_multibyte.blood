@@ -426,6 +426,25 @@ priv fn decode_multibyte(
     let replay = DecoderReplay {}
     let at: u64 = 0
     loop {
+        // Shift_JIS maps ASCII bytes directly when no lead byte is pending.
+        // Consume whole runs at once, but leave high bytes and stateful
+        // encodings to the normal decoder so recovery and mode changes remain
+        // byte-for-byte identical.
+        if decoder.encoding_id is .ShiftJis
+            && replay.replay_len == 0
+            && decoder.multibyte.leading == 0
+            && at < input.len()
+            && input[at] < 0x80 {
+            let end = at
+            while end < input.len() && input[end] < 0x80 { end += 1 }
+            let ascii = match try std.bytes.to_str_ascii(input[at..end]) {
+                .Ok(value) => value,
+                .Err(_) => fail .InvalidData,
+            }
+            output.push(ascii)
+            at = end
+            continue
+        }
         let eos = false
         let byte: u8 = 0
         if replay.replay_len > 0 {

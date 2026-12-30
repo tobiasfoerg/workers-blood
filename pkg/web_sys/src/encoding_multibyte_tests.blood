@@ -249,6 +249,34 @@ test "legacy multibyte decoders keep dense text intact across ASCII and split tr
     }
 }
 
+test "Shift_JIS ASCII runs preserve mixed, malformed, and streamed decoding" {
+    let decoder = TextDecoder.new("shift_jis")?
+    let sparse = std.bytes.Bytes.with_capacity(128)
+    let expected = std.text.with_capacity(256)
+    sparse.push_str("prefix-")
+    expected.push("prefix-")
+    for _ in 0..24 {
+        sparse.push_str("ascii-run-")
+        expected.push("ascii-run-")
+    }
+    sparse.push_byte(0x82)
+    sparse.push_byte(0xa0)
+    sparse.push_str("-suffix")
+    expected.push("あ-suffix")
+    assert decoder.decode(sparse)? == expected
+
+    assert decoder.decode(b"left\x82", true)? == "left"
+    assert decoder.decode(b"\xa0right", true)? == "あright"
+    assert decoder.decode()? == ""
+
+    assert decoder.decode(b"before\x81\x20after")? == "before� after"
+    assert decoder.decode(b"\x82\xa0\x81\x20tail")? == "あ� tail"
+
+    let fatal = TextDecoder.new("shift_jis", TextDecoderOptions { fatal: true })?
+    assert (try fatal.decode(b"before\x81\x20after")).err() is .Some(.InvalidData)
+    assert fatal.decode(b"reset")? == "reset"
+}
+
 priv fn check_fatal_multibyte_reset(label: str, pending: [u8]) fails { TextDecoderError } {
     let decoder = TextDecoder.new(label, TextDecoderOptions { fatal: true })?
     assert decoder.decode(pending, true)? == ""
