@@ -78,18 +78,15 @@ fn trim_http(value: str) -> str {
     value[a..b].clone()
 }
 
-fn is_token_char(c: u8) -> bool {
-    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return true }
-    c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == 39 || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
-}
+// HTTP tchar: ASCII letters, digits, and the token punctuation.
+priv const TOKEN_BYTES: std.bytes.ByteSet = std.bytes.ByteSet.of(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
+)
+
+fn is_token_char(c: u8) -> bool { TOKEN_BYTES.contains(c) }
 
 fn valid_name(name: str) -> bool {
-    if name.len() == 0 { return false }
-    let sb: [u8] = name
-    for b in sb {
-        if !is_token_char(b) { return false }
-    }
-    true
+    name.len() != 0 && TOKEN_BYTES.find_first_not(name, 0).is_none()
 }
 
 @inline

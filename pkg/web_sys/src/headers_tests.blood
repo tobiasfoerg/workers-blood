@@ -155,6 +155,54 @@ test "header validation precedes mutation and immutable guards" {
     assert (try copy.headers.set("", "x")) is .Err(.InvalidName)
 }
 
+priv fn scalar_http_token_byte(b: u8) -> bool {
+    if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { return true }
+    match b {
+        '!' | '#' | '$' | '%' | '&' | 39 | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    }
+}
+
+test "header token validation matches scalar HTTP grammar at every block and tail position" {
+    let base = repeat_pattern_to("aZ0!#$%&'*+-.^_`|~", 65)
+    for code in 0u64..256 {
+        let b = code.to_u8()
+        let expected = scalar_http_token_byte(b)
+        assert is_token_char(b) == expected
+        let single = if code < 128 {
+            std.text.from_utf8([b])?
+        } else {
+            std.text.from_utf8([0xC0 | (b >> 6), 0x80 | (b & 0x3F)])?
+        }
+        let h = Headers.new()?
+        assert (try h.append(single, "v")).is_ok() == expected
+        for i in 0..base.len() {
+            let name = "${base[0..i]}$single${base[i + 1..base.len()]}"
+            assert (try h.has(name)).is_ok() == expected
+        }
+    }
+}
+
+test "header and method tokens keep case rules across scan boundaries" {
+    let h = Headers.new()?
+    assert (try h.append("", "v")) is .Err(.InvalidName)
+    for n in [1u64, 15, 16, 17, 23, 24, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+        let upper = repeat_pattern_to("X-A0!#$%&'*+-.^_`|~", n)
+        let lower = repeat_pattern_to("x-a0!#$%&'*+-.^_`|~", n)
+        h.append(upper, "v")?
+        assert h.get(lower)? == .Some("v")
+        for bad in [" ", "☃"] {
+            assert (try h.append("$upper$bad", "v")) is .Err(.InvalidName)
+        }
+    }
+    let method = repeat_pattern_to("Patch!#", 65)
+    let request = Request.new("https://example.org/", RequestInit { method: .Some(method.clone()) })?
+    assert request.method == method
+    assert (try Request.new("https://example.org/", RequestInit {
+        method: .Some("$method/"),
+    })).err() is .Some(.InvalidMethod)
+}
+
 priv fn worker_inherited_request(headers: Headers) -> Request fails { RequestError } {
     Request.new(Request {
         worker: true, inherited_credentials: true,
