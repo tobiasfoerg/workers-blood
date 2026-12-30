@@ -343,4 +343,36 @@ conversion requires, and the fixture asserts all 2,675 nonempty cases. The
 fixture SHA-256 is
 `84de621e5239676e59e5a3e68ef3e2b1acde9da5480a633d2ef446ef03238b76`.
 
+### Test the generated D1 first-column decoder
+
+The fixture runs the real `native_d1` adapter in a disposable native workspace.
+Like the IDNA differential it is staged only for the test. The regular
+`web_api` package has no Worker dependency. From the repository root:
+
+```sh
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/d1-first-column.XXXXXX")
+mkdir -p "$scratch/pkg"
+cp -R worker "$scratch/worker"
+cp -R pkg/web_sys "$scratch/pkg/web_sys"
+sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
+  > "$scratch/workspace.blood"
+{
+  head -n 1 worker_build/d1.blood.in
+  printf '\n@derive(std.Json)\n'
+  sed -n '/^priv struct NativeFacts {$/,/^}$/p' worker_build/native.blood.in
+  tail -n +2 worker_build/d1.blood.in
+} > "$scratch/worker/src/d1_adapter.blood"
+cp pkg/web_sys/fixtures/d1_first_column_tests.blood.in \
+  "$scratch/worker/src/d1_first_column_tests.blood"
+(
+  cd "$scratch"
+  BLOOD_JOBS=1 blood test worker/src/d1_first_column_tests.blood --engine native
+  BLOOD_JOBS=1 blood test worker/src/d1_first_column_tests.blood --engine native --release
+)
+```
+
+The fixture supplies completed and failed host outcomes directly so it can
+exercise malformed JSON and the exact response-size boundary. Run the local
+D1 example for coverage of the actual Wrangler binding.
+
 For Worker logging and span collection, see [tracing](../tracing/README.md).

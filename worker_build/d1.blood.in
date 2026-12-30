@@ -221,11 +221,6 @@ priv fn finish_response(move response: D1Response, move metadata: Vec<D1Meta>, b
     .Success(move response)
 }
 
-priv fn decode_value_node(node: std.json.DocNode) -> Option<D1Value> {
-    let .Ok(value) = try std.json.decode_bytes<D1Value>(node.raw_bytes()) else { return .None }
-    .Some(move value)
-}
-
 priv fn decode_row_node(node: std.json.DocNode) -> Option<D1Row> {
     if !node.is_object() { return .None }
     let .Ok(row) = try std.json.decode_bytes<D1Row>(node.raw_bytes()) else { return .None }
@@ -405,36 +400,47 @@ priv fn decode_raw_result(root: std.json.DocNode, columns: bool, facts: NativeFa
     finish_response(move response, move metadata, facts.bookmark, wire_size)
 }
 
-priv fn decode_first_result(root: std.json.DocNode, column: bool, facts: NativeFacts) -> D1Result {
+priv fn decode_first_row(root: std.json.DocNode, facts: NativeFacts) -> D1Result {
     if facts.r#unsafe {
         let metadata: Vec<D1Meta> = []
         return partial_result(move metadata, facts.bookmark)
     }
-    let first = if column {
-        if root.is_null() {
-            D1First { row: .None, value: .None }
-        } else {
-            let .Some(value) = decode_value_node(root) else { return partial_from_detail(facts) }
-            D1First { row: .None, value: .Some(move value) }
-        }
+    let first = if root.is_null() {
+        D1First { row: .None, value: .None }
     } else {
-        if root.is_null() {
-            D1First { row: .None, value: .None }
-        } else {
-            let .Some(row) = decode_row_node(root) else { return partial_from_detail(facts) }
-            D1First { row: .Some(move row), value: .None }
-        }
+        let .Some(row) = decode_row_node(root) else { return partial_from_detail(facts) }
+        D1First { row: .Some(move row), value: .None }
     }
-    let wire_size = (if column { 45 } else { 43 }) + bookmark_wire_len(facts.bookmark) + root.raw_bytes().len()
+    finish_first_result(move first, facts.bookmark, 43 + root.raw_bytes().len())
+}
+
+priv fn decode_first_column(bytes: [u8], facts: NativeFacts) -> D1Result {
+    // The D1Value decoder validates the whole value. Keep its exact source
+    // length for the response limit without building a tape for a BLOB array.
+    let start = std.json.skip_ws(bytes, 0)
+    let at = start
+    let .Ok(value) = try std.Json.from_json<D1Value>(bytes, mut at) else {
+        return partial_from_detail(facts)
+    }
+    if std.json.skip_ws(bytes, at) < bytes.len { return partial_from_detail(facts) }
+    let first = match move value {
+        .Null => D1First { row: .None, value: .None },
+        value => D1First { row: .None, value: .Some(move value) },
+    }
+    finish_first_result(move first, facts.bookmark, 45 + (at - start))
+}
+
+priv fn finish_first_result(move first: D1First, bookmark: Option<str>, wire_len: u64) -> D1Result {
+    let wire_size = wire_len + bookmark_wire_len(bookmark)
     let response = D1Response {
         results: [],
-        bookmark: facts.bookmark.clone(),
+        bookmark: bookmark.clone(),
         raw: .None,
         exec: .None,
         first: .Some(move first),
     }
     let metadata: Vec<D1Meta> = []
-    finish_response(move response, move metadata, facts.bookmark, wire_size)
+    finish_response(move response, move metadata, bookmark, wire_size)
 }
 
 priv fn decode_exec_result(root: std.json.DocNode, facts: NativeFacts) -> D1Result {
@@ -488,6 +494,9 @@ priv fn completed_result(facts: NativeFacts, bytes: [u8]) -> D1Result {
         .None => (),
     }
     if facts.overflow { return partial_from_detail(facts) }
+    if facts.tag == "firstColumn" && !facts.r#unsafe {
+        return decode_first_column(bytes, facts)
+    }
     let .Ok(doc) = try std.json.Doc.parse_bytes(bytes) else {
         return partial_from_detail(facts)
     }
@@ -505,10 +514,11 @@ priv fn completed_result(facts: NativeFacts, bytes: [u8]) -> D1Result {
         return decode_raw_result(root, true, facts)
     }
     if facts.tag == "first" {
-        return decode_first_result(root, false, facts)
+        return decode_first_row(root, facts)
     }
     if facts.tag == "firstColumn" {
-        return decode_first_result(root, true, facts)
+        let metadata: Vec<D1Meta> = []
+        return partial_result(move metadata, facts.bookmark)
     }
     if facts.tag == "exec" {
         return decode_exec_result(root, facts)
