@@ -109,3 +109,44 @@ test "ordered replacements remain local to copies after sort, delete and append"
     assert form.get_view("k-0") is .Some(.Text("warm"))
     assert form.get_view(long) is .Some(.Text("long"))
 }
+
+test "warmed ordered replacements update a unique field and append a missing field on a copy" {
+    let params = URLSearchParams.new()
+    let form = FormData.new()
+    for i in 0..256 {
+        params.append("k-$i", "old")
+        form.append_text("k-$i", "old")
+    }
+    for i in 0..65 {
+        params.set("k-$i", "warm")
+        form.set_text("k-$i", "warm")
+    }
+    assert !params.replacements.links.is_empty() && !form.replacements.links.is_empty()
+
+    let query_copy = params.clone()
+    let form_copy = form.clone()
+    query_copy.set("k-65", "copy")
+    form_copy.set_text("k-65", "copy")
+    assert query_copy.entries()[65] == ("k-65", "copy")
+    assert form_copy.get_view("k-65") is .Some(.Text("copy"))
+    assert !query_copy.replacements.links.is_empty() && !form_copy.replacements.links.is_empty()
+
+    query_copy.set("new", "appended")
+    form_copy.set_text("new", "appended")
+    let expected = params.keys()
+    expected.push("new")
+    assert query_copy.keys() == expected && form_copy.keys() == expected
+    assert query_copy.get("new") == .Some("appended")
+    assert form_copy.get_view("new") is .Some(.Text("appended"))
+    assert query_copy.replacements.links.is_empty() && form_copy.replacements.links.is_empty()
+    assert !params.has("new") && !form.has("new")
+    assert params.get("k-65") == .Some("old")
+    assert form.get_view("k-65") is .Some(.Text("old"))
+
+    params.set("k-65", "original")
+    form.set_text("k-65", "original")
+    assert params.get("k-65") == .Some("original")
+    assert form.get_view("k-65") is .Some(.Text("original"))
+    assert query_copy.get("k-65") == .Some("copy")
+    assert form_copy.get_view("k-65") is .Some(.Text("copy"))
+}
