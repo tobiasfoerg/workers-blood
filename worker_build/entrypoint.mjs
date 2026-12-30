@@ -562,14 +562,33 @@ const cacheCode = {
   limit: 7, invalid: 8, host: 9, aborted: 10, timeout: 11,
 };
 
-async function boundedBody(body) {
+async function boundedBody(body, coalesce = true) {
   if (!body) return empty;
-  const reader = body.getReader();
+  let reader;
+  if (coalesce) {
+    try {
+      reader = body.getReader({ mode: "byob" });
+    } catch (error) {
+      if (!(error instanceof TypeError) || body.locked) throw error;
+    }
+    if (reader && typeof reader.readAtLeast !== "function") {
+      reader.releaseLock();
+      reader = undefined;
+    }
+  }
+  const byob = reader !== undefined;
+  reader ??= body.getReader();
   const chunks = [];
   let size = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      // Start at 4 KiB and grow with bytes received to amortize reads.
+      // Cap the pending buffer at 64 KiB for stalled origins, and never
+      // wait for more bytes than would prove overflow.
+      const length = Math.min(size + 4096, 65536, bodyLimit + 1 - size);
+      const { done, value } = await (byob
+        ? reader.readAtLeast(length, new Uint8Array(length))
+        : reader.read());
       if (done) break;
       size += value.byteLength;
       if (size > bodyLimit) {
@@ -966,7 +985,7 @@ async function nativeExchange(scope, op, bytes, request) {
       const stream = op.wrapped ? value.value : value;
       facts.present = stream != null;
       if (stream && op.live) facts.source = registerSource(scope, stream);
-      data = facts.source ? empty : await boundedBody(stream);
+      data = facts.source ? empty : await boundedBody(stream, false);
       if (op.wrapped) facts.detail = encode({ metadata: value.metadata, cacheStatus: value.cacheStatus });
     } else {
       data = value === undefined ? empty : encoder.encode(encode(value instanceof Map ? [...value] : value));
