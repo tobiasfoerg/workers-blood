@@ -227,12 +227,6 @@ priv fn decode_row_node(node: std.json.DocNode) -> Option<D1Row> {
     .Some(move row)
 }
 
-priv fn decode_value_row(node: std.json.DocNode) -> Option<Vec<D1Value>> {
-    if !node.is_array() { return .None }
-    let .Ok(row) = try std.json.decode_bytes<Vec<D1Value>>(node.raw_bytes()) else { return .None }
-    .Some(move row)
-}
-
 priv struct NativeRows {
     rows: Vec<D1Row>,
     wire_len: u64,
@@ -340,67 +334,60 @@ priv fn decode_outputs(root: std.json.DocNode, batch: bool, facts: NativeFacts) 
     finish_response(move response, move metadata, facts.bookmark, wire_size)
 }
 
-priv fn decode_raw_result(root: std.json.DocNode, columns: bool, facts: NativeFacts) -> D1Result {
-    if !root.is_array() { return partial_from_detail(facts) }
+priv fn decode_raw_result(bytes: [u8], columns: bool, facts: NativeFacts) -> D1Result {
     if facts.r#unsafe {
-        let metadata: Vec<D1Meta> = []
-        return partial_result(move metadata, facts.bookmark)
+        // Unsafe results still distinguish a valid array from malformed host data.
+        let .Ok(doc) = try std.json.Doc.parse_bytes(bytes) else { return partial_from_detail(facts) }
+        if !doc.root().is_array() { return partial_from_detail(facts) }
+        return partial_result([], facts.bookmark)
     }
-    let bookmark_len = bookmark_wire_len(facts.bookmark)
-    if !columns {
-        let rows: Vec<Vec<D1Value>> = []
-        let it = root.elems()
-        while it.next(root) is .Some(node) {
-            let .Some(row) = decode_value_row(node) else { return partial_from_detail(facts) }
-            rows.push(move row)
-        }
-        let raw_len = 24 + root.raw_bytes().len()
-        let wire_size = 33 + bookmark_len + raw_len
-        let raw = D1Raw { columns: .None, rows: move rows }
-        let response = D1Response {
-            results: [],
-            bookmark: facts.bookmark.clone(),
-            raw: .Some(move raw),
-            exec: .None,
-            first: .None,
-        }
-        let metadata: Vec<D1Meta> = []
-        return finish_response(move response, move metadata, facts.bookmark, wire_size)
-    }
-    let it = root.elems()
-    let .Some(header) = it.next(root) else {
-        let rows: Vec<Vec<D1Value>> = []
-        let wire_size = 33 + bookmark_len + 26
-        let raw = D1Raw { columns: .None, rows: move rows }
-        let response = D1Response {
-            results: [],
-            bookmark: facts.bookmark.clone(),
-            raw: .Some(move raw),
-            exec: .None,
-            first: .None,
-        }
-        let metadata: Vec<D1Meta> = []
-        return finish_response(move response, move metadata, facts.bookmark, wire_size)
-    }
-    if !header.is_array() { return partial_from_detail(facts) }
-    let header_len = header.raw_bytes().len()
-    let .Ok(columns_value) = try std.json.decode_bytes<Vec<str>>(header.raw_bytes()) else {
-        return partial_from_detail(facts)
-    }
+    let start = std.json.skip_ws(bytes, 0)
+    if start >= bytes.len || bytes[start] != '[' { return partial_from_detail(facts) }
+    let at = std.json.skip_ws(bytes, start + 1)
+    let names: Option<Vec<str>> = .None
+    let width: u64 = 0
+    let header_len: u64 = 0
     let rows: Vec<Vec<D1Value>> = []
     let wire_rows: u64 = 2
-    let row_count: u64 = 0
-    while it.next(root) is .Some(node) {
-        let .Some(row) = decode_value_row(node) else { return partial_from_detail(facts) }
-        if row.len() != columns_value.len() { return partial_from_detail(facts) }
-        if row_count > 0 { wire_rows += 1 }
-        wire_rows += node.raw_bytes().len()
-        row_count += 1
-        rows.push(move row)
+
+    // Only the outer array is framed here. Decode each header or row directly
+    // so the JSON tape never indexes the individual bytes of a BLOB.
+    if at < bytes.len && bytes[at] != ']' {
+        while true {
+            if at >= bytes.len || bytes[at] != '[' { return partial_from_detail(facts) }
+            let item_start = at
+            if columns && names.is_none() {
+                let .Ok(header) = try std.Json.from_json_at<Vec<str>>(bytes, mut at, 1) else {
+                    return partial_from_detail(facts)
+                }
+                header_len = at - item_start
+                width = header.len()
+                names = .Some(move header)
+            } else {
+                let .Ok(row) = try std.Json.from_json_at<Vec<D1Value>>(bytes, mut at, 1) else {
+                    return partial_from_detail(facts)
+                }
+                if columns && row.len() != width { return partial_from_detail(facts) }
+                if !rows.is_empty() { wire_rows += 1 }
+                wire_rows += at - item_start
+                rows.push(move row)
+            }
+            at = std.json.skip_ws(bytes, at)
+            if at >= bytes.len || bytes[at] != ',' { break }
+            at = std.json.skip_ws(bytes, at + 1)
+        }
     }
-    let raw_len = 20 + header_len + wire_rows
-    let wire_size = 33 + bookmark_len + raw_len
-    let raw = D1Raw { columns: .Some(move columns_value), rows: move rows }
+    if at >= bytes.len || bytes[at] != ']' || std.json.skip_ws(bytes, at + 1) != bytes.len {
+        return partial_from_detail(facts)
+    }
+
+    // Named raw emits a separate header and rows array; plain raw accounts for
+    // the original outer array including any whitespace between rows.
+    let raw_len = if !columns { 24 + at + 1 - start }
+        else if names.is_none() { 26 }
+        else { 20 + header_len + wire_rows }
+    let wire_size = 33 + bookmark_wire_len(facts.bookmark) + raw_len
+    let raw = D1Raw { columns: move names, rows: move rows }
     let response = D1Response {
         results: [],
         bookmark: facts.bookmark.clone(),
@@ -408,8 +395,7 @@ priv fn decode_raw_result(root: std.json.DocNode, columns: bool, facts: NativeFa
         exec: .None,
         first: .None,
     }
-    let metadata: Vec<D1Meta> = []
-    finish_response(move response, move metadata, facts.bookmark, wire_size)
+    finish_response(move response, [], facts.bookmark, wire_size)
 }
 
 priv fn decode_first_row(root: std.json.DocNode, facts: NativeFacts) -> D1Result {
@@ -505,6 +491,9 @@ priv fn completed_result(facts: NativeFacts, bytes: [u8]) -> D1Result {
         .Some(result) => return result,
         .None => (),
     }
+    if !facts.overflow && (facts.tag == "raw" || facts.tag == "rawColumns") {
+        return decode_raw_result(bytes, facts.tag == "rawColumns", facts)
+    }
     if facts.overflow { return partial_from_detail(facts) }
     if facts.tag == "firstColumn" && !facts.r#unsafe {
         return decode_first_column(bytes, facts)
@@ -518,12 +507,6 @@ priv fn completed_result(facts: NativeFacts, bytes: [u8]) -> D1Result {
     }
     if facts.tag == "batch" {
         return decode_outputs(root, true, facts)
-    }
-    if facts.tag == "raw" {
-        return decode_raw_result(root, false, facts)
-    }
-    if facts.tag == "rawColumns" {
-        return decode_raw_result(root, true, facts)
     }
     if facts.tag == "first" {
         return decode_first_row(root, facts)
