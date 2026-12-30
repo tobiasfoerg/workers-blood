@@ -382,7 +382,9 @@ pub fn Headers.entries(h: Headers) -> Vec<(str, str)> {
 
 pub fn Headers.keys(h: Headers) -> Vec<str> {
     let out: Vec<str> = Vec.with_capacity(h.pairs.len())
-    for pair in h.entries() { out.push(pair.0.clone()) }
+    for pair in h.pairs { out.push(pair.0.clone()) }
+    out.sort_by(|a: str, b: str| -> std.Ordering { std.Ord.cmp(a, b) })
+    out.dedup_by(|a: str, b: str| -> bool { a != "set-cookie" && a == b })
     out
 }
 

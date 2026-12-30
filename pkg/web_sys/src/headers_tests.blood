@@ -1,5 +1,20 @@
 namespace web_api
 
+priv fn repeat_pattern_to(pattern: str, len: u64) -> str {
+    let out = ""
+    while out.len() < len {
+        let remain = len - out.len()
+        if remain >= pattern.len() { out.push(pattern) } else { out.push(pattern[0..remain]) }
+    }
+    out
+}
+
+@budget(max_heap_allocs: 1)
+priv fn keys_within_one_allocation(h: Headers) -> u64 {
+    let keys = h.keys()
+    keys.len()
+}
+
 test "no-cors checks a single MIME essence and counts combined ByteString octets" {
     let req = Request.new("https://example.org/", RequestInit { mode: .Some(.NoCors) })?
     req.headers.set("content-type", "text/plain\u{A0}")?
@@ -223,4 +238,112 @@ test "request guards filter forbidden names, methods and combined no-cors values
     limited.headers.append("accept", "a:b")?
     assert limited.headers.keys() == ["accept"]
     assert limited.headers.get("Accept")? == .Some("text/plain")
+}
+
+test "keys sorts lowercase tokens, collapses duplicates, and keeps every cookie line" {
+    let h = Headers.new([
+        ("X~TILDE", "1"), ("Set-Cookie", "a=1"), ("x-dash", "1"), ("x_under", "2"),
+        ("x!bang", "3"), ("set-cookie", "b=2"), ("X-Dup", "first"), ("x-dash", "2"),
+        ("x0digit", "4"), ("x.dot", "5"), ("X-Dup", "last"), ("set-cookie", "c=3"),
+        ("x+plus", "6"), ("x#hash", "7"), ("x%pct", "8"), ("x&and", "9"),
+        ("x'quote", "10"), ("x*star", "11"), ("x~tilde", "12"), ("xaz", "13"),
+        ("xzed", "14"),
+    ])?
+    assert h.keys() == [
+        "set-cookie", "set-cookie", "set-cookie",
+        "x!bang", "x#hash", "x%pct", "x&and", "x'quote", "x*star", "x+plus",
+        "x-dash", "x-dup", "x.dot", "x0digit", "x_under", "xaz", "xzed", "x~tilde",
+    ]
+    assert Headers.new()?.keys().is_empty()
+    let expected_raw = h.raw_entries()
+    let keys = h.keys()
+    assert keys.len() == 18u64
+    assert h.raw_entries() == expected_raw
+}
+
+test "keys tracks mutations and respects request and response guards" {
+    let h = Headers.new([
+        ("X-B", "1"), ("a", "2"), ("X-B", "3"),
+        ("Set-Cookie", "a=1"), ("set-cookie", "b=2"),
+    ])?
+    assert h.keys() == ["a", "set-cookie", "set-cookie", "x-b"]
+    h.delete("X-B")?
+    assert h.keys() == ["a", "set-cookie", "set-cookie"]
+    h.append("set-cookie", "c=3")?
+    assert h.keys() == ["a", "set-cookie", "set-cookie", "set-cookie"]
+    h.set("X-A", "4")?
+    assert h.keys() == ["a", "set-cookie", "set-cookie", "set-cookie", "x-a"]
+
+    let req = Request.new("https://example.org/")?
+    req.headers.set("X-Allowed", "1")?
+    req.headers.set("Host", "filtered")?
+    req.headers.set("Sec-Test", "filtered")?
+    req.headers.append("set-cookie", "filtered")?
+    req.headers.append("x-allowed", "2")?
+    assert req.headers.keys() == ["x-allowed"]
+
+    let source = Headers.new([
+        ("Set-Cookie", "a=1"), ("Set-Cookie2", "b=2"), ("X-Trace", ""),
+    ])?
+    let browser = Response.new(.Empty, ResponseInit { headers: source.clone() })?
+    assert browser.headers.keys() == ["x-trace"]
+    let worker = Response.new_worker(.Empty, ResponseInit { headers: source.clone() })?
+    assert worker.headers.keys() == ["set-cookie", "set-cookie2", "x-trace"]
+    let frozen = Response.redirect("https://example.org/")?
+    assert frozen.headers.keys() == ["location"]
+    assert (try frozen.headers.append("x", "y")) is .Err(.Immutable)
+}
+
+test "keys avoids cloning large dynamic values under allocation budget" {
+    let pattern = "session=abcdef0123456789; Path=/; HttpOnly; SameSite=Lax;"
+    let pairs64: Vec<(str, str)> = []
+    let pairs120: Vec<(str, str)> = []
+    let total64 = 0u64
+    let total120 = 0u64
+    for i in 0u64..16u64 {
+        let value = repeat_pattern_to(pattern, 4096u64)
+        total64 += value.len()
+        pairs64.push(("X-Field-${i}", value))
+    }
+    for i in 0u64..30u64 {
+        let value = repeat_pattern_to(pattern, 4096u64)
+        total120 += value.len()
+        pairs120.push(("X-Field-${i}", value))
+    }
+    assert total64 == 65536u64
+    assert total120 == 122880u64
+    let h64 = Headers.new(pairs64)?
+    let h120 = Headers.new(pairs120)?
+    assert keys_within_one_allocation(h64) == 16u64
+    assert keys_within_one_allocation(h120) == 30u64
+    assert h120.keys()[0] == "x-field-0"
+    assert h120.keys()[29] == "x-field-9"
+}
+
+test "keys handles varied field sizes and long repeated names" {
+    let pattern = "field-data-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-"
+    let mixed: Vec<(str, str)> = []
+    let mixed_bytes = 0u64
+    for i in 0u64..48u64 {
+        let pad = i % 5u64 * 6u64
+        let name = if pad == 0u64 { "X-Size-${i}" } else { "X-Size-${i}-${repeat_pattern_to("s", pad)}" }
+        let value_len = (i * 389u64) % 3072u64
+        let value = repeat_pattern_to(pattern, value_len)
+        mixed_bytes += name.len() + value.len()
+        mixed.push((name, value))
+    }
+    assert mixed_bytes < 131072u64
+    let many = Headers.new(mixed)?
+    let many_keys = many.keys()
+    assert many_keys.len() == 48u64
+    for i in 1u64..many_keys.len() {
+        if std.Ord.cmp(many_keys[i - 1u64], many_keys[i]) is .Greater { assert false }
+    }
+
+    let long_name = "x-long-repeated-header-name-0123456789-padding-padding-padding"
+    let repeated = Headers.new([
+        (long_name.clone(), "one"), ("Set-Cookie", "a=1"), (long_name.clone(), "two"),
+        ("set-cookie", "b=2"), (long_name.clone(), "three"),
+    ])?
+    assert repeated.keys() == ["set-cookie", "set-cookie", long_name]
 }
