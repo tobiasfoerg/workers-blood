@@ -94,10 +94,23 @@ priv fn reset_text_decoder(mut decoder: TextDecoder) {
     decoder.multibyte = MultibyteState {}
 }
 
+priv fn iso_2022_jp_ascii_chunk(mut state: MultibyteState, input: [u8]) -> Option<str> {
+    // ASCII mode excludes pending escapes and trail bytes. Leave short
+    // chunks to the scalar decoder.
+    let n = input.len()
+    if n < 16 || !(state.decoder_state is .Ascii) { return .None }
+    // ESC changes state; SO and SI are errors even in ASCII mode.
+    if std.bytes.find_byte3(input, 0, n, 0x1b, 0x0e, 0x0f) != n { return .None }
+    let .Ok(text) = try std.bytes.to_str_ascii(input) else { return .None }
+    // Each emitted byte clears the flag used to detect consecutive shifts.
+    state.output_seen = false
+    .Some(text)
+}
+
 // Copy an ASCII-only chunk when the encoding maps ASCII directly and has no
-// pending prefix. ISO-2022-JP is stateful, and a pending multibyte prefix may
-// consume ASCII as a trail byte or replay it after an error.
-priv fn ascii_chunk(decoder: TextDecoder, input: [u8]) -> Option<str> {
+// pending prefix. A pending multibyte prefix may consume ASCII as a trail
+// byte or replay it after an error.
+priv fn ascii_chunk(mut decoder: TextDecoder, input: [u8]) -> Option<str> {
     if input.is_empty() || input[0] >= 0x80 { return .None }
     let eligible = match decoder.encoding_id {
         .Ibm866 | .Iso88592 | .Iso88593 | .Iso88594 | .Iso88595 | .Iso88596 |
@@ -108,6 +121,7 @@ priv fn ascii_chunk(decoder: TextDecoder, input: [u8]) -> Option<str> {
         .UserDefined => true,
         .Gbk | .Gb18030 | .Big5 | .EucJp | .ShiftJis | .EucKr =>
             decoder.multibyte.leading == 0 && decoder.multibyte.first == 0,
+        .Iso2022Jp => return iso_2022_jp_ascii_chunk(mut decoder.multibyte, input),
         _ => false,
     }
     if !eligible { return .None }
@@ -121,7 +135,7 @@ pub fn TextDecoder.decode(
 ) -> str fails { TextDecoderError } {
     errdefer { reset_text_decoder(mut decoder) }
     let fatal = decoder.fatal()
-    let output = match ascii_chunk(decoder, input) {
+    let output = match ascii_chunk(mut decoder, input) {
         .Some(text) => text,
         .None => match decoder.encoding_id {
             .Utf8 => decode_utf8(mut decoder, input, stream)?,
