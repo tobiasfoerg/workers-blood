@@ -63,7 +63,7 @@ pub fn outbound_parts(move request: Request) -> (str, str, Vec<Vec<str>>, Buffer
     for pair in request.headers.raw_entries() {
         if pair.0 == "host" || pair.0 == "content-length" || pair.0 == "connection" ||
             pair.0 == "transfer-encoding" || pair.0 == "upgrade" || pair.0 == "proxy-authorization" { continue }
-        if (pair.0 == "cookie" || pair.0 == "authorization") && request.should_omit_credential(pair.0) { continue }
+        if request.should_omit_credential(pair.0) { continue }
         pairs.push([pair.0.clone(), pair.1.clone()])
     }
     let Request { url, method, body, signal, redirect, .. } = move request
