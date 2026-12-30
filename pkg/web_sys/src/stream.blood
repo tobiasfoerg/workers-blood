@@ -180,19 +180,22 @@ fn ReadableStream.into_local_bytes(move source: ReadableStream) -> Vec<u8> {
     let start = source.cursor.position.get()
     let ReadableStream { local, text, .. } = move source
     let .Some(data) = move local else { return [] }
-    if start != 0 {
-        // Keep only the unread tail, without retaining a potentially large prefix.
-        let tail = data[start..data.len()]
-        if !text { return tail.to_vec() }
-        return std.text.into_bytes(std.text.from_utf8_lossy(tail)).into_vec()
+    if !text { return data[start..data.len()].to_vec() }
+    let decoded = if start == 0 {
+        // Only a fresh stream strips its first BOM. Valid UTF-8 keeps the
+        // tightly sized buffer created by take_stream or copy_local.
+        let bytes = std.bytes.Bytes.from_vec(move data)
+        bytes.consume(bom_length(bytes.view_of()))
+        bytes.into_str_lossy()
+    } else {
+        // A tee after a read can start with a literal BOM. Decode only the tail.
+        std.text.from_utf8_lossy(data[start..data.len()])
     }
-    if !text { return move data }
-    // At cursor zero only, remove the initial BOM before decoding. Both
-    // conversions can transfer the owned storage, and the decoder validates once.
-    let bytes = std.bytes.Bytes.from_vec(move data)
-    bytes.consume(bom_length(bytes.view_of()))
-    let decoded = bytes.into_str_lossy()
-    std.text.into_bytes(move decoded).into_vec()
+    let out = std.text.into_bytes(move decoded).into_vec()
+    // Keep at most the three spare bytes left by a removed UTF-8 BOM.
+    // Lossy conversion may otherwise retain a much larger growth buffer.
+    if out.cap() - out.len() > 3 { return out.view_of().to_vec() }
+    move out
 }
 
 // Exact byte length of lossy UTF-8 decoding, without allocating. Each malformed

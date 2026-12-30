@@ -226,6 +226,26 @@ test "materializing a local text stream reuses valid bytes and decodes once" {
     assert Response.new(.Stream(move malformed))?.bytes()? == std.bytes.of_str("x��")
 }
 
+test "materialized streams do not retain the decoder's growth capacity" {
+    let stream = Response.new(.Text(std.text.repeat("A", 65536 + 65537)))?.text_stream()?
+    tee_skip_chunks(stream, 1)?
+    let (a, b) = stream.tee()
+    let left = Response.new(.Stream(move a))?
+    let right = Response.new(.Stream(move b))?
+    let .Some(data) = left.body.data else { assert false; return }
+    let .Some(copy) = right.body.data else { assert false; return }
+    assert data.len() == 65537 && copy == data
+    assert data.cap() == data.len() && copy.cap() == copy.len()
+
+    let raw = Vec.filled<u8>(131072, 'A')
+    for i in 0..9 { raw[i] = 255 }
+    let decoded = std.bytes.of_str(std.text.from_utf8_lossy(raw))
+    let source = Response.new(.Bytes(move raw))?.text_stream()?
+    let result = Response.new(.Stream(move source))?
+    let .Some(bytes) = result.body.data else { assert false; return }
+    assert bytes == decoded && bytes.cap() == bytes.len()
+}
+
 test "buffered text streams strip only the initial BOM and decode across chunk boundaries" {
     let bytes: Vec<u8> = [239, 187, 191]
     for _i in 3..65535 { bytes.push('a') }
