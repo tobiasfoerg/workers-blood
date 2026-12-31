@@ -1,0 +1,29 @@
+query($number: Int!) {
+  repository(owner: "tobiasfoerg", name: "workers-blood") {
+    databaseId defaultBranchRef { name target { oid } }
+    pullRequest(number: $number) {
+      number state isDraft locked title body updatedAt isInMergeQueue autoMergeRequest { enabledAt }
+      author { ... on User { databaseId } }
+      baseRefName baseRefOid headRefName headRefOid headRepository { databaseId }
+      headRef { target { ... on Commit { ...revision } } }
+      potentialMergeCommit { ...revision }
+      mergeable mergeStateStatus reviewDecision
+      labels(first: 2) { totalCount nodes { name id } }
+      timelineItems(last: 1, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
+        nodes { ... on LabeledEvent { id actor { ... on User { databaseId } } label { id } } }
+      }
+      comments(first: 1) { totalCount } reviews(first: 1) { totalCount }
+      reviewRequests(first: 1) { totalCount } reviewThreads(first: 1) { totalCount }
+      changedFiles additions deletions
+      files(first: 4) { totalCount nodes { path changeType additions deletions } }
+    }
+  }
+}
+fragment revision on Commit {
+  oid tree { oid } parents(first: 2) { totalCount nodes { oid } }
+  statusCheckRollup {
+    state contexts(first: 50) {
+      totalCount nodes { __typename ... on CheckRun { status conclusion } ... on StatusContext { state } }
+    }
+  }
+}

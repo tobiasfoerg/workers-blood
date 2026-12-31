@@ -336,7 +336,7 @@ priv fn build_locked(app: str, fetch: str, streaming: bool, explicit_pull: str, 
     // Keep @export permissions and generated wrappers out of the application.
     std.sys.write_text("$stage/workspace.blood", """
 Workspace {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     members: ["worker", "web_api", "tracing", "consumer", "entry"]
 }
 """)?

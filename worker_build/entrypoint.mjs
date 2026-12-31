@@ -122,7 +122,7 @@ const wasm = new WebAssembly.Instance(module, {
       if (scope.requestId || !id) throw new TypeError("Invalid request signal registration");
       scope.requestId = id;
       scope.disconnect = () => {
-        if (!retired) inScope(scope.id, scope, () => wasm.worker_abort_request(id));
+        if (!retired) inScope(scope.id, scope, () => callWasm(wasm.worker_abort_request, id));
       };
       scope.signal?.addEventListener("abort", scope.disconnect, { once: true });
     },
@@ -138,11 +138,15 @@ const wasm = new WebAssembly.Instance(module, {
         timer.handle = setTimeout(() => {
           if (!scope.timers) return;
           if (remaining > delay) return arm(remaining - delay);
-          if (!retired) inScope(scope.id, scope, () => wasm.worker_abort_timer(id));
-          timer.fired = true;
-          if (timer.listeners) {
-            for (const expire of timer.listeners) expire();
-            timer.listeners = undefined;
+          try {
+            if (!retired) inScope(scope.id, scope, () => callWasm(wasm.worker_abort_timer, id));
+          } finally {
+            // A trap must not leave the outbound request waiting on its origin.
+            timer.fired = true;
+            if (timer.listeners) {
+              for (const expire of timer.listeners) expire();
+              timer.listeners = undefined;
+            }
           }
         }, Number(delay));
       }
@@ -197,12 +201,23 @@ const wasm = new WebAssembly.Instance(module, {
     },
   },
 }).exports;
+// Since Blood 0.0.27 even blood_free can re-trap after an abandoned frame.
+// Mark the instance before any finally runs, including for thrown host imports.
+function callWasm(fn, ...args) {
+  if (retired) throw new Error("Worker instance retired");
+  try {
+    return fn(...args);
+  } catch (error) {
+    retired = true;
+    throw error;
+  }
+}
+
 wasm.__wasm_call_ctors?.();
 wasm.worker_start();
 
 function allocate(size) {
-  if (retired) throw new Error("Worker instance retired");
-  const ptr = wasm.blood_alloc(size, 16) >>> 0;
+  const ptr = callWasm(wasm.blood_alloc, size, 16) >>> 0;
   if (!ptr) throw new Error("Blood allocation failed");
   return ptr;
 }
@@ -217,10 +232,10 @@ async function runBackground(payload, delay, parent, native) {
     const ptr = allocate(payload.length);
     try {
       new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
-      const ok = inScope(0n, { trace }, () => wasm.worker_wait_until(ptr, payload.length));
+      const ok = inScope(0n, { trace }, () => callWasm(wasm.worker_wait_until, ptr, payload.length));
       if (!ok) throw new Error("Invalid background payload");
     } finally {
-      wasm.blood_free(ptr, payload.length);
+      if (!retired) callWasm(wasm.blood_free, ptr, payload.length);
     }
     trace?.end("ok");
   } catch (error) {
@@ -249,18 +264,29 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
     const bytes = new Uint8Array(wasm.memory.buffer);
     bytes.set(first, a);
     bytes.set(second, b);
-    bytes.set(cf, c);
+    if (cf instanceof Uint8Array) bytes.set(cf, c);
+// @values
+    // Buffered KV can supply owned chunks. Copy them straight into the
+    // synchronous resume input, without allocating a joined JS buffer.
+    else {
+      let offset = c;
+      for (const chunk of cf.chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    }
+// @end
     bytes.set(metadata, c + cf.length);
     const d = c + cf.length;
     bytes.set(head, d + metadata.length);
-    handle = invoke(a, b, c, input, d, d + metadata.length);
+    handle = callWasm(invoke, a, b, c, input, d, d + metadata.length);
     if (!handle) return null;
     const sizes = new DataView(wasm.memory.buffer, input, 12);
     length = sizes.getUint32(0, true);
     extra = sizes.getUint32(4, true);
     flags = sizes.getUint32(8, true);
   } finally {
-    wasm.blood_free(input, size);
+    if (!retired) callWasm(wasm.blood_free, input, size);
   }
   try {
     // Only typed Fetch and resume calls pass invocation metadata. Check
@@ -273,11 +299,11 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
       const capacity = Math.max(1, length + extra);
       const output = allocate(capacity);
       try {
-        const present = wasm.worker_read(handle, output, length, output + length, extra);
+        const present = callWasm(wasm.worker_read, handle, output, length, output + length, extra);
         const bytes = new Uint8Array(wasm.memory.buffer, output, capacity);
         return { body: present ? bytes.slice(0, length) : null, extra: bytes.slice(length, length + extra), flags };
       } finally {
-        wasm.blood_free(output, capacity);
+        if (!retired) callWasm(wasm.blood_free, output, capacity);
       }
     }
     const body = new Uint8Array(length);
@@ -288,7 +314,7 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
       for (let offset = 0; offset < length; offset += outputChunkSize) {
         const chunk = Math.min(outputChunkSize, length - offset);
         const includeExtra = offset === 0;
-        const present = wasm.worker_read_chunk(
+        const present = callWasm(wasm.worker_read_chunk,
           handle, offset, output, chunk, output + outputChunkSize, includeExtra ? extra : 0, includeExtra,
         );
         if (!present) throw new TypeError("Invalid buffered response read");
@@ -297,11 +323,11 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
         if (includeExtra) extraBytes.set(bytes.subarray(outputChunkSize, outputChunkSize + extra));
       }
     } finally {
-      wasm.blood_free(output, capacity);
+      if (!retired) callWasm(wasm.blood_free, output, capacity);
     }
     return { body, extra: extraBytes, flags };
   } finally {
-    wasm.worker_drop(handle);
+    if (!retired) callWasm(wasm.worker_drop, handle);
   }
 }
 
@@ -508,11 +534,11 @@ function wantsStream(head, cf, invocation) {
     const bytes = new Uint8Array(wasm.memory.buffer);
     bytes.set(head, ptr);
     bytes.set(cf, ptr + head.length);
-    const result = wasm.worker_stream(ptr, head.length, ptr + head.length, cf.length, invocation);
+    const result = callWasm(wasm.worker_stream, ptr, head.length, ptr + head.length, cf.length, invocation);
     if (result < 0) throw new TypeError("Invalid request metadata");
     return result === 1;
   } finally {
-    wasm.blood_free(ptr, size);
+    if (!retired) callWasm(wasm.blood_free, ptr, size);
   }
 }
 
@@ -933,6 +959,41 @@ function after(id, call) {
   invocations.get(id).after = call;
 }
 // @end
+// @values
+// KV has no atomic length-limited arrayBuffer read. Keep the stream and
+// request at most the remaining budget, then one byte to distinguish EOF.
+async function boundedBinary(stream) {
+  let reader;
+  try {
+    reader = stream.getReader({ mode: "byob" });
+  } catch (error) {
+    if (!(error instanceof TypeError) || stream.locked) throw error;
+    return boundedBody(stream, false);
+  }
+  const chunks = [];
+  let length = 0, block = 8192;
+  try {
+    for (;;) {
+      const size = Math.min(block, bodyLimit - length || 1);
+      const view = new Uint8Array(size);
+      const { done, value } = reader.readAtLeast
+        ? await reader.readAtLeast(size, view) : await reader.read(view);
+      if (done) break;
+      length += value.byteLength;
+      if (length > bodyLimit) {
+        await reader.cancel();
+        return null;
+      }
+      // Short reads must not pin a full backing store per fragment.
+      if (value.byteLength) chunks.push(value.byteLength < size / 2 ? value.slice() : value);
+      block = value.byteLength === size ? 256 * 1024 : 8192;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return chunks.length > 1 ? { chunks, length } : chunks[0] ?? empty;
+}
+
 // @storage
 // The invocation owns an ordered set of fixed calls. Never retain a Wasm
 // borrow or run any of the calls before the turn has been admitted.
@@ -1030,7 +1091,13 @@ async function nativeExchange(scope, op, bytes, request) {
       const stream = op.wrapped ? value.value : value;
       facts.present = stream != null;
       if (stream && op.live) facts.source = registerSource(scope, stream);
-      data = facts.source ? empty : await boundedBody(stream, false);
+      let read = boundedBody;
+// @values
+      if (stream && !op.live && (op.tag === "get:bytes" || op.tag === "getWithMetadata:bytes")) {
+        read = boundedBinary;
+      }
+// @storage
+      data = facts.source ? empty : await read(stream, false);
       if (op.wrapped) facts.detail = encode({ metadata: value.metadata, cacheStatus: value.cacheStatus });
     } else {
       data = value === undefined ? empty : encoder.encode(encode(value instanceof Map ? [...value] : value));
@@ -1375,7 +1442,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
     const state = packet.subarray(4, 4 + n);
     const command = packet.subarray(4 + n);
     const family = reply.flags;
-    const admission = wasm.worker_admit(family, turn, reads);
+    const admission = callWasm(wasm.worker_admit, family, turn, reads);
     const op = wasm.worker_resume && command.length > metadataLimit ? null : JSON.parse(decoder.decode(command));
     // State cannot retain a stream. Release an ignored GET before starting
     // another resource operation, so idle bodies cannot exhaust connections.
@@ -1433,15 +1500,13 @@ function releaseSources(scope) {
   if (!timers) return;
   scope.timers = null;
   for (const detach of scope.transfers) detach();
+  for (const timer of timers.values()) clearTimeout(timer.handle);
   if (scope.requestId) {
     scope.signal?.removeEventListener("abort", scope.disconnect);
-    if (!retired) wasm.worker_release_request(scope.requestId);
+    if (!retired) callWasm(wasm.worker_release_request, scope.requestId);
   }
-  for (const timer of timers.values()) {
-    clearTimeout(timer.handle);
-    if (!retired) wasm.worker_release_timer(timer.id);
-  }
-  if (!retired) for (const id of scope.controllers) wasm.worker_release_controller(id);
+  if (!retired) for (const timer of timers.values()) callWasm(wasm.worker_release_timer, timer.id);
+  if (!retired) for (const id of scope.controllers) callWasm(wasm.worker_release_controller, id);
 }
 
 async function handle(request, env, ctx, trace) {
@@ -1571,20 +1636,23 @@ async function handle(request, env, ctx, trace) {
     } finally {
       // Only a transferred subrequest may keep its deadline through EOF.
       scope.handedOff = true;
-      if (!stream) releaseSources(scope);
-      else if (scope.timers && !scope.transfers.size) {
-        for (const timer of scope.timers.values()) clearTimeout(timer.handle);
-      }
+      try {
+        if (!stream) releaseSources(scope);
+        else if (scope.timers && !scope.transfers.size) {
+          for (const timer of scope.timers.values()) clearTimeout(timer.handle);
+        }
+      } finally {
 // @readers
-      scope.nativeTrace?.end("error");
-      closeStreams(scope);
+        scope.nativeTrace?.end("error");
+        closeStreams(scope);
 // @end
 // @objects
-      if (!tracing && scope.r2Source) scope.r2Source = 0;
+        if (!tracing && scope.r2Source) scope.r2Source = 0;
 // @end
-      discardDownloads(scope);
-      if (scope.pendingBody && !scope.failedOpen && !request.body.locked) {
-        ctx.waitUntil(drain(request.body));
+        discardDownloads(scope);
+        if (scope.pendingBody && !scope.failedOpen && !request.body.locked) {
+          ctx.waitUntil(drain(request.body));
+        }
       }
     }
 }

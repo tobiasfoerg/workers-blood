@@ -1,0 +1,9 @@
+query($base: GitObjectID!, $head: GitObjectID!, $path: String!) {
+  repository(owner: "tobiasfoerg", name: "workers-blood") {
+    before: object(oid:$base) { ...doc }
+    after: object(oid:$head) { ...doc }
+  }
+}
+fragment doc on Commit {
+  file(path:$path) { mode object { ... on Blob { isBinary isTruncated byteSize text } } }
+}

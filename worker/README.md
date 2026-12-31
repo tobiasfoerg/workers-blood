@@ -3,8 +3,10 @@
 Start with the [basic handler](../examples/basic/src/main.blood). Use
 `fetch(req)` for a direct response or `fetch(req, env, ctx)` for bindings
 and lifecycle hooks. `@derive(worker.Start)` runs once per Wasm instance.
-A Wasm trap retires the instance; subsequent requests start fresh. The host
-doesn't replay interrupted work.
+A Wasm trap or an exception escaping a host import retires the instance.
+The adapter skips further Wasm calls, including buffer and reply cleanup,
+so a second trap cannot mask the first. Subsequent requests start fresh.
+The host doesn't replay interrupted work.
 
 ## Typed steps
 
@@ -153,7 +155,12 @@ can include URLs, keys, SQL text and bookmarks.
 
 Return `.Kv(env.STORE().get(key), move state)` and distinguish `.Found`,
 `.Missing` and `.Error`. Single-value `.Json` reads validate UTF-8 and JSON;
-bulk reads use native text. Use `stream_with_metadata` or `put_stream` for
+bulk reads use native text. Single-key `.Bytes` reads, including those with
+metadata, use a bounded stream. On byte streams the adapter reads into
+owned buffers up to 4 MiB, then probes one byte for overflow. It cancels
+oversized reads before handing data to Blood. The native `arrayBuffer`
+option would allocate the entire value before the SDK could enforce its cap.
+Use `stream_with_metadata` or `put_stream` for
 large values. Bulk requests accept 1–100 keys and materialize the native map
 before the encoded result limit is applied. Metadata is limited to 1,024
 bytes after compaction and uses JavaScript numbers. Store exact decimals

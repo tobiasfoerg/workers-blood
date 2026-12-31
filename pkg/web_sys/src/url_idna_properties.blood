@@ -1,6 +1,6 @@
 namespace web_api
 
-// Unicode 18.0.0, matching the Unicode data used by Blood 0.0.26 std.url.
+// Unicode 18.0.0, matching the Unicode data used by Blood 0.0.28 std.url.
 // Generated from https://www.unicode.org/Public/18.0.0/ucd/extracted/:
 // DerivedBidiClass.txt, DerivedJoiningType.txt, DerivedCombiningClass.txt.
 // Apply @missing ranges before explicit ranges, then merge adjacent equal entries.

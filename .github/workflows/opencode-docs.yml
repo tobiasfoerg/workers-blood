@@ -1,0 +1,67 @@
+name: OpenCode documentation review
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [labeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  review:
+    if: >-
+      vars.OPENCODE_DOCS_MODE == 'hosted' &&
+      github.repository == 'tobiasfoerg/workers-blood' && github.repository_id == '1516394008' &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.run_attempt == 1 && github.actor_id == '33451332' &&
+      github.event.label.name == 'risk: low' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.id == 1516394008 && github.event.pull_request.user.id == 33451332 &&
+      !startsWith(github.head_ref, 'perf/10wh-') && vars.OPENCODE_DOCS_MODEL != ''
+    concurrency:
+      group: opencode-docs-review-${{ github.event.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      approval: ${{ steps.review.outputs.approval }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }} # pull_request_target: trusted default branch only
+          persist-credentials: false
+      - run: sh .github/opencode-docs/gate.sh prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: sh .github/opencode-docs/gate.sh lint
+      - id: review
+        uses: ./.github/opencode-docs
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          DOCS_MODEL: ${{ vars.OPENCODE_DOCS_MODEL }}
+
+  merge:
+    needs: review
+    if: vars.OPENCODE_DOCS_MODE == 'hosted' && github.run_attempt == 1 && needs.review.outputs.approval != ''
+    concurrency: opencode-docs-merge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/opencode-docs
+      - run: sh .github/opencode-docs/gate.sh merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL: ${{ needs.review.outputs.approval }}

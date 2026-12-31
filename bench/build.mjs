@@ -1,0 +1,117 @@
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { seed } from "./workload.mjs"
+
+export const wrangler = resolve("examples/kv/node_modules/.bin/wrangler")
+export const runtimeEnv = {
+  ...process.env, WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false",
+  WRANGLER_CHECK_FOR_UPDATES: "false", WRANGLER_HIDE_BANNER: "true",
+}
+export const command = (file, args, options = {}) =>
+  execFileSync(file, args, { encoding: "utf8", env: runtimeEnv, ...options }).trim()
+export const hash = file => createHash("sha256").update(readFileSync(file)).digest("hex")
+
+function config(dir, main) {
+  writeFileSync(join(dir, "bench.json"), JSON.stringify({
+    name: "workers-blood-bench", main, compatibility_date: "2026-12-29",
+    compatibility_flags: ["nodejs_compat"],
+    kv_namespaces: [{ binding: "STORE", id: "local-only-not-a-cloudflare-namespace-id", remote: false }],
+  }))
+}
+
+const pinPattern = /^([ \t]*toolchain:\s*")(\d+\.\d+\.\d+)"/gm
+
+function pin(file, alignTo) {
+  const source = readFileSync(file, "utf8")
+  const matches = [...source.matchAll(pinPattern)]
+  if (matches.length !== 1) throw new Error(`Expected one Blood toolchain pin in ${file}`)
+  const original = matches[0][2]
+  if (alignTo && original !== alignTo) {
+    writeFileSync(file, source.replace(pinPattern, (_, prefix) => `${prefix}${alignTo}"`))
+  }
+  return original
+}
+
+export function bloodToolchain() {
+  const version = pin("workspace.blood")
+  const installed = join(homedir(), ".blood/toolchains", `v${version}`, "blood")
+  const compiler = existsSync(installed) ? installed : "blood"
+  const env = { ...runtimeEnv, BLOOD_BIN: compiler }
+  delete env.BLOOD_DB
+  const tool = command(compiler, ["--version"], { env })
+  if (!tool.startsWith(`blood ${version} `)) throw new Error(`Need Blood ${version}, got ${tool}`)
+  return { version, compiler, env, tool }
+}
+
+function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain()) {
+  const paths = ["workspace.blood", "worker", "worker_build", "pkg/web_sys", "pkg/tracing"]
+  if (base) {
+    const archive = execFileSync("git", ["archive", base, "--", ...paths], { maxBuffer: 64 << 20 })
+    execFileSync("tar", ["-xf", "-"], { cwd: dir, input: archive })
+  } else {
+    // Include local changes, additions and deletions without staging or touching the index.
+    const files = command("git", ["ls-files", "-z", "-co", "--exclude-standard", "--", ...paths])
+    for (const file of files.split("\0")) {
+      if (!file || !existsSync(file) || !/\.(blood|in|mjs)$/.test(file)) continue
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      copyFileSync(file, join(dir, file))
+    }
+  }
+  // Align before entering either workspace, including for binding generation.
+  const workspace = pin(join(dir, "workspace.blood"), version)
+  const builder = pin(join(dir, "worker_build/src/bundle.blood"), version)
+  const aligned = workspace !== version || builder !== version
+  const pins = { workspace, builder, effective: version, aligned }
+  console.log(`${base ?? "working tree"}: ${tool}; source pins ${workspace}/${builder}` +
+    (aligned ? ` aligned to ${version} in disposable copy` : " unchanged"))
+  const app = join(dir, "examples/kv")
+  mkdirSync(join(app, "src/ext"), { recursive: true })
+  copyFileSync("pkg/web_sys/bench/main.blood", join(app, "src/main.blood"))
+  copyFileSync("examples/kv/src/ext/bindings.blood", join(app, "src/ext/bindings.blood"))
+  writeFileSync(join(app, "package.blood"), `Package {
+    name: "kv_demo"
+    deps: [Dep { name: "worker", caps: [] }, Dep { name: "web_api", caps: [] }]
+    caps: []
+    src: "src"
+}\n`)
+  config(app, "build/entrypoint.mjs")
+  const args = ["run", "worker_build", "--"]
+  const opts = { cwd: app, env, stdio: "inherit" }
+  command(compiler, [...args, "types", "--config", "bench.json"], { cwd: app, env })
+  execFileSync(compiler, [...args, "kv_demo.fetch", "--typed", "--config", "bench.json"], opts)
+  return { dir: app, tool, pins, wasm: hash(join(app, "build/worker.wasm")), host: hash(join(app, "build/entrypoint.mjs")) }
+}
+
+export function build(root, name, base, toolchain) {
+  const dir = join(root, name)
+  mkdirSync(dir)
+  if (name === "rust") {
+    for (const file of ["Cargo.toml", "Cargo.lock", "build.sh", "src"]) {
+      cpSync(join("bench/rust", file), join(dir, file), { recursive: true })
+    }
+    execFileSync("bash", ["build.sh"], {
+      cwd: dir, stdio: "inherit",
+      env: { ...runtimeEnv, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || join(root, "target") },
+    })
+    config(dir, "build/index.js")
+    return { dir, tool: command("rustc", ["--version"]), lock: hash(join(dir, "Cargo.lock")),
+      wasm: hash(join(dir, "build/index_bg.wasm")), host: hash(join(dir, "build/index.js")) }
+  }
+  if (name === "ts") {
+    copyFileSync("bench/typescript/worker.ts", join(dir, "worker.ts"))
+    config(dir, "worker.ts")
+    return { dir, host: hash(join(dir, "worker.ts")) }
+  }
+  return bloodBuild(dir, base, toolchain)
+}
+
+export function populate(root, dir) {
+  const entries = join(root, "values.json")
+  writeFileSync(entries, JSON.stringify(seed()))
+  command(wrangler, ["kv", "bulk", "put", entries, "--local", "--binding", "STORE",
+    "--config", "bench.json", "--persist-to", join(root, "seed")], { cwd: dir })
+  return hash(entries)
+}

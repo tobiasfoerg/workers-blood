@@ -1,0 +1,12 @@
+name: OpenCode documentation reviewer
+description: Review a validated prose diff with the official OpenCode CLI
+outputs:
+  approval:
+    description: Fingerprint and time of an explicit low-risk decision
+    value: ${{ steps.decision.outputs.approval }}
+runs:
+  using: composite
+  steps:
+    - id: decision
+      shell: sh
+      run: sh "$GITHUB_ACTION_PATH/review.sh"

@@ -39,7 +39,7 @@ No application-side provider or Cloudflare import is needed.
 
 `@derive(tracing.Instrumented)` generates a sibling in the function's
 namespace. Call `Instrumented_for_double(3)` to open a span. `double(3)`
-still calls the original directly. Blood 0.0.26 does not rewrite the
+still calls the original directly. Blood 0.0.28 does not rewrite the
 annotated function body. The wrapper captures the qualified function name
 only. It forwards read, `mut` and `move` parameters, return values, required
 services and failures. Supply all arguments explicitly, including defaults.

@@ -7,7 +7,7 @@ that connects it to the Workers runtime.
 
 ## Run locally
 
-Use Blood **0.0.26**, a Wasm linker (`wasm-ld`), pnpm **10.34.7** and
+Use Blood **0.0.28**, a Wasm linker (`wasm-ld`), pnpm **10.34.7** and
 Vite+ (`vp`). From the repository root:
 
 ```sh
@@ -25,6 +25,7 @@ use local resources and need no Cloudflare credentials.
 - [Basic responses](examples/basic/README.md) and [a caching proxy](examples/proxy/README.md).
 - [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker_build/README.md#generated-bindings).
 - [Portable Web APIs](pkg/web_sys/README.md) and [tracing](pkg/tracing/README.md).
+- [Local Strobe benchmarks](bench/README.md): compare Blood with workers-rs, TypeScript or a Git revision.
 
 See the SDK for [typed steps](worker/README.md#typed-steps),
 [limits](worker/README.md#sdk-limits) and [streaming](worker/README.md#streaming).
@@ -41,6 +42,14 @@ vp run build
 
 The tests cover the portable package. The build compiles all five Workers;
 use the example guides to exercise runtime bindings locally.
+
+## Commits
+
+Use [Conventional Commits](https://www.conventionalcommits.org/), for example
+`fix(r2): preserve the range length`. `pnpm install` sets up the Vite+
+`commit-msg` hook to run commitlint. If you already use a custom hooks
+directory, check `pnpm exec vp hooks status` and have your existing
+`commit-msg` hook run `pnpm exec commitlint --edit "$1"`.
 
 ## License
 
