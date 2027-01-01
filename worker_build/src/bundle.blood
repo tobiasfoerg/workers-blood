@@ -309,7 +309,7 @@ priv fn fetch_hooks(app: str, fetch: str) -> Vec<str>
         let name = line[at + 3..end]
         names.push(name.clone())
         if name == "$app.${fetch}_resume" {
-            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent", "worker.QueueEvent"] {
+            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent", "worker.QueueEvent", "worker.RpcEvent"] {
                 if line.contains(": $input,") { names.push(input.clone()) }
             }
         }
@@ -345,6 +345,9 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @durable" { emit = enabled.contains("durable") }
         else if line == "// @alarm" { emit = enabled.contains("alarm") }
         else if line == "// @sockets" { emit = enabled.contains("sockets") }
+        else if line == "// @rpc_client" { emit = enabled.contains("rpc_client") }
+        else if line == "// @rpc_server" { emit = enabled.contains("rpc_server") }
+        else if line == "// @rpc" { emit = enabled.contains("rpc_client") || enabled.contains("rpc_server") }
         else if line == "// @hibernation" { emit = enabled.contains("sockets") && enabled.contains("durable") }
         else if line == "// @events" { emit = events }
         else if line == "// @producers" { emit = producers }
@@ -443,6 +446,19 @@ Workspace {
         return 1
     }
     let selected = if m.valid { m } else { implicit }
+    let calls = rpc_client(selected)
+    let methods_rpc = rpc_server(selected)
+    if !methods_rpc.is_empty() && durable_class(selected) == "BloodRpc" {
+        std.sys.Stdio.eprintln("A Durable Object and the RPC entrypoint cannot both export BloodRpc")
+        return 1
+    }
+    let rpc = hooks.contains("worker.RpcEvent")
+    if rpc != !calls.is_empty() {
+        std.sys.Stdio.eprintln("Service RPC calls require rpc.json declarations and a worker.RpcEvent resume handler")
+        return 1
+    }
+    if rpc { enabled.push("rpc_client") }
+    if !methods_rpc.is_empty() { enabled.push("rpc_server") }
     let class_name = durable_class(selected)
     let durable = !class_name.is_empty()
     let alarm = hooks.contains("$app.${fetch}_object_alarm")
@@ -516,6 +532,7 @@ Workspace {
     if durable { symbols.push(", \"blood_object_id\", \"blood_object_save\", \"worker_object\", \"blood_object_storage\"") }
     if alarm { symbols.push(", \"blood_object_alarm\", \"worker_alarm\"") }
     if sockets { symbols.push(", \"worker_upgrade\", \"worker_socket\"") }
+    if !methods_rpc.is_empty() { symbols.push(", \"worker_rpc\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
     if !http && (has_body || streaming || select_body || auto_pull) {
         std.sys.Stdio.eprintln("HTTP body and stream callbacks require a Fetch handler")
@@ -703,7 +720,16 @@ Package {
                     pack_operation(json, worker.email_packet(move action, invocation), .None, mut length, mut init_length)
 """ } else { "missing_delivery(mut length, mut init_length, mut flags)" }
         let email_event = if email && producers { "if family == 249 { return .Email(worker.email_result(code)) }" } else { "" }
+        let rpc_step = if rpc { """
+                    flags = 250
+                    pack_operation(json, worker.rpc_packet(move action, invocation), .None, mut length, mut init_length)
+""" } else { """
+                    let error = worker.Response.new(.Text("RPC requires worker.RpcEvent"), web_api.ResponseInit { status: 500 }) ?? worker.Response.error()
+                    finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
+""" }
+        let decode_event = if rpc { "worker.rpc_result(code, info, family)" } else { "event(code, info, bytes, family, env, invocation)" }
         source.replace("RESUME_CALLBACK", "$app.${fetch}_resume").replace("EVENT_TYPE", event_type).replace("STREAM_STEP", stream_step)
+            .replace("RPC_STEP", rpc_step).replace("DECODE_EVENT", decode_event)
             .replace("EMAIL_STEP", email_step).replace("EMAIL_EVENT", email_event)
             .replace("QUEUE_STEP", queue_step).replace("QUEUE_EVENT", queue_event)
             .replace("KV_EVENT", kv_event).replace("KV_STEP", kv_step)
@@ -748,6 +774,14 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
 """ }
     let terminal = if has_resume { "finish_step(move step, invocation, false, mut length, mut init_length, mut flags)" }
         else { "if step is .Done { delivery_done(mut length, mut init_length, mut flags) } else { 0 }" }
+    if !methods_rpc.is_empty() {
+        let server = std.sys.Fs.read_text("$tools/rpc.blood.in") catch {
+            std.Malformed { .. } => fail std.sys.io(.Invalid, "rpc.blood.in"),
+            _ => ?,
+        }
+        template.push("\n")
+        template.push(server.replace("RPC_HANDLERS", rpc_handlers(selected)).replace("HANDLER_rpc_", "${fetch}_rpc_"))
+    }
     if sockets {
         let socket = std.sys.Fs.read_text("$tools/socket.blood.in") catch {
             std.Malformed { .. } => fail std.sys.io(.Invalid, "socket.blood.in"),
@@ -799,6 +833,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
         .replace("import module from \"./worker.wasm\"\n", "import module from \"./worker.wasm\";\n")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
+        .replace("/* RPC_CLIENT */", calls).replace("/* RPC_SERVER */", methods_rpc)
         .replace("/* SECRET_GUARDS */", secret_guards(selected))
         .replace("/* FETCHERS */", fetchers)
         .replace("/* QUEUES */", queues).replace("/* EVENTS */", exports)
