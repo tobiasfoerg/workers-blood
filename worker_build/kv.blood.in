@@ -11,17 +11,6 @@ priv fn kv_floor_seconds(now_ms: i64) -> i64 {
     if now_ms % 1000 < 0 { quotient - 1 } else { quotient }
 }
 
-priv fn kv_span(kind: str) -> str {
-    match kind {
-        "stream" | "get" | "getMany" => "worker.kv.get",
-        "streamWithMetadata" | "getWithMetadata" | "getManyWithMetadata" => "worker.kv.getWithMetadata",
-        "put" | "putJson" => "worker.kv.put",
-        "list" => "worker.kv.list",
-        "delete" => "worker.kv.delete",
-        _ => "worker.kv",
-    }
-}
-
 priv fn kv_valid_key(key: str) -> bool {
     if key.is_empty() || key == "." || key == ".." { return false }
     key.len <= 512
@@ -407,7 +396,6 @@ priv fn kv_packet(move op: NamespaceRequest, current: u64, now_ms: i64) -> (Nati
         }
         plan.call = "kv.list"
         plan.tag = "list"
-        plan.span = kv_span("list")
         plan.options = options.clone()
         return (move plan, .None)
     }
@@ -446,7 +434,6 @@ priv fn kv_packet(move op: NamespaceRequest, current: u64, now_ms: i64) -> (Nati
     if kind == "delete" {
         plan.call = "kv.delete"
         plan.tag = "delete"
-        plan.span = kv_span("delete")
         plan.key = key
         plan.options = "{}"
         return (move plan, .None)
@@ -533,7 +520,6 @@ priv fn kv_packet(move op: NamespaceRequest, current: u64, now_ms: i64) -> (Nati
         native_options.push("}")
         plan.call = "kv.put"
         plan.tag = kind.clone()
-        plan.span = kv_span(kind)
         plan.key = key
         plan.options = move native_options
         plan.mode = mode
@@ -585,7 +571,6 @@ priv fn kv_packet(move op: NamespaceRequest, current: u64, now_ms: i64) -> (Nati
         let meta = kind == "getManyWithMetadata"
         plan.call = if meta { "kv.getWithMetadata" } else { "kv.get" }
         plan.tag = if meta { "getManyWithMetadata:${type}" } else { "getMany:${type}" }
-        plan.span = kv_span(kind)
         plan.key = key
         plan.key_json = true
         plan.options = move native_options
@@ -605,7 +590,6 @@ priv fn kv_packet(move op: NamespaceRequest, current: u64, now_ms: i64) -> (Nati
         let format = if type == "json" { "json" } else if type == "arrayBuffer" { "bytes" } else { "text" }
         plan.tag = if meta { "getWithMetadata:${format}" } else { "get:${format}" }
     }
-    plan.span = kv_span(kind)
     plan.key = key
     plan.options = move native_options
     plan.live = live

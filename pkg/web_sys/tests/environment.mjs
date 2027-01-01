@@ -18,7 +18,10 @@ try {
   globalThis.console = { log: collect, info: collect, warn: collect, error: collect, debug: collect }
   const worker = (await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`)).default
   async function check(path, env, status, category) {
-    const reply = await worker.fetch(new Request(`https://test.invalid/${path}`), env, { waitUntil() {} })
+    const spans = []
+    const tracing = { enterSpan(name, run) { spans.push(name); return run() } }
+    const reply = await worker.fetch(new Request(`https://test.invalid/${path}`), env, { waitUntil() {}, tracing })
+    assert.deepEqual(spans, ["blood.handler"])
     assert.equal(reply.status, status, path)
     assert(await reply.text() === category, `Unexpected result: ${path}`)
   }
@@ -43,8 +46,8 @@ try {
     await check(path, bind("é".repeat(32769)), 413, "limit_exceeded")
     await check(path, bind(marker), 200, "redacted")
   }
-  assert(records.some(line => line.includes("worker.secret")))
   assert(!records.some(line => line.includes(marker)))
+  assert.deepEqual(records, [])
 } finally {
   globalThis.console = output
 }

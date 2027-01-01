@@ -407,4 +407,4 @@ The fixture supplies completed and failed host outcomes directly so it can
 exercise malformed JSON and the exact response-size boundary. Run the local
 D1 example for coverage of the actual Wrangler binding.
 
-For Worker logging and span collection, see [tracing](../tracing/README.md).
+For Worker logging and span collection, see [Worker observability](../../worker/README.md#observability).

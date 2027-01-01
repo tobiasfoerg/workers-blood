@@ -35,7 +35,7 @@ pub fn fetch(req: worker.Request) -> worker.Step<State> {
 }
 
 priv fn origin(state: State) -> worker.Step<State> needs { std.Log } {
-    std.Log.info("origin ${state.url}")
+    std.Log.info("proxy", [.Str("source", "origin")])
     let .Ok(request) = try worker.Request.new(state.url, worker.RequestInit { redirect: .Some(.Manual) }) else { return error(500, "Invalid origin") }
     .Fetch(move request, state.clone())
 }
@@ -44,7 +44,7 @@ pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context)
     match move event {
         .Cache(result) => match move result {
             .Hit(response) => {
-                std.Log.info("hit ${state.url}")
+                std.Log.info("proxy", [.Str("source", "cache")])
                 .Reply(move response)
             },
             .Miss => origin(state),

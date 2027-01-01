@@ -26,7 +26,7 @@ use local resources and need no Cloudflare credentials.
 - [Call a local Worker and serve static assets](examples/fetchers/README.md).
 - [Read typed variables, required secrets and Secrets Store bindings](examples/environment/README.md).
 - [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker_build/README.md#generated-bindings).
-- [Portable Web APIs](pkg/web_sys/README.md), [Fetch router](pkg/router/README.md) and [tracing](pkg/tracing/README.md).
+- [Portable Web APIs](pkg/web_sys/README.md), [Fetch router](pkg/router/README.md) and [Worker observability](worker/README.md#observability).
 - [Local Strobe benchmarks](bench/README.md): compare Blood with workers-rs, TypeScript or a Git revision.
 
 See the SDK for [typed steps](worker/README.md#typed-steps),

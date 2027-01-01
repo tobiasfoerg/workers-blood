@@ -178,7 +178,7 @@ const config :Workerd.Config = (
 try {
   const basic = join(root, "basic")
   cpSync("examples/basic/build", basic, { recursive: true })
-  for (const path of ["workspace.blood", "worker", "worker_build", "pkg/router", "pkg/tracing",
+  for (const path of ["workspace.blood", "worker", "worker_build", "pkg/router",
     "pkg/web_sys/package.blood", "pkg/web_sys/src", "examples/basic/package.blood"]) {
     cpSync(path, join(root, path), { recursive: true })
   }

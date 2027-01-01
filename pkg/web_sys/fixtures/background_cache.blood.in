@@ -62,7 +62,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
     }
 }
 
-pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context) -> worker.Step<State> {
+pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context) -> worker.Step<State> needs { std.Log } {
     match move event {
         .Cache(result) => match move result {
             .Hit(response) => .Reply(move response),
@@ -70,6 +70,9 @@ pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context)
                 let .Some(before) = state.before else { return reply(404) }
                 let .Ok(after) = try identity(ctx) else { return reply(500) }
                 if before.props != after.props || before.version != after.version { return reply(500) }
+                let span = std.Log.span("identity", [.Bool("versioned", after.version.is_some())])
+                std.Log.log(.Info, "cache", "resume", [.Uint("count", 1)], span.context())
+                span.end()
                 .Reply(worker.Response.ok(std.json.encode(after)))
             },
             _ => reply(502),

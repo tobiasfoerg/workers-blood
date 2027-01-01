@@ -7,7 +7,6 @@ pub struct NativePlan {
     binding: str = "",
     pub call: str = "",
     tag: str = "",
-    span: str = "",
     pub reject: u32 = 0,
     key: str = "",
     options: str = "{}",
@@ -48,7 +47,7 @@ priv struct NativeFacts {
 priv fn d1_packet(move op: D1Operation, current: u64) -> (NativePlan, Option<Vec<u8>>) {
     let D1Operation { target, kind, options, session_scoped, .. } = move op
     let plan = NativePlan {
-        binding: move target.name, span: "worker.d1",
+        binding: move target.name,
         tag: kind.clone(), payload_json: true,
     }
     if target.invocation != current || kind == "scope" { plan.reject = 15 }
@@ -101,10 +100,10 @@ pub fn native_secret(code: u32, bytes: [u8]) -> SecretResult {
 
 // A dynamic handle can name a family absent from the selected manifest.
 // Only existence and scope can be checked; no native method is emitted.
-priv fn unbound(target: BindingRef, current: u64, span: str) -> (NativePlan, Option<Vec<u8>>) {
+priv fn unbound(target: BindingRef, current: u64) -> (NativePlan, Option<Vec<u8>>) {
     let reject: u32 = if target.invocation != current { 15 }
         else if target.name.is_empty() || target.name.len > 256 { 8 } else { 0 }
-    (NativePlan { binding: target.name.clone(), span: span.clone(), reject }, .None)
+    (NativePlan { binding: target.name.clone(), reject }, .None)
 }
 
 pub fn storage_packet(move op: KvOperation, current: u64, now: i64) -> (u32, NativePlan, Option<Vec<u8>>, Vec<bool>) {
@@ -124,7 +123,7 @@ pub fn storage_packet(move op: KvOperation, current: u64, now: i64) -> (u32, Nat
             (224, move command, move bytes, move bound)
         },
         .Secret(target) => {
-            let (command, bytes) = unbound(target, current, "worker.secret")
+            let (command, bytes) = unbound(target, current)
             command.call = "secret.get"
             (240, move command, move bytes, [])
         },

@@ -143,7 +143,6 @@ priv fn r2_packet(move op: R2Operation, current: u64) -> (NativePlan, Option<Vec
     let stale = target.invocation != current
     let plan = NativePlan {
         binding: move target.name,
-        span: "worker.r2",
         tag: kind.clone(),
     }
     let mode: u32 = 0

@@ -27,7 +27,7 @@ const counts = {}
 let changed = 0
 
 function build() {
-  for (const path of ["workspace.blood", "worker", "worker_build", "pkg/router", "pkg/tracing",
+  for (const path of ["workspace.blood", "worker", "worker_build", "pkg/router",
     "pkg/web_sys/package.blood", "pkg/web_sys/src"]) {
     cpSync(path, join(root, path), { recursive: true })
   }

@@ -15,64 +15,40 @@ let relayAvailable = 8 * 1024 * 1024;
 const invocations = new Map();
 let nextInvocation = 1n;
 
-// Only synchronous Wasm calls enter this map. There is no current span
-// across an await; background tasks and pulls carry their own parent.
-function currentTrace() {
-  return invocations.size === 1 ? invocations.values().next().value.trace : undefined;
+// enterSpan calls back synchronously and returns the callback's promise. Keep
+// that promise authoritative even if instrumentation throws after entry.
+function instrument(ctx, name, call) {
+  if (!tracing) return call();
+  let result;
+  const run = () => result ??= call(); // All callers return promises.
+  try {
+    const wrapped = ctx.tracing?.enterSpan?.(name, run);
+    if (wrapped && wrapped !== result) Promise.resolve(wrapped).catch(() => {});
+  } catch { /* Missing or faulty platform instrumentation. */ }
+  return run();
 }
 
-// Scoped Blood spans cannot suspend. Retain only their names and timing
-// until end_span (or the current turn traps), never their fields.
-function logRecord(level, record) {
-  const trace = currentTrace();
-  if (trace && record.kind === "span_start") {
-    trace.open ??= new Map();
-    trace.open.set(record.span_id, {
-      start: Date.now(), level, name: record.name, trace_id: record.trace_id,
-      span_id: record.span_id, parent_id: record.parent_id,
-    });
-  } else if (record.kind === "span_end") {
-    const span = trace?.open?.get(record.span_id);
-    if (span) {
-      trace.open.delete(record.span_id);
-      level = span.level;
-      record.level = level === 0 ? "trace" : levels[level];
-      record.name = span.name;
-      record.duration_ms = Date.now() - span.start;
-    }
+function endSpan(span, failed) {
+  if (!span) return;
+  if (failed) {
+    try { span.setStatus({ code: "error" }); } catch {}
   }
-  console[levels[level]](record);
+  try { span.end(); } catch {}
 }
 
-function openTrace(parent, name, native, manual = false) {
+// A response stream may finish after the handler returns. Closing it and
+// handling an error during construction can reach the same terminal path.
+function streamSpan(ctx) {
   if (!tracing) return;
-  const tree = parent?.tree ?? { id: crypto.getRandomValues(new BigUint64Array(1))[0] || 1n, next: 1n };
-  const id = tree.next++;
-  const record = {
-    name, level: "info", trace_id: tree.id.toString(16).padStart(32, "0"),
-    span_id: id.toString(16).padStart(16, "0"),
-    parent_id: parent?.id.toString(16).padStart(16, "0") ?? null,
-  };
-  const start = Date.now();
-  native?.setAttribute("blood.trace_id", record.trace_id);
-  console.info({ kind: "span_start", ...record });
-  let closed = false;
-  return { tree, id, end(status) {
-    if (closed) return;
-    closed = true;
-    if (manual) {
-      native?.setAttribute("blood.outcome", status);
-      native?.end();
-    }
-    console.info({ kind: "span_end", ...record, status, duration_ms: Date.now() - start });
-  } };
-}
-
-// Only callback-scoped work can establish an active platform parent. The
-// runtime already instruments fetch/cache operations. Portable child spans
-// keep their explicit parents in the structured log instead of being flattened.
-function withNative(api, name, call) {
-  return typeof api?.enterSpan === "function" ? api.enterSpan(name, call) : call();
+  try {
+    let span = ctx.tracing?.startSpan?.("blood.stream");
+    if (span) return { end(status) {
+      const current = span;
+      span = undefined;
+      try { current?.setAttribute("blood.outcome", status); } catch {}
+      endSpan(current, status === "error");
+    } };
+  } catch {}
 }
 
 // A Wasm trap can interrupt allocator/stack bookkeeping. Keep every pending
@@ -82,26 +58,54 @@ let retired = false;
 const wasm = new WebAssembly.Instance(module, {
   env: {
     /* METHODS */
-// @storage
-    blood_native_finish(id, failed) {
-      const scope = invocations.get(id);
-      scope.nativeTrace?.end(failed ? "error" : "ok");
-      scope.nativeTrace = undefined;
+    blood_log_record(level, ptr, length) {
+      try {
+        const bytes = new Uint8Array(wasm.memory.buffer, ptr >>> 0, length >>> 0);
+        console[levels[level]](JSON.parse(decoder.decode(bytes)));
+      } catch {}
     },
-// @end
-    blood_trace_id() { return currentTrace()?.tree.id ?? 0n; },
-    blood_parent_id() { return currentTrace()?.id ?? 0n; },
-    blood_span_id() {
-      const span = currentTrace();
-      return span ? span.tree.next++ : 0n;
+    blood_span_start(ptr, length, fields, size, ids, capacity) {
+      if (capacity !== 24 || invocations.size !== 1 || length > 64 || size > 16384) return 0;
+      const scope = invocations.values().next().value;
+      let span;
+      try {
+        const name = decoder.decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, length));
+        span = scope.ctx?.tracing?.startSpan?.(name);
+        if (!span) return 0;
+        const { traceId, spanId } = span.spanContext();
+        if (typeof traceId !== "string" || typeof spanId !== "string" ||
+            !/^[0-9a-f]{32}$/.test(traceId) || !/^[0-9a-f]{16}$/.test(spanId) ||
+            /^0+$/.test(traceId) || /^0+$/.test(spanId)) return 0;
+        const id = BigInt("0x" + spanId);
+        const out = new DataView(wasm.memory.buffer, ids >>> 0, capacity);
+        out.setBigUint64(0, BigInt("0x" + traceId.slice(0, 16)), true);
+        out.setBigUint64(8, BigInt("0x" + traceId.slice(16)), true);
+        out.setBigUint64(16, id, true);
+        const spans = scope.spans ??= new Map();
+        if (spans.size >= 16 || spans.has(id)) return 0;
+        if (size) span.setAttributes(JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer, fields >>> 0, size))));
+        spans.set(id, span);
+        span = undefined;
+        return 1;
+      } catch { return 0; }
+      finally { endSpan(span, false); }
     },
-    blood_trace_record(level, ptr, length) {
-      const bytes = new Uint8Array(wasm.memory.buffer, ptr >>> 0, length >>> 0);
-      logRecord(level, JSON.parse(decoder.decode(bytes)));
+    blood_span_end(raw, failed, fields, size) {
+      const spans = invocations.size === 1 && invocations.values().next().value.spans;
+      const id = BigInt.asUintN(64, raw);
+      const span = spans && spans.get(id);
+      if (!span) return;
+      spans.delete(id);
+      try {
+        if (size && size <= 16384) span.setAttributes(JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer, fields >>> 0, size))));
+      } catch {}
+      endSpan(span, failed);
     },
     blood_console_write(level, ptr, length) {
-      const message = new Uint8Array(wasm.memory.buffer, ptr >>> 0, length >>> 0);
-      console[levels[level]](decoder.decode(message));
+      try {
+        const message = new Uint8Array(wasm.memory.buffer, ptr >>> 0, length >>> 0);
+        console[levels[level]](decoder.decode(message));
+      } catch {}
     },
     blood_pass_through(id) {
       const scope = invocations.get(id);
@@ -194,9 +198,8 @@ const wasm = new WebAssembly.Instance(module, {
       if (!wasm.worker_wait_until) return 1;
       if (current.tasks >= 16 || (length >>> 0) > 65536 || (delay >>> 0) > 30000) return 2;
       const payload = new Uint8Array(wasm.memory.buffer, ptr >>> 0, length >>> 0).slice();
-      const { trace } = current;
-      current.ctx.waitUntil(withNative(tracing && current.ctx.tracing, "blood.wait_until",
-        native => runBackground(payload, delay, trace, native)));
+      current.ctx.waitUntil(instrument(current.ctx, "blood.wait_until",
+        () => runBackground(payload, delay, current.ctx)));
       current.tasks++;
       return 0;
     },
@@ -226,22 +229,15 @@ function allocate(size) {
 const empty = new Uint8Array();
 
 // Only owned JSON crosses the timer boundary. Re-enter Wasm on a fresh stack.
-async function runBackground(payload, delay, parent, native) {
-  const trace = openTrace(parent, "worker.wait_until", native);
+async function runBackground(payload, delay, ctx) {
+  await scheduler.wait(delay);
+  const ptr = allocate(payload.length);
   try {
-    await scheduler.wait(delay);
-    const ptr = allocate(payload.length);
-    try {
-      new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
-      const ok = inScope(0n, { trace }, () => callWasm(wasm.worker_wait_until, ptr, payload.length));
-      if (!ok) throw new Error("Invalid background payload");
-    } finally {
-      if (!retired) callWasm(wasm.blood_free, ptr, payload.length);
-    }
-    trace?.end("ok");
-  } catch (error) {
-    trace?.end("error");
-    throw error;
+    new Uint8Array(wasm.memory.buffer, ptr, payload.length).set(payload);
+    const ok = inScope(0n, { ctx }, () => callWasm(wasm.worker_wait_until, ptr, payload.length));
+    if (!ok) throw new Error("Invalid background payload");
+  } finally {
+    if (!retired) callWasm(wasm.blood_free, ptr, payload.length);
   }
 }
 
@@ -402,7 +398,7 @@ function liveBody(request, flags, state, trace, responseScope, source = request.
     if (done) terminal = true;
     let result;
     try {
-      result = inScope(0n, { trace }, () => exchange(state, chunk, empty, (a, b, _, out) =>
+      result = inScope(0n, { ctx: responseScope?.ctx ?? uploadScope?.ctx }, () => exchange(state, chunk, empty, (a, b, _, out) =>
         wasm.worker_pull(a, state.length, b, chunk.length, done, cancelled, out, out + 4)));
       if (!result) throw new TypeError("Blood stream pull failed");
     } catch (error) {
@@ -609,7 +605,7 @@ function uploadBody(scope, request, mode, state, length, requireLength = false, 
     stop.abort();
   };
   const body = native ? input : liveBody({ signal: stop.signal, method: request.method }, mode, state,
-    openTrace(scope.trace, "worker.upload"), undefined, input);
+    undefined, undefined, input);
   return fixedBody(scope, body, length, stop.signal);
 }
 
@@ -818,10 +814,10 @@ function inScope(id, scope, call) {
     if (error instanceof WebAssembly.RuntimeError) retired = true;
     throw error;
   } finally {
-    if (scope.trace?.open?.size) {
-      for (const { trace_id, span_id, parent_id } of scope.trace.open.values()) {
-        logRecord(2, { kind: "span_end", trace_id, span_id, parent_id, status: "error" });
-      }
+    // A trap can skip Blood defer. Scoped std.Log spans never cross a wait.
+    if (scope.spans?.size) {
+      for (const span of scope.spans.values()) endSpan(span, true);
+      scope.spans.clear();
     }
     invocations.delete(id);
   }
@@ -1277,15 +1273,9 @@ async function settleRetiredStreams(scope) {
 
 function makeReaderStream(scope, request, flags, state, source, upload, inputNode = null) {
   const node = pressureNode();
-  const trace = flags & 8 ? openTrace(scope.trace, "worker.reader.stream") : undefined;
-  try {
-    const stream = liveBody(request, flags, state, trace, undefined, source, upload,
-      { input: inputNode, output: node });
-    return { stream, node, inputNode };
-  } catch (error) {
-    trace?.end("error");
-    throw error;
-  }
+  const stream = liveBody(request, flags, state, undefined, undefined, source, upload,
+    { input: inputNode, output: node });
+  return { stream, node, inputNode };
 }
 
 function readerSlot(created) {
@@ -1449,31 +1439,15 @@ function closeStreams(scope) {
 // @end
 // @steps
 async function operation(scope, op, bytes, request, family) {
-  const stream = family === stepFlag.stream;
-  const fetching = family === stepFlag.fetch;
-  const name = op.span || (stream ? "worker.reader" : fetching ? "worker.fetch" : "worker.cache");
-  const trace = openTrace(scope.trace, name);
-  try {
-    let result;
-    switch (family) {
+  switch (family) {
 // @readers
-      case stepFlag.stream: result = await streamOperation(scope, op, bytes, request); break;
+    case stepFlag.stream: return streamOperation(scope, op, bytes, request);
 // @steps
-      case stepFlag.fetch: result = await outbound(op, bytes, scope, request); break;
-      case stepFlag.cache: result = await cacheOperation(op, bytes, scope, request); break;
+    case stepFlag.fetch: return outbound(op, bytes, scope, request);
+    case stepFlag.cache: return cacheOperation(op, bytes, scope, request);
 // @storage
-      default:
-        scope.nativeTrace = trace;
-        return await nativeExchange(scope, op, bytes, request);
+    default: return nativeExchange(scope, op, bytes, request);
 // @steps
-    }
-    const failed = stream ? result.code >= 7 && result.code !== 11 :
-      result.code >= cacheCode.used;
-    trace?.end(result.code === cacheCode.aborted ? "cancelled" : failed ? "error" : "ok");
-    return result;
-  } catch (error) {
-    trace?.end("error");
-    throw error;
   }
 }
 
@@ -1497,7 +1471,6 @@ async function runSteps(reply, invocation, request, scope, metadata) {
           extra: encoder.encode('{"status":500}') };
       }
       if (!admission) await operation(scope, op, reply.body, request, stepFlag.cache);
-      else if (tracing) openTrace(scope.trace, "worker.cache").end("skipped");
       return { flags: 0, body: headOnly ? null : reply.body, extra: encoder.encode(JSON.stringify(op.response)) };
     }
     if (family === stepFlag.stream) reads++;
@@ -1524,18 +1497,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
 return {
   get retired() { return retired; },
   async fetch(request, env, ctx) {
-    if (!tracing) return handle(request, env, ctx);
-    return withNative(ctx.tracing, "blood.handler", async native => {
-      const trace = openTrace(null, "worker.invocation", native);
-      try {
-        const response = await handle(request, env, ctx, trace);
-        trace.end(response.status >= 500 || !response.status ? "error" : "ok");
-        return response;
-      } catch (error) {
-        trace.end(request.signal?.aborted ? "cancelled" : "error");
-        throw error;
-      }
-    });
+    return instrument(ctx, "blood.handler", () => handle(request, env, ctx));
   },
 };
 
@@ -1553,7 +1515,7 @@ function releaseSources(scope) {
   if (!retired) for (const id of scope.controllers) callWasm(wasm.worker_release_controller, id);
 }
 
-async function handle(request, env, ctx, trace) {
+async function handle(request, env, ctx) {
     const head = encoder.encode(JSON.stringify({
       method: request.method, url: request.url, headers: [...request.headers],
       has_body: request.body !== null, redirect: request.redirect,
@@ -1565,7 +1527,7 @@ async function handle(request, env, ctx, trace) {
       return new Response("Request metadata exceeds 128 KiB", { status: 431 });
     }
     const invocation = nextInvocation++;
-    const scope = { id: invocation, env, ctx, trace, signal: request.signal, tasks: 0,
+    const scope = { id: invocation, env, ctx, signal: request.signal, tasks: 0,
       streams: [], controllers: [], timers: new Map(), transfers: new Set(), downloads: new Map(), nextSource: 1,
       pendingBody: request.body !== null };
     let stream, streamTrace;
@@ -1589,16 +1551,7 @@ async function handle(request, env, ctx, trace) {
       let reply = live || !request.body ? begin(empty) : await bufferRequest(request, scope, bodyLimit, begin);
 // @body
       if (reply?.flags === bodyFlag.buffer || reply?.flags === bodyFlag.read) {
-        scope.trace = openTrace(trace, reply.flags === bodyFlag.buffer ? "worker.buffer" : "worker.read");
-        try {
-          reply = await runBody(reply, invocation, request, scope, metadata, head, cf);
-          scope.trace?.end(reply instanceof Response || !reply ? "error" : "ok");
-        } catch (error) {
-          scope.trace?.end(request.signal?.aborted ? "cancelled" : "error");
-          throw error;
-        } finally {
-          scope.trace = trace;
-        }
+        reply = await runBody(reply, invocation, request, scope, metadata, head, cf);
       }
 // @end
       if (reply instanceof Response) return reply;
@@ -1609,8 +1562,7 @@ async function handle(request, env, ctx, trace) {
       const init = JSON.parse(decoder.decode(reply.extra));
       if (!reply.flags) return new Response(reply.body, init);
       if ((reply.flags & 8) && !HAS_PULL) throw new TypeError("Missing Blood pull function for response stream");
-      const native = tracing ? ctx.tracing?.startSpan?.("blood.stream") : undefined;
-      streamTrace = openTrace(trace, "worker.stream", native, true);
+      streamTrace = streamSpan(ctx);
 // @objects
       const id = reply.flags >>> 8;
       const source = id !== 0 && id === scope.r2Source ? scope.downloads.get(id) : undefined;
@@ -1687,7 +1639,6 @@ async function handle(request, env, ctx, trace) {
         }
       } finally {
 // @readers
-        scope.nativeTrace?.end("error");
         closeStreams(scope);
 // @end
 // @objects
