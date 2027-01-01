@@ -21,6 +21,62 @@ priv extern service Lifecycle {
     fn env_read(id: u64, name: [u8], kind: u32, mut out: [u8]) -> i32 = "blood_env_read"
 }
 
+// @durable
+priv extern service ObjectHost {
+    fn resolve(invocation: u64, name: [u8], kind: u32, value: [u8], mut out: [u8]) -> i32 = "blood_object_id"
+    fn save(invocation: u64, state: [u8]) -> bool = "blood_object_save"
+}
+
+priv layer RuntimeObjects: worker.DurableObjects needs { ObjectHost } {
+    fn resolve(ns: worker.DurableObjectNamespace, source: worker.ObjectIdSource, value: str) -> str
+        fails { worker.DurableObjectError } {
+        let (invocation, name) = worker.object_target(ns)
+        if name.is_empty() || name.len > 256 { fail .MissingBinding }
+        let kind: u32 = match source {
+            .Named => {
+                if value.is_empty() || value.len > 2048 { fail .InvalidName }
+                0
+            },
+            .Unique => 1,
+            .Serialized => {
+                if value.len != 64 { fail .InvalidId }
+                2
+            },
+        }
+        let bytes = Vec.zeroed_u8(64)
+        match ObjectHost.resolve(invocation, name, kind, value, mut bytes) {
+            64 => std.text.from_utf8(bytes) catch { _ => fail .Unavailable },
+            -1 => fail .MissingBinding,
+            -2 => fail .InvalidId,
+            _ => fail .Unavailable,
+        }
+    }
+}
+
+// The host supplies the state of this object only, at the synchronous turn
+// boundary. A failed turn never replaces the last committed snapshot.
+@export("worker_object")
+pub fn object_fetch(head: [u8], bytes: [u8], cf: [u8], previous: [u8], raw_id: [u8], invocation: u64,
+    mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
+    let .Ok(id) = try std.text.from_utf8_slice(raw_id) else { return 0 }
+    let input = provide { TimerHost, RuntimeTimer } { web_api.incoming(head, bytes, 0) }
+    let .Some(request) = move input else { return 0 }
+    let req = worker.Request { inner: move request, cf: worker.Cf.from_json(cf) }
+    provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer } {
+        let state = if previous.len == 0 { OBJECT_CALLBACK_init(id) } else {
+            let .Ok(decoded) = try std.json.decode_bytes<APP.ObjectState>(previous) else { return 0 }
+            move decoded
+        }
+        let response = worker.with_invocation<worker.Response>(invocation, b"{}", .None) { env, ctx =>
+            OBJECT_CALLBACK(req, env, ctx, id, mut state)
+        }
+        let snapshot = std.json.encode(state)
+        if snapshot.len > 65536 || !ObjectHost.save(invocation, snapshot) { return 0 }
+        finish_response(move response, invocation, req.inner.method == "HEAD", mut length, mut init_length, mut flags)
+    }
+}
+// @end
+
 priv layer RuntimeDelivery: worker.Delivery needs { Lifecycle } {
     fn decide(ctx: worker.Context, decision: worker.Decision, delay: Option<u32>) fails { worker.DeliveryError } {
         let seconds: i32 = match delay {

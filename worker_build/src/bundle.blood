@@ -224,7 +224,7 @@ priv fn leb(mut reader: std.bytes.Reader) -> Option<u64> {
     .None
 }
 
-priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>) -> bool {
+priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>, durable: bool) -> bool {
     let reader = std.bytes.Reader.new(bytes)
     if reader.u32_le() != .Some(0x6d736100) || reader.u32_le() != .Some(1) { return false }
     let seen = false
@@ -260,6 +260,10 @@ priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>) -> bool {
             "blood_now_ms", "blood_abort_schedule", "blood_request_id", "blood_watch_request", "blood_retain_controller",
             "blood_delivery", "blood_email_reject"]
         for port in ports { allowed.push(port.clone()) }
+        if durable {
+            allowed.push("blood_object_id")
+            allowed.push("blood_object_save")
+        }
         if traced {
             for name in ["blood_log_record", "blood_span_start", "blood_span_end"] {
                 allowed.push(name.clone())
@@ -326,7 +330,8 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
     producers: bool = false, enabled: Vec<str> = []) -> str {
     let out = ""
     let emit = true
-    for line in source.lines() {
+    for raw in source.lines() {
+        let line = raw.trim()
         if line == "// @storage" { emit = resources }
         else if line == "// @values" { emit = kv }
         else if line == "// @objects" { emit = buckets }
@@ -335,6 +340,7 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @steps" { emit = steps }
         else if line == "// @body" { emit = body }
         else if line == "// @http" { emit = http }
+        else if line == "// @durable" { emit = enabled.contains("durable") }
         else if line == "// @events" { emit = events }
         else if line == "// @producers" { emit = producers }
         else if line == "// @consumer" { emit = enabled.contains("queue") }
@@ -345,7 +351,7 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @tail_stream" { emit = enabled.contains("tail_stream") }
         else if line == "// @test" { emit = enabled.contains("test") }
         else if line == "// @end" { emit = true }
-        else if emit { out.push("$line\n") }
+        else if emit { out.push("$raw\n") }
     }
     out
 }
@@ -432,6 +438,18 @@ Workspace {
         return 1
     }
     let selected = if m.valid { m } else { implicit }
+    let class_name = durable_class(selected)
+    let durable = !class_name.is_empty()
+    if durable {
+        if !http || !has_resume || !hooks.contains("$app.${fetch}_object") || !hooks.contains("$app.${fetch}_object_init") {
+            std.sys.Stdio.eprintln("A local Durable Object requires $fetch, ${fetch}_resume, ${fetch}_object_init and ${fetch}_object")
+            return 1
+        }
+        enabled.push("durable")
+    } else if hooks.contains("$app.${fetch}_object") || hooks.contains("$app.${fetch}_object_init") {
+        std.sys.Stdio.eprintln("Object callbacks require a local durable_objects binding")
+        return 1
+    }
     let queues = if producers { selectors(selected, "queue") } else { "" }
     let kv = if resources { selectors(selected, "kv_namespaces") } else { "" }
     let buckets = if r2 { selectors(selected, "r2_buckets") } else { "" }
@@ -439,6 +457,7 @@ Workspace {
     let stores = if secrets { selectors(selected, "secret") } else { "" }
     let fetchers = if has_resume { selectors(selected, "service") } else { "" }
     if has_resume { fetchers.push(selectors(selected, "assets")) }
+    if durable { fetchers.push(selectors(selected, "durable")) }
     let ports: Vec<str> = []
     let imports = ""
     let handoff = ""
@@ -474,6 +493,7 @@ Workspace {
     let port_provider = if imports.is_empty() { "" } else { "NativePort, " }
     let symbols = ""
     for port in ports { symbols.push(", \"$port\"") }
+    if durable { symbols.push(", \"blood_object_id\", \"blood_object_save\", \"worker_object\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
     if !http && (has_body || streaming || select_body || auto_pull) {
         std.sys.Stdio.eprintln("HTTP body and stream callbacks require a Fetch handler")
@@ -493,13 +513,17 @@ namespace worker
 pub fn invocation_id(ctx: Context) -> u64 { ctx.env.invocation }
 pub fn env_id(env: Env) -> u64 { env.invocation }
 
-pub fn bound_request(move op: BoundFetch, current: u64) -> (Request, str, str) {
-    let BoundFetch { family, target, request } = move op
-    let kind = match family { .Service => "service", .Assets => "assets" }
+pub fn object_target(ns: DurableObjectNamespace) -> (u64, str) {
+    (ns.target.invocation, ns.target.name.clone())
+}
+
+pub fn bound_request(move op: BoundFetch, current: u64) -> (Request, str, str, str) {
+    let BoundFetch { family, target, request, object_id } = move op
+    let kind = match family { .Service => "service", .Assets => "assets", .Durable => "durable" }
     if target.invocation != current || target.name.is_empty() || target.name.len > 256 {
-        return (move request, kind, "")
+        return (move request, kind, "", "")
     }
-    (move request, kind, move target.name)
+    (move request, kind, move target.name, move object_id)
 }
 
 pub fn with_invocation<T>(invocation: u64, props: [u8], version: Option<[u8]>, call: |Env, Context| -> T from { call }) -> T {
@@ -696,7 +720,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
 """ }
     let terminal = if has_resume { "finish_step(move step, invocation, false, mut length, mut init_length, mut flags)" }
         else { "if step is .Done { delivery_done(mut length, mut init_length, mut flags) } else { 0 }" }
-    let entry = select_sections(template, false, false, false, false, false, false, http)
+    let entry = select_sections(template, false, false, false, false, false, false, http, events, producers, enabled)
         .replace("EVENT_HANDLERS", handlers.replace("FINISH_DELIVERY", terminal))
         .replace("PULL_BODY", step).replace("BODY_SELECTOR", selector).replace("BACKGROUND_HANDLER", background)
     entry = entry.replace("CACHE_HANDLER", "$cache\n$continuation\n$body").replace("FINISH_FETCH", finish).replace("OUTPUT_TYPE", output_type)
@@ -713,6 +737,8 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     let lifecycle = if email { "Lifecycle, RuntimeDelivery, EmailHost, RuntimeEmail, RuntimeContext" }
         else if events { "Lifecycle, RuntimeDelivery, RuntimeContext" } else { "Lifecycle, RuntimeContext" }
     entry = entry.replace("ABORT_LAYER", abort).replace("CONSOLE_LAYER", subscriber)
+        .replace("OBJECT_CALLBACK", "$app.${fetch}_object")
+        .replace("RuntimeEnv, TimerHost", if durable { "RuntimeEnv, ObjectHost, RuntimeObjects, TimerHost" } else { "RuntimeEnv, TimerHost" })
         .replace("Lifecycle, RuntimeContext", lifecycle)
         .replace("STORAGE_PROVIDER", if resources { ", CachePort, ${port_provider}RuntimeStorage" } else if has_resume { ", CachePort" } else { "" })
         .replace("STORAGE_EFFECT", if resources { ", Storage" } else { "" })
@@ -721,7 +747,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     std.sys.write_text("$stage/entry/entry.blood", entry.replace("APP.", "$app.").replace("Fetch_for_HANDLER", "Fetch_for_$fetch"))?
     let code = compile(stage, "$stage/worker.wasm")?
     if code != 0 { return code }
-    if !allowed_imports(std.sys.Fs.read("$stage/worker.wasm")?, traced, ports) {
+    if !allowed_imports(std.sys.Fs.read("$stage/worker.wasm")?, traced, ports, durable) {
         std.sys.Stdio.eprintln("Invalid Wasm or unexpected Worker host import")
         return 1
     }
@@ -733,11 +759,13 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(),
         has_resume, has_body, http, events, producers, enabled)
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
+        .replace("import module from \"./worker.wasm\"\n", "import module from \"./worker.wasm\";\n")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
         .replace("/* SECRET_GUARDS */", secret_guards(selected))
         .replace("/* FETCHERS */", fetchers)
         .replace("/* QUEUES */", queues).replace("/* EVENTS */", exports)
-        .replace("/* BINDINGS */", "$kv$buckets$databases$stores"))?
+        .replace("/* BINDINGS */", "$kv$buckets$databases$stores")
+        .replace("/* OBJECT_EXPORT */", if durable { "export { BloodObject as $class_name };" } else { "" }))?
     std.sys.Fs.rename("$stage/worker.wasm", "$output/worker.wasm")?
     std.sys.Fs.rename("$stage/entrypoint.mjs", "$output/entrypoint.mjs")?
     std.sys.Stdio.write_out("Built build/worker.wasm and build/entrypoint.mjs\n")?

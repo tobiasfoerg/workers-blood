@@ -3,6 +3,7 @@ priv struct Outbound {
     kind: str,
     family: str,
     binding: str,
+    object_id: str,
     method: str,
     url: str,
     headers: Vec<Vec<str>>,
@@ -15,7 +16,7 @@ priv struct Outbound {
     follows_request: bool,
 }
 
-priv fn outbound(move request: worker.Request, move family: str, move binding: str, state: [u8], invocation: u64,
+priv fn outbound(move request: worker.Request, move family: str, move binding: str, move object_id: str, state: [u8], invocation: u64,
     mut length: u32, mut init_length: u32) -> u64 {
     // All Fetch targets share this path. Reject before transferring the body.
     if !request.inner.integrity.is_empty() {
@@ -43,7 +44,7 @@ priv fn outbound(move request: worker.Request, move family: str, move binding: s
         else { "fetch" }
     let command = std.json.encode(Outbound { kind: kind.clone(), family: move family, binding: move binding, method: move method, url: move url,
         headers: move headers, redirect: match redirect { .Follow => "follow", .Manual => "manual", .Error => "error" },
-        cache, mode, exact_length, stream_response,
+        cache, mode, exact_length, stream_response, object_id: move object_id,
         timer_ids: move timer_ids, follows_request })
     let payload: Option<Vec<u8>> = if kind == "fetch" { move bytes } else { .None }
     pack_operation(state, command, move payload, mut length, mut init_length)
@@ -170,12 +171,12 @@ priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_onl
                 },
                 .Fetch(request) => {
                     flags = 64
-                    outbound(move request, "", "", json, invocation, mut length, mut init_length)
+                    outbound(move request, "", "", "", json, invocation, mut length, mut init_length)
                 },
                 .BoundFetch(action) => {
                     flags = 64
-                    let (request, family, binding) = worker.bound_request(move action, invocation)
-                    outbound(move request, move family, move binding, json, invocation, mut length, mut init_length)
+                    let (request, family, binding, object_id) = worker.bound_request(move action, invocation)
+                    outbound(move request, move family, move binding, move object_id, json, invocation, mut length, mut init_length)
                 },
             }
         },

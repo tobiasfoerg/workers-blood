@@ -120,19 +120,19 @@ jobs:
           node pkg/web_sys/tests/deltick-smoke.mjs
       - name: Check generated bindings
         run: |
-          for app in d1 environment events fetchers kv r2; do
+          for app in d1 environment events fetchers kv objects r2; do
             (cd "examples/$app" && blood run worker_build -- types --check --strict)
           done
       - name: Build all example Workers
         run: |
           pnpm exec vp run build
-          for app in basic d1 environment events fetchers kv proxy r2; do
+          for app in basic d1 environment events fetchers kv objects proxy r2; do
             test -s "examples/$app/build/entrypoint.mjs"
             test -s "examples/$app/build/worker.wasm"
           done
       - name: Exercise generated adapters and local workerd
         run: |
-          for suite in benchmark-report adapter-retirement environment background-cache fetchers events email tail events-workerd; do
+          for suite in benchmark-report adapter-retirement environment background-cache fetchers objects events email tail events-workerd; do
             echo "Running $suite"
             args=(--unhandled-rejections=strict)
             if [[ "$suite" == benchmark-report ]]; then

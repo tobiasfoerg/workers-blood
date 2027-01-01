@@ -65,14 +65,14 @@ Choose the narrowest event type that covers the handler. Each row includes
 the operations above it. The [builder](../worker_build/README.md) uses the
 resume signature to select host calls.
 
-| Resume parameter | Additional steps | Example |
-|---|---|---|
-| `worker.Event` | `.Fetch`, `.Cache` | [Proxy](../examples/proxy/README.md) |
-| `worker.ResourceEvent` | `.Kv`, `.Stream` | [KV](../examples/kv/README.md) |
-| `worker.R2Event` | `.R2` | [R2](../examples/r2/README.md) |
-| `worker.D1Event` | `.D1` | [D1](../examples/d1/README.md) |
-| `worker.SecretEvent` | Secrets Store `get` | [Environment](../examples/environment/README.md) |
-| `worker.QueueEvent` | `.Queue`, `.Email` | [Events](../examples/events/README.md) |
+| Resume parameter       | Additional steps    | Example                                          |
+| ---------------------- | ------------------- | ------------------------------------------------ |
+| `worker.Event`         | `.Fetch`, `.Cache`  | [Proxy](../examples/proxy/README.md)             |
+| `worker.ResourceEvent` | `.Kv`, `.Stream`    | [KV](../examples/kv/README.md)                   |
+| `worker.R2Event`       | `.R2`               | [R2](../examples/r2/README.md)                   |
+| `worker.D1Event`       | `.D1`               | [D1](../examples/d1/README.md)                   |
+| `worker.SecretEvent`   | Secrets Store `get` | [Environment](../examples/environment/README.md) |
+| `worker.QueueEvent`    | `.Queue`, `.Email`  | [Events](../examples/events/README.md)           |
 
 For [non-HTTP callbacks](EVENTS.md) return `.Done` or `.Fail` after the last
 operation. The same module can serve Fetch and receive other events.
@@ -87,14 +87,14 @@ in `fetch_resume` alongside other events. Use typed JSON state within the same
 
 ### SDK limits
 
-| Boundary | Limit and consequence |
-|---|---|
-| Fetch, Cache and storage combined | 16 operations per invocation. Reply on the limit error; another attempt fails. |
-| Typed continuation state | 64 KiB encoded per turn. Oversize state cannot resume (500). |
-| Buffered bodies | 4 MiB each. Oversize incoming uploads return 413; oversize buffered replies on typed resume/body paths return 500. |
-| Incoming buffer reservations | 16 MiB shared per runtime instance; exhaustion returns 503. |
-| Typed HTTP metadata | 128 KiB for the incoming head plus `cf` (431), each command and buffered response metadata. |
-| Storage | 4 MiB per buffered payload or encoded result. JSON escaping, arrays of BLOB bytes and metadata count. |
+| Boundary                          | Limit and consequence                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Fetch, Cache and storage combined | 16 operations per invocation. Reply on the limit error; another attempt fails.                                     |
+| Typed continuation state          | 64 KiB encoded per turn. Oversize state cannot resume (500).                                                       |
+| Buffered bodies                   | 4 MiB each. Oversize incoming uploads return 413; oversize buffered replies on typed resume/body paths return 500. |
+| Incoming buffer reservations      | 16 MiB shared per runtime instance; exhaustion returns 503.                                                        |
+| Typed HTTP metadata               | 128 KiB for the incoming head plus `cf` (431), each command and buffered response metadata.                        |
+| Storage                           | 4 MiB per buffered payload or encoded result. JSON escaping, arrays of BLOB bytes and metadata count.              |
 
 Ordinary buffered uploads and `BodyPlan.Buffer` release their staging buffers
 after synchronous handoff, on early exit, or when the host signals abort.
@@ -276,6 +276,22 @@ stale scope and limit failures are distinct. Native rejection, including a
 missing value inside the store, yields `.Unavailable` without diagnostic text.
 There is no store enumeration, mutation, or cancellation API. See the
 [local redaction checks](../examples/environment/README.md).
+
+### Durable Object namespaces
+
+The [counter example](../examples/objects/README.md) calls a local object through
+`env.COUNTERS()`. Name resolution, unique ID generation and parsing a saved ID
+require `worker.DurableObjects`. The SDK accepts nonempty names up to 2,048
+UTF-8 bytes. `id_from_string` checks 64 hexadecimal digits, then asks the
+runtime to validate the ID against that namespace. Treat the ID as opaque.
+Use `id.to_string()` to carry it across a wait. Reacquire the namespace on
+resume and parse the saved string again.
+
+`namespace_handle.get(id)` rejects IDs from another binding or invocation.
+`stub.fetch(move request, move state)` uses the existing HTTP continuation
+and returns `Fetched` or `Failed` on resume. Each call opens a fresh host
+stub. Calls do not share a stub's ordering guarantees. Missing bindings
+and bad IDs cannot fall back to global Fetch.
 
 ### Service and static asset fetches
 
