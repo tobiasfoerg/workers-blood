@@ -10,7 +10,7 @@ const root = mkdtempSync(join(tmpdir(), "blood-fetchers-"))
 const app = join(root, "examples/dispatch")
 const original = globalThis.fetch
 try {
-  for (const path of ["workspace.blood", "worker", "worker_build", "pkg/tracing", "pkg/web_sys/package.blood", "pkg/web_sys/src"]) {
+  for (const path of ["workspace.blood", "worker", "worker_build", "pkg/tracing", "pkg/router", "pkg/web_sys/package.blood", "pkg/web_sys/src"]) {
     cpSync(path, join(root, path), { recursive: true })
   }
   mkdirSync(join(app, "src"), { recursive: true })

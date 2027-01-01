@@ -43,7 +43,7 @@ blood test pkg/router --engine native --release
 vp run build
 ```
 
-The tests cover the portable package. The build compiles all example Workers;
+The tests cover the portable Web APIs and router. The build compiles all example Workers;
 use the example guides to exercise runtime bindings locally.
 
 ## Commits

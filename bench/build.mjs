@@ -48,6 +48,10 @@ export function bloodToolchain() {
 
 function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain()) {
   const paths = ["workspace.blood", "worker", "worker_build", "pkg/web_sys", "pkg/tracing"]
+  // git archive rejects missing paths on revisions from before the router.
+  if (!base || command("git", ["ls-tree", "--name-only", base, "--", "pkg/router"])) {
+    paths.push("pkg/router")
+  }
   if (base) {
     const archive = execFileSync("git", ["archive", base, "--", ...paths], { maxBuffer: 64 << 20 })
     execFileSync("tar", ["-xf", "-"], { cwd: dir, input: archive })
