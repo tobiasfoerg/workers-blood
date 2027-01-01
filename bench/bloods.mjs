@@ -3,6 +3,21 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+export function webNamespace(manifest, locked) {
+  const declarations = manifest.replace(/^\s*\/\/.*$/gm, "")
+  const names = [...declarations.matchAll(/\bname:\s*"(web_api|web_sys)"/g)]
+  if (!locked && names.length === 0) return "web_api" // Before the split from worker.
+  const expected = locked ? "web_sys" : "web_api"
+  if (
+    names.length !== 1 ||
+    names[0][1] !== expected ||
+    (locked && !/\bDep\s*\{\s*name:\s*"web_sys"\s*,?\s*source:\s*\.Git\b/.test(declarations))
+  ) {
+    throw new Error(`Expected one ${expected} dependency matching the revision's lock state`)
+  }
+  return expected
+}
+
 // Only the commit travels from the measured revision into the online resolver.
 // The trusted driver fixes the origin, package paths, capabilities and graph.
 export function bloodsDependencies(lock) {

@@ -1,6 +1,24 @@
 import { expect, test } from "vite-plus/test"
 import { affected, smoke } from "../../../bench/ci/scope.mjs"
-import { bloodsDependencies } from "../../../bench/bloods.mjs"
+import { bloodsDependencies, webNamespace } from "../../../bench/bloods.mjs"
+
+test("locked Workers must declare exactly one Git web_sys dependency", () => {
+  const old = 'Dep { name: "web_api", caps: [] }'
+  const current = 'Dep { name: "web_sys", source: .Git { } }'
+  expect(webNamespace(old, false)).toBe("web_api")
+  expect(webNamespace(current, true)).toBe("web_sys")
+  expect(() => webNamespace(current, false)).toThrow()
+  for (const bad of [
+    "",
+    old,
+    "// " + current,
+    'Dep { name: "web_sys" }',
+    current + current,
+    current + old,
+  ]) {
+    expect(() => webNamespace(bad, true)).toThrow()
+  }
+})
 
 test("the Blood lock selects all routes and pins both fixture dependencies", () => {
   expect(affected(["package.lock"])).toEqual(affected(["workspace.blood"]))

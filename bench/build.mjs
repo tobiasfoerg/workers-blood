@@ -12,7 +12,7 @@ import {
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { seed } from "./workload.mjs"
-import { resolveBloods } from "./bloods.mjs"
+import { resolveBloods, webNamespace } from "./bloods.mjs"
 
 export const wrangler = resolve("examples/kv/node_modules/.bin/wrangler")
 export const runtimeEnv = {
@@ -110,9 +110,8 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
   // Use only fixed names. Older revisions predate the package rename and
   // some also predate the move of ResponseInit out of worker.
   const manifest = readFileSync(join(dir, "worker/package.blood"), "utf8")
-  const gitWeb = /\bname:\s*"web_sys"/.test(manifest)
-  if (gitWeb && /\bname:\s*"web_api"/.test(manifest)) throw new Error("Ambiguous Web dependency")
-  const web = gitWeb ? "web_sys" : "web_api"
+  const web = webNamespace(manifest, existsSync(join(dir, "package.lock")))
+  const gitWeb = web === "web_sys"
   if (gitWeb && env.BLOOD_OFFLINE !== "1") {
     env = { ...env, BLOOD_PKG_CACHE: mkdtempSync(join(dirname(dir), "packages-")) }
   }
