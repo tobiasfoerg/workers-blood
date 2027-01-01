@@ -12,6 +12,47 @@ After `vp run kv#build`, run `node pkg/web_sys/tests/adapter-retirement.mjs`
 from the repository root to check timer expiry, cleanup and recovery after
 injected failures in the generated adapter.
 
+## Observability
+
+Use Blood's `std.Log` directly. Remove the former instrumentation dependency
+and derive from consumers. Replace field helpers with `std.log.Field` variants
+and wrap synchronous work with `std.Log.with_span` or a linear `std.Log.span`:
+
+```blood
+pub fn render(count: u64) needs { std.Log } {
+    let span = std.Log.span("render", [.Uint("count", count)])
+    defer span.end()
+    std.Log.log(.Info, "page", "ready", [.Bool("cached", false)], span.context())
+}
+```
+
+By default the console prints text and spans are disabled. `--tracing`
+selects structured console objects and Cloudflare's
+[native custom spans](https://developers.cloudflare.com/workers/observability/traces/custom-spans/).
+Configure [logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+and [traces](https://developers.cloudflare.com/workers/observability/traces/)
+separately in Wrangler. The platform instruments bindings and handles
+[optional export](https://developers.cloudflare.com/workers/observability/opentelemetry-export/).
+No SDK exporter runs.
+
+The handler callback includes async resumes. Background tasks have their
+own callback, and the response stream ends its manual span at EOF, error or
+cancellation. Each synchronous Wasm turn closes outstanding spans even on
+a trap. Never store a span in continuation state. `std.Log.span` uses an
+inactive native span: Cloudflare chooses its parent from the JS callback.
+An explicit Blood parent cannot change that hierarchy. Pass `span.context()`
+to `std.Log.log` for explicit IDs in the record. When native IDs are unavailable,
+the context is absent. No synthetic IDs or span boundary logs are emitted.
+IDs do not establish sampling, and flags are not for downstream propagation.
+
+Use static names (≤64 UTF-8 bytes) and small scalar fields (≤16 KiB per
+span update). Keep secrets, identifiers, raw errors and payloads out of both
+messages and fields. Integers beyond JavaScript's safe range can lose
+precision. Review automatic platform attributes separately: URLs, email
+addresses, storage keys and SQL can be captured without application logs.
+Run `node pkg/web_sys/tests/background-cache.mjs --tracing` for a synthetic
+adapter check. It cannot verify hosted sampling, retention or delivery.
+
 ## Typed steps
 
 For asynchronous I/O, return `worker.Step<State>` and define a public
@@ -178,7 +219,7 @@ encoded values are limited to 64 KiB. Use `env.text` for public strings,
 for credentials. The builder blocks public reads of declared secrets.
 Workerd exposes undeclared secret strings just like public text.
 Never fall back to `text` for secrets or put exposed values in
-state, errors, logs or responses. [Platform traces](../pkg/tracing/README.md)
+state, errors, logs or responses. [Platform traces](#observability)
 can include URLs, keys, SQL text and bookmarks.
 
 ### Variables and secrets

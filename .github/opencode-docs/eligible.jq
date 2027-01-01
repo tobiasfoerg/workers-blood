@@ -37,5 +37,5 @@ select(has("errors") | not) | .data.repository
     and .changedFiles == (.files.nodes | length)
     and .additions == .deletions and .additions <= 25 and .additions == ([.files.nodes[].additions] | add)
     and all(.files.nodes[]; .changeType == "MODIFIED" and .additions == .deletions and .additions > 0
-      and (.path | test("\\A((examples/(basic|d1|kv|proxy|r2)|pkg/(tracing|web_sys)|worker|worker_build)/)?README\\.md\\z"))))
+      and (.path | test("\\A((examples/(basic|d1|kv|proxy|r2)|pkg/web_sys|worker|worker_build)/)?README\\.md\\z"))))
 | {updatedAt, labeling: .timelineItems.nodes[0].id, labels: .labels.nodes, tree: .headRef.target.tree.oid, files: .files.nodes}

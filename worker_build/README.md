@@ -10,7 +10,7 @@ blood run worker_build -- r2_demo.fetch --stream --tracing --typed
 
 The equivalent build from the repository root is `vp run r2#build`.
 `--stream` selects live uploads; `--tracing` enables the
-[structured subscriber](../pkg/tracing/README.md). `--typed` verifies the
+[structured std.Log subscriber](../worker/README.md#observability). `--typed` verifies the
 generated accessors before compiling.
 
 [`src/bundle.blood`](src/bundle.blood) discovers handler hooks and stages a
