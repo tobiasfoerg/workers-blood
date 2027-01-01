@@ -78,7 +78,21 @@ test "native endings handle dense CR, CR runs and sparse CRLF byte for byte" {
     assert Blob.from_parts([.Text(sparse)], "", .Native).bytes() == std.bytes.of_str(sparse_expected)
 }
 
-test "native LF-only batch avoids per-part allocations" {
+test "native endings preserve Unicode across short and long unchanged spans" {
+    let newline = if std.os.windows() { "\r\n" } else { "\n" }
+    for width in [0u64, 1, 7, 8, 9, 15, 16, 31, 32, 63, 64, 127, 128, 4096] {
+        let padding = std.text.repeat("x", width)
+        let text = "${padding}\r\n${padding}🌍${padding}\r${padding}é\r\n${padding}"
+        let expected = "${padding}${newline}${padding}🌍${padding}${newline}${padding}é${newline}${padding}"
+        assert Blob.from_parts([.Text(text)], "", .Native).bytes() == std.bytes.of_str(expected)
+    }
+    // The second CR is at offset 15; its LF falls in the next block.
+    let split_pair = "\r0123456789abcd\r\n🌍\r"
+    let expected = "${newline}0123456789abcd${newline}🌍${newline}"
+    assert Blob.from_parts([.Text(split_pair)], "", .Native).bytes() == std.bytes.of_str(expected)
+}
+
+test "native LF-only and mixed-endings batches avoid per-part allocations" {
     if std.os.windows() { return }
     let part = std.text.repeat("x", 63)
     part.push("\n")
@@ -86,6 +100,12 @@ test "native LF-only batch avoids per-part allocations" {
     for _i in 0..4096 { parts.push(.Text(part.clone())) }
     let blob = native_blob_with_budget(parts)
     assert blob.data == std.bytes.of_str(std.text.repeat(part, 4096))
+
+    let part = "é🌍\r\n0123456789abcdefghijk\r"
+    let parts: Vec<BlobPart> = Vec.with_capacity(4096)
+    for _i in 0..4096 { parts.push(.Text(part.clone())) }
+    let blob = native_blob_with_budget(parts)
+    assert blob.data == std.bytes.of_str(std.text.repeat("é🌍\n0123456789abcdefghijk\n", 4096))
 }
 
 test "native CRLF-terminated records avoid per-part allocations" {

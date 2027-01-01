@@ -49,6 +49,49 @@ pub enum Endings {
     Native,
 }
 
+priv fn push_lf_text(mut bytes: std.bytes.Bytes, text: str, first: u64) {
+    let len = text.len()
+
+    // Drop a CR before LF, and map every other CR to LF. The output can only
+    // shrink, so each full vector fits even when its last lanes will be dropped.
+    let src: [u8] = text
+    let base = bytes.len()
+    bytes.resize(base + len, 0)
+    if first > 0 { bytes.copy_from_slice(base, src, 0, first) }
+    let i = first
+    let written = base + first
+    let cr = std.simd.u8x16.splat('\r')
+    let lf = std.simd.u8x16.splat('\n')
+    while len - i > 16 {
+        let chunk = std.simd.u8x16.load(src, i)
+        let is_cr = chunk == cr
+        if std.simd.boolx16.any(is_cr) {
+            let next = std.simd.u8x16.load(src, i + 1)
+            let drop_cr = is_cr & (next == lf)
+            let mapped = std.simd.u8x16.select(is_cr, lf, chunk)
+            let dropped = drop_cr.bitmask()
+            let output = if dropped == 0 { mapped } else { std.simd.u8x16.compress(mapped, !drop_cr) }
+            let dst = bytes.slice_mut(written, written + 16)
+            std.simd.u8x16.store(output, mut dst, 0)
+            written += 16 - dropped.popcount().to_u64()
+            i += 16
+        } else {
+            let next = std.bytes.find_byte(src, i + 16, len, '\r')
+            bytes.copy_from_slice(written, src, i, next - i)
+            written += next - i
+            i = next
+        }
+    }
+    while i < len {
+        let byte = src[i]
+        i += 1
+        if byte == '\r' && i < len && src[i] == '\n' { continue }
+        bytes.set(written, if byte == '\r' { '\n' } else { byte })
+        written += 1
+    }
+    bytes.truncate(written)
+}
+
 priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
     let bytes = std.bytes.Bytes.new()
     for part in parts {
@@ -69,7 +112,7 @@ priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
                         bytes.push_str_range(text, 0, cr)
                         bytes.push_byte('\n')
                     } else {
-                        bytes.push_str(text.replace("\r\n", "\n").replace("\r", "\n"))
+                        push_lf_text(mut bytes, text, cr)
                     }
                 }
             },
