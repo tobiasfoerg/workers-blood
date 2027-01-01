@@ -351,6 +351,21 @@ test "Unicode Bidi domains check every label including decoded A-labels" {
     assert URL.can_parse("https://1a.xn--4db.example/")
 }
 
+test "ASCII URL authorities keep their A-labels while escaped Unicode is validated" {
+    let prefix = std.text.repeat("a", 16_384)
+    let parsed = parse_url("https://${prefix}.xn--9ca.example/")?
+    assert parsed.host == "${prefix}.xn--9ca.example"
+
+    let cleaned = parse_url(" \rht\ttps://user:pass@1a.XN--4\tDB.example:8443/path\n ")?
+    assert cleaned.host == "1a.xn--4db.example"
+    assert URL.can_parse("//1a.XN--4DB.example/", .Some("https://example.org/"))
+
+    assert URL.can_parse("https://é:%D7%90@1a.xn--4db.example/path/א")
+    assert !URL.can_parse("https://user:pass@1a.%D7%\t90.example:8443/path")
+    assert !URL.can_parse("//1a.%D7%90.example/", .Some("https://example.org/"))
+    assert !URL.can_parse("https://1a.xn--4db.example:invalid/")
+}
+
 test "host and href mutations use the same domain validation" {
     let url = URL.new("https://example.org:8443/path?q=1#f")?
     assert (try url.set_href("https://a\u{200c}b.example/?lost=1")).is_err()
