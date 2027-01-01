@@ -1,5 +1,34 @@
 namespace web_api
 
+test "Cache.put checks scheme, GET, partial content and every Vary field before reading" {
+    let url = "https://example.test/a"
+    let response = Response.new(.Text("body"), ResponseInit { status: 404 })?
+    assert cache_put_allowed(url, "GET", response)
+    assert cache_put_allowed("http://example.test/", "GET", response)
+    for bad in ["data:,text", "file:///a", "relative", "https://user@example.test/"] {
+        assert !cache_put_allowed(bad, "GET", response)
+    }
+    assert !cache_put_allowed(url, "POST", response)
+    assert !cache_put_allowed(url, "GET", Response.new(.Empty, ResponseInit { status: 206 })?)
+    response.headers.append("Vary", "X-Star-*, Accept")?
+    assert cache_put_allowed(url, "GET", response)
+    response.headers.append("vary", "Accept-Encoding,\t* ,Origin")?
+    assert !cache_put_allowed(url, "GET", response)
+    assert !response.body_used()
+}
+
+test "portable and server Response constructors enforce the same init errors" {
+    for status in [204u16, 205u16, 304u16] {
+        assert (try Response.new_worker(.Text(""), ResponseInit { status })).err() is .Some(.BodyNotAllowed(_))
+        assert (try Response.json_worker(true, ResponseInit { status })).err() is .Some(.BodyNotAllowed(_))
+        assert (try Response.json(true, ResponseInit { status })).err() is .Some(.BodyNotAllowed(_))
+    }
+    assert (try Response.json_worker(true, ResponseInit { status: 600 })).err() is .Some(.InvalidStatus(600))
+    assert (try Response.new_worker(.Empty, ResponseInit { status_text: "bad\rtext" })).err() is .Some(.InvalidStatusText)
+    assert Response.new_worker(.Empty, ResponseInit { status: 299 })?.is_ok()
+    assert !Response.new_worker(.Empty, ResponseInit { status: 300 })?.is_ok()
+}
+
 test "redirect validates the URL before the status and keeps a fragment in Location" {
     assert (try Response.redirect("relative", 200)).err() is .Some(.InvalidLocation)
     let res = Response.redirect("https://example.org/path#top", 308)?

@@ -29,17 +29,45 @@ try {
   }
   const entry = join(app, "build/test.mjs")
   const js = readFileSync(join(app, "build/entrypoint.mjs"), "utf8")
-  writeFileSync(entry, js.replace('import module from "./worker.wasm";', `
+  // Observe the Wasm payload and host upload handoff separately from the
+  // incoming request, which the fixture buffers before invoking the handler.
+  const observed = js
+    .replace(/async function outbound\(op, body, scope, original\) \{/, "$&\n    payloads.push(body?.length ?? 0);")
+    .replace(/function uploadBody\([^\n]+\) \{/, "$&\n  uploads++;")
+  writeFileSync(entry, observed.replace('import module from "./worker.wasm";', `
     import { readFileSync } from "node:fs"
+    export const payloads = []
+    export let uploads = 0
     const module = new WebAssembly.Module(readFileSync(new URL("./worker.wasm", import.meta.url)))
   `))
-  const worker = (await import(pathToFileURL(entry))).default
+  const adapter = await import(pathToFileURL(entry))
+  const worker = adapter.default
   const call = (path, env, init) => worker.fetch(new Request(`https://test.invalid/${path}`, init), env, { waitUntil() {} })
   const text = async (path, env, init) => (await call(path, env, init)).text()
   const calls = []
   globalThis.fetch = () => { calls.push("global"); return new Response("public") }
   const api = { fetch() { calls.push("service"); return new Response("private") } }
   const env = { API: api, FILES: { fetch() { calls.push("assets"); return new Response("file") } }, OTHER: api }
+  const guarded = {
+    get API() { calls.push("lookup API"); return api },
+    get FILES() { calls.push("lookup FILES"); return env.FILES },
+  }
+  const post = { method: "POST", body: "payload" }
+  for (const target of ["global", "assets", "service"]) {
+    assert.equal(await text(`integrity/${target}`, guarded, post), "integrity")
+  }
+  assert.equal(await text("integrity/clone", guarded), "integrity")
+  assert.equal(await text("space/service", guarded, post), "integrity")
+  assert.deepEqual(calls, [])
+  assert.deepEqual(adapter.payloads, [0, 0, 0, 0, 0])
+  assert.equal(adapter.uploads, 0)
+  assert.equal(await text("empty/global", env, post), "public")
+  assert.equal(await text("empty/assets", env, post), "file")
+  assert.equal(await text("empty/service", env, post), "private")
+  assert.deepEqual(adapter.payloads.slice(5), [7, 7, 7])
+  assert.equal(adapter.uploads, 3)
+  assert.deepEqual(calls, ["global", "assets", "service"])
+  calls.length = 0
   for (const bad of [{}, Object.create(env), { API: {} }, { API: "text" }]) {
     assert.equal(await text("service", bad), "invalid")
   }

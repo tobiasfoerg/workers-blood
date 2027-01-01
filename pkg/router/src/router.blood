@@ -67,8 +67,8 @@ pub fn Router.new<C>() -> Router<C> {
 }
 
 /// Register a handler for a path or URL pattern, for example
-/// `//:tenant.example.test/docs(/:slug)?preview`. Methods are normalized
-/// to uppercase. `ANY` matches every request method.
+/// `//:tenant.example.test/docs(/:slug)?preview`. Use Fetch method normalization.
+/// `ANY` matches every request method.
 pub fn Router.route<C>(
     mut router: Router<C>,
     method: str,
@@ -76,7 +76,7 @@ pub fn Router.route<C>(
     handler: fn(move Context<C>) -> web_api.Response,
 ) {
     router.routes.push(Route {
-        method: std.text.ascii_upper_str(method),
+        method: web_api.normalize_method(method),
         target: parse_target(path),
         handler,
     })
@@ -134,7 +134,7 @@ pub fn Router.is_empty<C>(router: Router<C>) -> bool {
 
 /// Dispatch one request. `state` is moved into the matched handler's context.
 pub fn Router.fetch<C>(router: Router<C>, move request: web_api.Request, move state: C) -> web_api.Response {
-    let method = std.text.ascii_upper_str(request.method)
+    let method = request.method.clone()
     let is_head = method == "HEAD"
     let url = match web_api.URL.parse(request.url) {
         .Some(url) => url,

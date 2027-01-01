@@ -69,7 +69,7 @@ curl -i "$BASE/assets/hello"
 curl -i "$BASE/assets/missing"
 ```
 
-Streamed responses use `RequestInit.stream_response = true` and forward the
+Streamed responses set `request.stream_response = true` and forward the
 returned live response without buffering it in Blood:
 
 ```sh

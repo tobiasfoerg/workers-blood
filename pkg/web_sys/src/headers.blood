@@ -237,6 +237,12 @@ priv fn is_forbidden_request_header_name(name: str) -> bool {
     is_prefix(name, "proxy-") || is_prefix(name, "sec-")
 }
 
+fn forbidden_method(method: str) -> bool {
+    std.text.eq_ignore_ascii_case(method, "connect") ||
+        std.text.eq_ignore_ascii_case(method, "trace") ||
+        std.text.eq_ignore_ascii_case(method, "track")
+}
+
 priv fn is_forbidden_request_header(name: str, value: str) -> bool {
     if is_forbidden_request_header_name(name) { return true }
     if name == "x-http-method" || name == "x-http-method-override" || name == "x-method-override" {
@@ -248,9 +254,7 @@ priv fn is_forbidden_request_header(name: str, value: str) -> bool {
             while a < b && is_http_ws(value.byte(a)) { a += 1 }
             while b > a && is_http_ws(value.byte(b - 1)) { b -= 1 }
             let method = value[a..b]
-            if std.text.eq_ignore_ascii_case(method, "connect") ||
-                std.text.eq_ignore_ascii_case(method, "trace") ||
-                std.text.eq_ignore_ascii_case(method, "track") { return true }
+            if forbidden_method(method) { return true }
             start = end + 1
         }
     }

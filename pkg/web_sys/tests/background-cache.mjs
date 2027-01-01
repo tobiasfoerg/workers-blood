@@ -20,7 +20,7 @@ try {
   cpSync("pkg/web_sys/fixtures/background_cache.blood.in", join(app, "src/main.blood"))
   writeFileSync(join(app, "package.blood"), `Package {
     name: "background_cache"
-    deps: [Dep { name: "worker", caps: [] }]
+    deps: [Dep { name: "worker", caps: [] }, Dep { name: "web_api", caps: [] }]
     caps: []
     src: "src"
 }`)
@@ -59,6 +59,9 @@ try {
     ...context,
     waitUntil(task) { pending.push(task) },
   })
+  const validated = await call("validation")
+  assert.equal(validated.status, 299)
+  assert.equal(validated.statusText, "Ready")
 
   // Keep the callbacks pending while another invocation reuses the Wasm memory.
   const gate = Promise.withResolvers()
@@ -95,14 +98,21 @@ try {
       assert.equal(name, "background-test")
       return {
         async put(key, response) { stored.set(key.url, await response.arrayBuffer()) },
-        async match(key) {
+        async match(key, options) {
           matches++
+          assert.equal(key.url, "https://example.org/shared")
+          assert.equal(key.body, null)
+          assert.equal(options.ignoreMethod, key.method === "POST")
           if (stored.has(key.url)) return new Response(stored.get(key.url))
         },
       }
     },
   }
   assert.equal((await call("buffered")).status, 404)
+  for (const path of ["partial", "vary"]) {
+    assert.equal((await call(path)).status, 400)
+    assert.equal(stored.size, 0)
+  }
   // Both invocations suspend on the same cache key with different metadata.
   const contexts = [{ props: '"α\n'.repeat(256), version: "one" }, { props: "β", version: null }]
   await Promise.all(contexts.map(async (context, index) => {
@@ -136,7 +146,7 @@ try {
   }
   console.info = info
   const bytes = Buffer.alloc(1048576, 120)
-  for (const path of ["store", "buffered", "stream"]) {
+  for (const path of ["store", "buffered", "stream", "url-key", "request-key"]) {
     const response = await call(path, { tracing: platform("a") })
     assert.equal(response.status, 200, path)
     assert.ok(bytes.equals(Buffer.from(await response.arrayBuffer())), path)

@@ -62,6 +62,34 @@ test "request validates credentials, methods, cache mode and GET bodies" {
     assert Request.new(url, RequestInit { method: .Some("patch") })?.method == "patch"
 }
 
+test "portable Request construction restores Fetch guards even for privileged inputs" {
+    let source = Request.new_worker("https://example.test/", RequestInit {
+        headers: .Some(Headers.new([("Cookie", "a=1"), ("X-Test", "one")])?),
+    })?
+    let unchanged = Request.new(source)?
+    assert unchanged.headers.get("cookie")? == .Some("a=1")
+    unchanged.headers.set("cookie", "b=2")?
+    assert unchanged.headers.get("cookie")? == .Some("a=1")
+    let changed = Request.new(source, RequestInit { redirect: .Some(.Manual) })?
+    assert !changed.headers.has("cookie")?
+    assert changed.headers.get("x-test")? == .Some("one")
+    let limited = Request.new(source, RequestInit { mode: .Some(.NoCors) })?
+    assert limited.headers.entries().is_empty()
+    assert (try Request.new(source, RequestInit { mode: .Some(.Navigate) })).err() is .Some(.InvalidMode)
+    assert (try Request.new(source, RequestInit { cache: .Some(.OnlyIfCached) })).err() is .Some(.InvalidCache)
+    assert source.headers.get("cookie")? == .Some("a=1")
+}
+
+test "Fetch method normalization is independent of constructor validation" {
+    for pair in [("pUt", "PUT"), ("delete", "DELETE"), ("patch", "patch"), ("pUrGe", "pUrGe")] {
+        assert normalize_method(pair.0) == pair.1
+        assert Request.new("https://example.test/", RequestInit { method: .Some(pair.0.clone()) })?.method == pair.1
+    }
+    for method in ["tRaCe", "CONNECT", "track", "bad method", ""] {
+        assert (try Request.new("https://example.test/", RequestInit { method: .Some(method.clone()) })).err() is .Some(.InvalidMethod)
+    }
+}
+
 test "failed request construction leaves the original body available for transfer" {
     let original = Request.new("https://example.org/", RequestInit {
         method: .Some("post"), body: .Text("original"),
@@ -127,8 +155,8 @@ test "request init updates metadata while omitted options inherit on copy and cl
 test "Worker edits preserve Cookie on init overrides without weakening browser and no-cors guards" {
     let headers = Headers.new([("Cookie", "lang=en"), ("Accept-Encoding", "gzip")])?
     headers.freeze()
-    let incoming = Request { worker: true, inherited_credentials: true, url: "https://example.org/", headers: move headers }
-    let edited = Request.new(incoming, RequestInit { redirect: .Some(.Manual) })?
+    let incoming = Request { inherited_credentials: true, url: "https://example.org/", headers: move headers }
+    let edited = Request.new_worker(incoming, RequestInit { redirect: .Some(.Manual) })?
     assert edited.headers.get("cookie")? == .Some("lang=en")
     assert edited.headers.get("accept-encoding")? == .Some("gzip")
     assert edited.should_omit_credential("cookie")
@@ -137,7 +165,7 @@ test "Worker edits preserve Cookie on init overrides without weakening browser a
     edited.headers.set("Cookie", "lang=es")?
     assert !edited.should_omit_credential("cookie")
     assert !edited.try_clone()?.should_omit_credential("cookie")
-    assert !Request.new(edited, RequestInit { redirect: .Some(.Error) })?.should_omit_credential("cookie")
+    assert !Request.new_worker(edited, RequestInit { redirect: .Some(.Error) })?.should_omit_credential("cookie")
     assert edited.headers.get("cookie")? == .Some("lang=es")
     edited.headers.delete("cookie")?
     assert !edited.headers.has("cookie")?

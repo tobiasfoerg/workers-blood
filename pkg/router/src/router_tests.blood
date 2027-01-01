@@ -205,14 +205,23 @@ test "ANY routes serve every method and custom methods are allowed" {
     assert head_res.status == 200
     assert head_res.text()? == ""
 
-    let purge_req = make_request("PURGE", "https://example.test/cache")?
+    let purge_req = make_request("purge", "https://example.test/cache")?
     let purge_res = router.fetch(move purge_req, ())
     assert purge_res.text()? == "purged"
 
-    let wrong_req = make_request("GET", "https://example.test/cache")?
+    let wrong_req = make_request("PURGE", "https://example.test/cache")?
     let wrong_res = router.fetch(move wrong_req, ())
     assert wrong_res.status == 405
-    assert wrong_res.headers.get("allow")? == .Some("PURGE")
+    assert wrong_res.headers.get("allow")? == .Some("purge")
+}
+
+test "query fields retain a literal leading question mark after the delimiter" {
+    let router: Router<()> = Router.new()
+    router.get("/find??a&?b=1", home_handler)
+    let correct = make_request("GET", "https://example.test/find??a&%3Fb=1")?
+    assert router.fetch(move correct, ()).status == 200
+    let different = make_request("GET", "https://example.test/find?a&b=1")?
+    assert router.fetch(move different, ()).status == 404
 }
 
 test "specificity selects static routes over parameters regardless of registration order" {

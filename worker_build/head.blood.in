@@ -1,8 +1,7 @@
 // Body decision flags 17/18/19 are disjoint from stream bits and HTTP steps.
 priv fn body_error(message: str, invocation: u64, head_only: bool,
     mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
-    let response = worker.Response.ok(message)
-    response.inner.status = 500
+    let response = worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status: 500 }) ?? worker.Response.error()
     finish_response(move response, invocation, head_only, mut length, mut init_length, mut flags)
 }
 

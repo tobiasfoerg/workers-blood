@@ -361,16 +361,12 @@ pub trait Body {
     }
 }
 
-/// Consume the body as form data and timestamp any parsed files. URL-encoded
-/// input keeps a leading `?` as part of the first name and percent-decodes
-/// bytes before UTF-8. Multipart input accepts a preamble and epilogue.
+// Blood traits cannot carry the FileClock effect. Both methods consume before
+// MIME validation, including failures.
 pub fn Request.form_data(value: Request) -> FormData needs { FileClock } fails { BodyError } {
     decode_form(consume(value.body())?, value.headers())?
 }
 
-/// Consume the body as form data and timestamp any parsed files. URL-encoded
-/// input keeps a leading `?` as part of the first name and percent-decodes
-/// bytes before UTF-8. Multipart input accepts a preamble and epilogue.
 pub fn Response.form_data(value: Response) -> FormData needs { FileClock } fails { BodyError } {
     decode_form(consume(value.body())?, value.headers())?
 }

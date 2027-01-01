@@ -347,7 +347,6 @@ Workspace {
     let select_body = hooks.contains("$app.${fetch}_stream")
     let auto_pull = hooks.contains("$app.${fetch}_pull")
     let has_wait = hooks.contains("$app.${fetch}_wait_until")
-    let has_cache = hooks.contains("$app.${fetch}_cache")
     let has_resume = hooks.contains("$app.${fetch}_resume")
     let secrets = hooks.contains("worker.SecretEvent")
     let d1 = secrets || hooks.contains("worker.D1Event")
@@ -369,7 +368,7 @@ Workspace {
     let imports = ""
     let handoff = ""
     let methods = ""
-    if has_resume || has_cache {
+    if has_resume {
         for name in ["open", "match", "put", "delete"] {
             ports.push("blood_cache_$name")
             let args = if name == "open" { "h.name" } else if name == "put" { "h.key, h.response" } else { "h.key, h.options" }
@@ -401,16 +400,12 @@ Workspace {
     let symbols = ""
     for port in ports { symbols.push(", \"$port\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
-    if has_body && (select_body || streaming || has_cache) {
+    if has_body && (select_body || streaming) {
         std.sys.Stdio.eprintln("BodyPlan replaces --stream and ${fetch}_stream; use ${fetch}_resume for async operations")
         return 1
     }
-    if has_cache && has_resume {
-        std.sys.Stdio.eprintln("Use either ${fetch}_resume for Step<State> or ${fetch}_cache for CacheStep")
-        return 1
-    }
     let output_type = if has_body { "worker.BodyPlan<$app.State>" } else if has_resume { "worker.Step<$app.State>" }
-        else if has_cache { "worker.CacheStep" } else { "worker.Response" }
+        else { "worker.Response" }
     // Private fields can only be initialized in their owning package and namespace.
     // Keep this scoped adapter out of the public SDK.
     std.sys.write_text("$stage/worker/src/entry_invocation.blood", """
@@ -478,7 +473,7 @@ Package {
     caps: []
     ffi: Ffi {
         symbols: ["worker_start", "worker_stream", "worker_fetch", "worker_read", "worker_read_chunk", "worker_pull", "worker_drop",
-            "worker_wait_until", "worker_admit", "worker_cache_resume", "worker_resume", "blood_console_write", "blood_wait_until", "blood_pass_through",
+            "worker_wait_until", "worker_admit", "worker_resume", "blood_console_write", "blood_wait_until", "blood_pass_through",
             "blood_env_read", "worker_body", "blood_log_record", "blood_span_start", "blood_span_end",
             "blood_now_ms", "blood_abort_schedule", "worker_abort_timer", "worker_release_timer",
             "blood_request_id", "blood_watch_request", "worker_abort_request", "worker_release_request",
@@ -491,7 +486,7 @@ Package {
         std.Malformed { .. } => fail std.sys.io(.Invalid, "entry.blood.in"),
         _ => ?,
     }
-    let cache = if !has_cache && !has_resume { "" } else {
+    let cache = if !has_resume { "" } else {
         std.sys.Fs.read_text("$tools/cache.blood.in") catch {
             std.Malformed { .. } => fail std.sys.io(.Invalid, "cache.blood.in"),
             _ => ?,
@@ -551,15 +546,15 @@ Package {
         let kv_step = if resources { """
                     let (family, command, bytes) = Storage.plan(move action, invocation)
                     if family > $last_family {
-                        let error = worker.Response.ok("Storage operation requires a matching resume event")
-                        error.inner.status = 500
+                        let error = worker.Response.new(.Text("Storage operation requires a matching resume event"),
+                            web_api.ResponseInit { status: 500 }) ?? worker.Response.error()
                         return finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
                     }
                     flags = family
                     pack_operation(json, command, move bytes, mut length, mut init_length)
 """ } else { """
-                    let error = worker.Response.ok("Resource operation requires worker.ResourceEvent")
-                    error.inner.status = 500
+                    let error = worker.Response.new(.Text("Resource operation requires worker.ResourceEvent"),
+                        web_api.ResponseInit { status: 500 }) ?? worker.Response.error()
                     finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
 """ }
         let stream_step = if resources { """
@@ -568,15 +563,7 @@ Package {
 """ } else { kv_step.clone() }
         source.replace("RESUME_CALLBACK", "$app.${fetch}_resume").replace("EVENT_TYPE", event_type).replace("STREAM_STEP", stream_step)
             .replace("KV_EVENT", kv_event).replace("KV_STEP", kv_step)
-    } else if has_cache { """
-@export("worker_cache_resume")
-pub fn cache_resume(state: [u8], info: [u8], bytes: [u8], code: u32, invocation: u64, head_only: bool,
-    mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
-    let result = cache_result(code, info, bytes, invocation)
-    let step = provide { LOG_PROVIDER } { $app.${fetch}_cache(move result, state) }
-    provide { CachePort } { finish_cache(move step, invocation, head_only, mut length, mut init_length, mut flags) }
-}
-""" } else { "" }
+    } else { "" }
     let body = if !has_body { "" } else {
         let source = std.sys.Fs.read_text("$tools/head.blood.in") catch {
             std.Malformed { .. } => fail std.sys.io(.Invalid, "head.blood.in"),
@@ -588,7 +575,7 @@ pub fn cache_resume(state: [u8], info: [u8], bytes: [u8], code: u32, invocation:
         source.replace("BODY_CALLBACK", "$app.${fetch}_body").replace("ASYNC_STEP", next)
     }
     let finish = if has_body { "finish_plan" } else if has_resume { "finish_step" }
-        else if has_cache { "finish_cache" } else { "finish_response" }
+        else { "finish_response" }
     let background = if !has_wait { "" } else { """
 @export("worker_wait_until")
 pub fn background(bytes: [u8]) -> bool {
@@ -628,7 +615,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         _ => ?,
     }
     entry = entry.replace("ABORT_LAYER", abort).replace("CONSOLE_LAYER", subscriber)
-        .replace("STORAGE_PROVIDER", if resources { ", CachePort, ${port_provider}RuntimeStorage" } else if has_resume || has_cache { ", CachePort" } else { "" })
+        .replace("STORAGE_PROVIDER", if resources { ", CachePort, ${port_provider}RuntimeStorage" } else if has_resume { ", CachePort" } else { "" })
         .replace("STORAGE_EFFECT", if resources { ", Storage" } else { "" })
         .replace("STORAGE_NEEDS", if resources { "needs { Storage }" } else { "" })
         .replace("LOG_PROVIDER", "$provider, TimeHost, RuntimeClock")
@@ -644,7 +631,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         _ => ?,
     }
     let has_pull = !pull.is_empty()
-    let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(), has_cache || has_resume, has_body)
+    let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(), has_resume, has_body)
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
         .replace("/* SECRET_GUARDS */", secret_guards(selected))

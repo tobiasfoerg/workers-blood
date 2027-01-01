@@ -14,11 +14,11 @@ priv struct Message {
 }
 
 priv fn empty(status: u16) -> worker.Step<State> {
-    .Reply(worker.Response.new(.Empty, worker.ResponseInit { status }) ?? worker.Response.error())
+    .Reply(worker.Response.new(.Empty, web_api.ResponseInit { status }) ?? worker.Response.error())
 }
 
 priv fn reply(move body: web_api.BodyInit, mime: str = "application/octet-stream") -> worker.Step<State> {
-    let init = worker.ResponseInit {}
+    let init = web_api.ResponseInit {}
     if (try init.headers.set("content-type", mime)).is_err() { return empty(500) }
     .Reply(worker.Response.new(move body, move init) ?? worker.Response.error())
 }
