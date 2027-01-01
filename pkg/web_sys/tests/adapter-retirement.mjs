@@ -37,7 +37,7 @@ for (const fault of ["worker_read_chunk", "worker_abort_timer", "worker_release_
       scope.streams.push({ stream: new ReadableStream({ cancel() { cancelled.push("reader") } }) })
       scope.downloads.set(1, new ReadableStream({ cancel() { cancelled.push("download") } }))
       if (fault === "worker_abort_timer") {
-        outboundResult = outbound({ url: "https://silent.invalid", method: "GET", timer_ids: ["2"] },
+        outboundResult = outbound({ family: "", binding: "", url: "https://silent.invalid", method: "GET", timer_ids: ["2"] },
           undefined, scope, request)
         const fire = pending.values().next().value
         assert.throws(fire, error => error === failure)
