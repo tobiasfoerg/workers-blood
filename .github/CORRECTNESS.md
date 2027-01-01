@@ -1,0 +1,60 @@
+# Pull request correctness
+
+Select **Workers Blood correctness** as the required GitHub Actions check
+for `main`. [PR correctness](workflows/correctness.yml) creates the check.
+Enforcement is a separate repository ruleset setting.
+
+The workflow tests the pull request merge ref on Ubuntu 24.04. It runs for
+forks, drafts and documentation changes, including edits that retarget a PR
+to `main`. A new run cancels older work for that PR. GitHub may require
+approval for a fork or block a run on merge conflicts. A missing result
+doesn't establish that the PR passed.
+
+**Build and test SDK** has read access to repository contents, no persisted
+checkout credentials and no secrets. The final job has no token permissions
+and checks out no code. It runs even after a failed or skipped dependency
+and accepts only `success`. Benchmark reporting is independent.
+
+## Reproduce the checks
+
+Use the checkout's single Blood pin, Clang and `wasm-ld`, Node 24.24.0,
+pnpm 10.34.7, Git, `zip` and `unzip`. The frozen lockfile selects Vite+ and the local Workers runtime.
+Run from the root in Bash:
+
+```bash
+set -eo pipefail
+pnpm install --frozen-lockfile
+blood check --offline
+blood lint
+for package in pkg/web_sys pkg/router; do
+  blood test "$package" --engine native
+  blood test "$package" --engine native --release
+done
+for app in d1 environment events fetchers kv r2; do
+  (cd "examples/$app" && blood run worker_build -- types --check --strict)
+done
+pnpm exec vp run build
+for suite in benchmark-report adapter-retirement environment background-cache fetchers events email tail events-workerd; do
+  node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
+done
+```
+
+CI checks for a nonempty Wasm module and adapter in all eight examples.
+Update the example lists in the workflow when adding a package or typed
+bindings. The event fixtures also test the worker and builder in disposable
+workspaces. `events-workerd` drives a local producer and Tail consumer
+without opening sockets. The seven benchmark reporter tests cover scope,
+artifact handling, comment updates and compiler alignment without posting
+to GitHub. The other suites exercise generated adapters with
+controlled inputs. Run the [Wrangler examples](../README.md) separately
+for binding delivery, as well as network diagnostics and the
+[IDNA supplement](../pkg/web_sys/README.md) when relevant.
+
+## Maintaining the workflow
+
+Run `actionlint .github/workflows/correctness.yml` with ShellCheck installed.
+Keep the final job name stable and require explicit success from every
+prerequisite if the workflow is split. On a Blood upgrade, update both
+workspace pins and the Linux version and SHA-256 in the correctness and
+benchmark workflows together. Confirm the archive layout before changing
+the extraction step.
