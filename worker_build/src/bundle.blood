@@ -121,9 +121,10 @@ pub fn build(input: Vec<str>) -> u8
         else { args.push(arg.clone()) }
     }
     let generating = !args.is_empty() && args[0] == "types"
-    // A plain HTTP-only build has never required a Wrangler configuration.
-    // Resolve implicit configuration only after discovering resource hooks.
-    if !generating && !strict && !typed && config.is_empty() && target.is_empty() {
+    // Keep config-free HTTP builds, but always enforce declared secret guards
+    // and binding selectors when a supported manifest is present.
+    if !generating && !strict && !typed && config.is_empty() && target.is_empty() &&
+        !std.sys.Fs.exists("wrangler.jsonc")? && !std.sys.Fs.exists("wrangler.json")? {
         if check { return usage() }
         return build_app(args, invalid_manifest(""), false)?
     }
@@ -292,7 +293,7 @@ priv fn fetch_hooks(app: str, fetch: str) -> Vec<str>
         let name = line[at + 3..end]
         names.push(name.clone())
         if name == "$app.${fetch}_resume" {
-            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event"] {
+            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent"] {
                 if line.contains(": $input,") { names.push(input.clone()) }
             }
         }
@@ -349,7 +350,8 @@ Workspace {
     let has_wait = hooks.contains("$app.${fetch}_wait_until")
     let has_cache = hooks.contains("$app.${fetch}_cache")
     let has_resume = hooks.contains("$app.${fetch}_resume")
-    let d1 = hooks.contains("worker.D1Event")
+    let secrets = hooks.contains("worker.SecretEvent")
+    let d1 = secrets || hooks.contains("worker.D1Event")
     let r2 = d1 || hooks.contains("worker.R2Event")
     let resources = r2 || hooks.contains("worker.ResourceEvent")
     let implicit = if resources && !m.valid { manifest(cwd, "", "")? } else { invalid_manifest("") }
@@ -361,6 +363,7 @@ Workspace {
     let kv = if resources { selectors(selected, "kv_namespaces") } else { "" }
     let buckets = if r2 { selectors(selected, "r2_buckets") } else { "" }
     let databases = if d1 { selectors(selected, "d1_databases") } else { "" }
+    let stores = if secrets { selectors(selected, "secret") } else { "" }
     let fetchers = if has_resume { selectors(selected, "service") } else { "" }
     if has_resume { fetchers.push(selectors(selected, "assets")) }
     let ports: Vec<str> = []
@@ -376,8 +379,9 @@ Workspace {
         }
     }
     if resources { ports.push("blood_native_finish") }
-    for name in ["kv", "r2", "d1"] {
+    for name in ["kv", "r2", "d1", "secret"] {
         if (name == "kv" && kv.is_empty()) || (name == "r2" && buckets.is_empty()) ||
+            (name == "secret" && stores.is_empty()) ||
             (name == "d1" && databases.is_empty()) { continue }
         for method in native_methods(name) {
             let symbol = "${name}_${method.name}"
@@ -498,12 +502,19 @@ Package {
             std.Malformed { .. } => fail std.sys.io(.Invalid, "resume.blood.in"),
             _ => ?,
         }
-        let event_type = if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
+        let event_type = if secrets { "worker.SecretEvent" } else if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
         if resources {
             let layer = std.sys.Fs.read_text("$tools/ports.blood.in") catch {
                 std.Malformed { .. } => fail std.sys.io(.Invalid, "ports.blood.in"),
                 _ => ?,
             }
+            let secret = if secrets { """
+        if family == 240 {
+            let value = worker.native_secret(code, bytes)
+            NativePort.finish(invocation, value is .Error(_))
+            return .Secret(move value)
+        }
+""" } else { "" }
             let database = if d1 { """
         if family == 224 {
             let value = worker.native_d1(code, info, bytes)
@@ -520,6 +531,7 @@ Package {
 """ } else { "" }
             let wiring = select_sections(layer, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty()).replace("PORT_IMPORTS", imports)
                 .replace("PORT_HANDOFF", handoff).replace("EVENT_TYPE", event_type)
+                .replace("SECRET_EVENT", secret)
                 .replace("D1_EVENT", database).replace("R2_EVENT", bucket)
             for unit in ["d1", "kv", "r2"] {
                 let absent = if unit == "kv" { kv.is_empty() } else if unit == "d1" { databases.is_empty() } else { buckets.is_empty() }
@@ -530,7 +542,7 @@ Package {
             }
             source.push("\n$wiring\n")
         }
-        let last_family = if d1 { "224" } else if r2 { "192" } else { "128" }
+        let last_family = if secrets { "240" } else if d1 { "224" } else if r2 { "192" } else { "128" }
         let kv_event = if resources { """
     if family == 160 { return .Stream(stream_result(code, bytes)) }
     if family >= 128 {
@@ -636,8 +648,9 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(), has_cache || has_resume, has_body)
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
+        .replace("/* SECRET_GUARDS */", secret_guards(selected))
         .replace("/* FETCHERS */", fetchers)
-        .replace("/* BINDINGS */", "$kv$buckets$databases"))?
+        .replace("/* BINDINGS */", "$kv$buckets$databases$stores"))?
     std.sys.Fs.rename("$stage/worker.wasm", "$output/worker.wasm")?
     std.sys.Fs.rename("$stage/entrypoint.mjs", "$output/entrypoint.mjs")?
     std.sys.Stdio.write_out("Built build/worker.wasm and build/entrypoint.mjs\n")?

@@ -45,8 +45,8 @@ to result decoding and must never be logged or included in a resume event.
 
 `blood run worker_build -- types` writes `src/ext/bindings.blood` in the
 app's namespace. Commit this file with the app. It defines a local
-`Bindings` trait for `worker.Env` and, for string variables, a borrowed
-`Vars` view. Storage accessors such as `env.DB()` are pure. Reading
+`Bindings` trait for `worker.Env` and borrowed `Vars` and `Secrets` views
+when declared. Storage accessors such as `env.DB()` are pure. Reading
 `env.vars().API_URL()` needs `worker.Environment` and can fail with
 `worker.EnvError`. See [runtime binding semantics](../worker/README.md#bindings).
 
@@ -65,7 +65,7 @@ The local parser looks for `wrangler.jsonc` then `wrangler.json`. It
 supports comments and trailing commas, excludes TOML and never loads
 dotenv, secret files or dashboard resources. Host selectors and accessors
 share one target. Without `--env` it uses the root. Named environments
-do **not** inherit root KV, R2, D1 or variable declarations. The target,
+do **not** inherit root KV, R2, D1, variable or secret declarations. The target,
 effective compatibility date and flags contribute to drift detection.
 Resource IDs and variable values stay out of generated source.
 
@@ -81,9 +81,18 @@ The generated selector pairs each name with its family and exposes only
 For punctuation, keywords or collisions, map the original name to a
 stable method in `bindings.aliases.jsonc` beside the Wrangler config,
 for example `{"my-cache":"CACHE"}`. This leaves the runtime name unchanged.
-Use unique names and a single alias file. Non-string variables and known
-unsupported binding families produce warnings; `--strict` treats them as
-errors. No secret accessors are generated.
+Use unique names and a single alias file. Object and array variables generate
+generic `std.Json` reads. Numbers, booleans, null and unsupported binding
+families produce warnings; `--strict` treats them as errors.
+
+Use Wrangler's `secrets.required` array for traditional secret **names**.
+These generate redacted callback accessors. `secrets_store_secrets` generates
+scoped `worker.SecretStoreSecret` handles; store IDs, secret names inside
+stores and values are omitted from generated source. The builder reads a
+local Wrangler JSON(C) manifest even without `--typed` to guard declared
+secrets against plain reads and restrict dynamic handles. A plain HTTP
+build without a config still works. Use matching build and runtime configs:
+the host cannot infer whether an unlisted string is sensitive.
 
 ### Bootstrap and migration
 

@@ -18,6 +18,7 @@ priv fn expect_config_error(config: str, expected: str)
     let m = manifest(dir.path(), "", "")?
     assert !m.valid
     assert m.error == expected
+    assert secret_guards(m).is_empty()
 }
 
 test "services and assets generate typed accessors and selectors" {

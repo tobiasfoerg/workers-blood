@@ -160,6 +160,7 @@ const wasm = new WebAssembly.Instance(module, {
       try {
         const name = exactDecoder.decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, length));
         if (!Object.hasOwn(scope.env, name)) return -1;
+        /* SECRET_GUARDS */
         const value = scope.env[name];
         let text;
         if (kind === 1) {
@@ -255,7 +256,7 @@ function contextJSON(value) {
 
 // No Wasm views, allocations or reply handles survive this synchronous call.
 // The second output is ResponseInit on fetch and the next owned state on pull.
-function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
+function exchange(first, second, cf, invoke, metadata = empty, head = empty, sensitive = false) {
   const size = 12 + first.length + second.length + cf.length + metadata.length + head.length;
   const input = allocate(size);
   let handle = 0n, length, extra, flags;
@@ -286,6 +287,11 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
     extra = sizes.getUint32(4, true);
     flags = sizes.getUint32(8, true);
   } finally {
+    if (sensitive) {
+      // Reacquire memory after the call: Wasm growth can detach the old view.
+      cf.fill(0);
+      new Uint8Array(wasm.memory.buffer, input + 12 + first.length + second.length, cf.length).fill(0);
+    }
     if (!retired) callWasm(wasm.blood_free, input, size);
   }
   try {
@@ -546,7 +552,7 @@ function wantsStream(head, cf, invocation) {
 // suspended frames survive across turns.
 const bodyLimit = 4 * 1024 * 1024;
 const metadataLimit = 128 * 1024;
-const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160 };
+const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160, secret: 240 };
 
 function isStep(flags) {
   return flags >= stepFlag.cache && flags < 256;
@@ -1052,6 +1058,15 @@ async function nativeExchange(scope, op, bytes, request) {
     for (const prepare of native.before ?? []) prepare(h);
     facts.dispatched = true;
     let value = await native.call(h);
+    // Keep Secrets Store values and rejection details out of JSON facts.
+    if (native.family === "secret") {
+      if (typeof value !== "string") return { code: 13 };
+      if (value.length > 65536) return { code: 7 };
+      const data = encoder.encode(value);
+      if (data.length <= 65536) return { code: 0, bytes: data };
+      data.fill(0);
+      return { code: 7 };
+    }
     facts.completed = true;
     facts.present = value != null;
     const encode = v => JSON.stringify(v, (_, item) => {
@@ -1118,6 +1133,7 @@ async function nativeExchange(scope, op, bytes, request) {
     facts.overflow = !data || data.length > bodyLimit;
     return { code: 0, info: encoder.encode(JSON.stringify(facts)), bytes: facts.overflow ? empty : data };
   } catch (error) {
+    if (native?.family === "secret") return { code: 9 };
     facts.error_name = error?.name ?? "";
     // Keep diagnostic text inside the private decode turn. Bound both ends:
     // native errors can prefix an operation and suffix a status code.
@@ -1479,7 +1495,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
     if (wasm.worker_resume) {
       reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out, d) =>
           wasm.worker_resume(a, state.length, b, info.length, c, bytes.length, d, metadata.length,
-            code, family, invocation, headOnly, out, out + 4, out + 8), metadata));
+            code, family, invocation, headOnly, out, out + 4, out + 8), metadata, empty, family === stepFlag.secret));
     } else {
       reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out) =>
         wasm.worker_cache_resume(a, state.length, b, info.length, c, bytes.length,
