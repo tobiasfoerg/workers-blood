@@ -20,11 +20,32 @@ profiles. It does not establish full Web Platform Tests (WPT) conformance.
 | [Encoding](https://encoding.spec.whatwg.org/#api), [Infra Base64](https://infra.spec.whatwg.org/#forgiving-base64) | Decoder, encoder and Base64 tests cover labels, streaming, BOM, fatal errors, padding and Latin-1. | Blood strings contain Unicode scalars; arbitrary JS strings containing lone surrogates cannot be represented directly. No browser encoding stream constructors. |
 | [DOM abort](https://dom.spec.whatwg.org/#aborting-ongoing-activities) | Abort, listener and timer tests cover dependent signals, reasons, deadlines and settlement. `fetchers.mjs` checks generated cancellation and timeout handling. | Invocation clocks and native disconnect propagation require the host. A local signal is snapshotted for dispatch. No general DOM tree or EventTarget implementation. |
 
+## Outbound RequestInit behavior
+
+`web_api.Request.new` constructs a value. `worker.Request.new` selects server
+header rules. Global Fetch, Service and Assets use the same outbound adapter.
+The host receives an HTTP(S) URL without embedded credentials. Cache keys
+project URL, method and headers separately and never initiate Fetch.
+
+| Field | Portable construction | Workers dispatch |
+|---|---|---|
+| `method` | Validate the token, reject forbidden methods and normalize standard methods. | Forward the resulting method. |
+| `headers` | Apply the request guard; explicit headers replace inherited ones. | Filter host, framing, connection, upgrade and proxy authorization headers. Omit inherited Cookie and Authorization unless explicitly replaced. |
+| `body` | Reject GET/HEAD bodies. Inheriting a body transfers it; `try_clone()` copies where supported. | Forward buffered bytes or an invocation-scoped stream, subject to ownership and size limits. |
+| `referrer` | Parse or normalize the value. | No native option. |
+| `referrer_policy` | Store the selected policy. | No native option. |
+| `mode` | Check mode restrictions and select the header guard. | No browser CORS enforcement. The internal command's `mode` encodes stream transport and source IDs, not Fetch mode. |
+| `credentials` | Store the selected value. | No native option. Header filtering applies independently; this does not select a cookie jar. |
+| `cache` | Check `OnlyIfCached` against request mode. | Default omits the option. Forward `no-store` or `no-cache`; reject other modes. |
+| `redirect` | Store the selected behavior. | Forward follow or manual. For error, use manual and reject 301, 302, 303, 307 and 308. |
+| `integrity` | Preserve metadata on construction and cloning. | Reject any nonempty value before binding lookup or upload transfer. Empty or absent performs no integrity check. |
+| `keepalive` | Reject a new stream body with keepalive. | No native option or lifetime guarantee. |
+| `priority` | Store a supplied hint; a fresh construction resets the inherited hint. | No native scheduling option. |
+| `duplex` | Require an explicit setting for a new stream body. | Derive native `half` from the upload transport; otherwise omit it. |
+| `signal` | Create a dependent signal. | Check abort state, connect supported deadlines and request disconnects to a host controller, and forward its signal. |
+
 ## Consumers and host extensions
 
-- `RequestInit.integrity` is metadata on portable requests and their clones.
-  The Workers adapter rejects nonempty integrity before global Fetch, Service
-  or Assets dispatch. It does not implement Subresource Integrity verification.
 - The router's patterns, captures, middleware, `ANY`, HEAD fallback and 405
   responses are application routing choices. Method registration uses Fetch
   normalization; dispatch preserves extension method case. Query constraints
