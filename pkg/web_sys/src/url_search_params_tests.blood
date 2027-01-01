@@ -296,6 +296,22 @@ test "mutation, lookup and iteration cover the standard surface" {
     assert seen == [("a", "9"), ("b", "2"), ("c", "0")]
 }
 
+@budget(max_heap_allocs: 1)
+priv fn from_inline_entries(entries: [(str, str)]) -> URLSearchParams {
+    URLSearchParams.from_entries(entries)
+}
+
+test "ordered entry construction reserves once and preserves duplicates after append" {
+    for n in [0u64, 1, 2, 4, 5, 8, 9, 40, 1025] {
+        let entries: Vec<(str, str)> = []
+        for i in 0..n { entries.push(("dup", "$i")) }
+        let params = from_inline_entries(entries)
+        params.append("dup", "last")
+        entries.push(("dup", "last"))
+        assert params.entries() == entries
+    }
+}
+
 test "constructors accept entry sequences and records" {
     let entries = [("name", "one"), ("name", "two"), ("", "")]
     let from_entries = URLSearchParams.from_entries(entries)

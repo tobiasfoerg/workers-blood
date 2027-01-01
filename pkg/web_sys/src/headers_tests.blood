@@ -54,6 +54,21 @@ test "HeadersInit records apply normal validation and combine case variants in m
     assert (try Headers.from_record(record)).err() is .Some(.InvalidName)
 }
 
+test "header records keep edited keys paired with their owned values" {
+    let fields = Map.new<str, str>()
+    let text = std.text.repeat("abc", 100)
+    fields.insert("X", "first")
+    fields.insert("discard", "unused")
+    fields.insert("x", " $text ")
+    fields.remove("discard")
+    fields.insert("Y", "last")
+    let headers = Headers.from_record(fields)?
+    fields.remove("x")
+    assert headers.get("x")? == .Some("first, $text")
+    assert headers.get("y")? == .Some("last")
+    assert headers.get("discard")?.is_none()
+}
+
 test "header values follow Fetch ByteString and HTTP whitespace normalization" {
     let value = std.text.from_utf8([1, 11, 127, 195, 191])?
     let h = Headers.new([("X", "\t$value \r\n")])?
