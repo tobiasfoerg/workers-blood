@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: read
     env:
-      CI_BLOOD_VERSION: '0.0.30'
+      CI_BLOOD_VERSION: "0.0.30"
       CI_BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
       BLOOD_TOOLCHAIN: local
     defaults:
@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.24.0'
+          node-version: "24.24.0"
           package-manager-cache: false
       - name: Install Linux toolchain
         working-directory: ${{ runner.temp }}
@@ -56,10 +56,14 @@ jobs:
           test "$(blood --version | awk '{print $2}')" = "$CI_BLOOD_VERSION"
           test "$(pnpm --version)" = 10.34.7
           pnpm install --frozen-lockfile
-      - name: Check and lint Blood
+      - name: Check tooling and changed files
         run: |
-          blood check --offline
-          blood lint
+          pnpm fmt
+          pnpm lint
+          pnpm test:js
+          pnpm exec vp staged --diff HEAD^1..HEAD
+      - name: Check and lint Blood
+        run: sh .vite-hooks/check-blood.sh
       - name: Test Web API and router on the native engine
         run: |
           for package in pkg/web_sys pkg/router; do
