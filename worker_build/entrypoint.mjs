@@ -842,8 +842,11 @@ function tooLarge() {
 
 // Interrupt pending reads as well as handling hosts that report disconnects
 // directly through reader.read(). The owner releases the lock in finally.
-function watchUpload(reader, signal) {
-  const abort = () => reader.cancel(signal.reason).catch(() => {});
+function watchUpload(reader, signal, onAbort) {
+  const abort = () => {
+    onAbort?.();
+    reader.cancel(signal.reason).catch(() => {});
+  };
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
   return () => {
@@ -858,43 +861,55 @@ async function bufferRequest(request, scope, limit, consume) {
   if (!request.body) return consume(empty);
   if (declaredAbove(request, limit)) return tooLarge();
   const reader = request.body.getReader();
-  const release = watchUpload(reader, request.signal);
   let buffer = empty, used = 0;
+  // The host can abandon a pending read on disconnect. Drop the allocation
+  // with its charge; a late finally then subtracts zero. Check the signal
+  // before accepting either data or EOF from that read.
+  function releaseBuffer() {
+    bufferedCapacity -= buffer.length;
+    buffer = empty;
+  }
+  // Keep the chunk and temporary growth allocation off the suspended
+  // async frame. Otherwise V8 can retain them even after releaseBuffer().
+  function accept({ done, value }) {
+    if (request.signal?.aborted) {
+      scope.pendingBody = false;
+      throw request.signal.reason;
+    }
+    if (done) {
+      scope.pendingBody = false;
+      return consume(buffer.subarray(0, used));
+    }
+    const next = used + value.byteLength;
+    if (next > limit) return tooLarge();
+    if (next > buffer.length) {
+      // Keep tiny uploads in a small tier; once the total exceeds 4 KiB,
+      // mirror the original growth from the 64 KiB floor for a tiny prior buffer.
+      const previous = buffer.length > 0 && buffer.length <= 4096 && next > 65536
+        ? 65536 : buffer.length;
+      const capacity = next <= 4096
+        ? Math.min(limit, 4096, Math.max(next, 1024, previous * 2))
+        : Math.min(limit, Math.max(next, 65536, previous * 2));
+      const growth = capacity - buffer.length;
+      if (bufferedCapacity + growth > aggregateLimit) {
+        return new Response("Request buffering capacity exhausted", { status: 503 });
+      }
+      const larger = new Uint8Array(capacity);
+      larger.set(buffer.subarray(0, used));
+      bufferedCapacity += growth;
+      buffer = larger;
+    }
+    buffer.set(value, used);
+    used = next;
+  }
+  const release = watchUpload(reader, request.signal, releaseBuffer);
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (request.signal?.aborted) {
-        scope.pendingBody = false;
-        throw request.signal.reason;
-      }
-      if (done) {
-        scope.pendingBody = false;
-        return consume(buffer.subarray(0, used));
-      }
-      const next = used + value.byteLength;
-      if (next > limit) return tooLarge();
-      if (next > buffer.length) {
-        // Keep tiny uploads in a small tier; once the total exceeds 4 KiB,
-        // mirror the original growth from the 64 KiB floor for a tiny prior buffer.
-        const previous = buffer.length > 0 && buffer.length <= 4096 && next > 65536
-          ? 65536 : buffer.length;
-        const capacity = next <= 4096
-          ? Math.min(limit, 4096, Math.max(next, 1024, previous * 2))
-          : Math.min(limit, Math.max(next, 65536, previous * 2));
-        const growth = capacity - buffer.length;
-        if (bufferedCapacity + growth > aggregateLimit) {
-          return new Response("Request buffering capacity exhausted", { status: 503 });
-        }
-        const larger = new Uint8Array(capacity);
-        larger.set(buffer.subarray(0, used));
-        bufferedCapacity += growth;
-        buffer = larger;
-      }
-      buffer.set(value, used);
-      used = next;
+      const reply = accept(await reader.read());
+      if (reply !== undefined) return reply;
     }
   } finally {
-    bufferedCapacity -= buffer.length;
+    releaseBuffer();
     release();
   }
 }
