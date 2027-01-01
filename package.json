@@ -3,7 +3,10 @@
   "private": true,
   "packageManager": "pnpm@10.34.7",
   "scripts": {
-    "prepare": "vp config --no-agent",
+    "prepare": "sh .vite-hooks/setup.sh",
+    "fmt": "vp fmt --check vite.config.ts package.json 'pkg/web_sys/tests/*.test.ts'",
+    "lint": "vp lint",
+    "test:js": "vp test run",
     "bench": "node bench/run.mjs compare",
     "bench:deltick": "node bench/run.mjs deltick",
     "bench:deltick:report": "node bench/run.mjs report",
@@ -13,7 +16,9 @@
     "dev": "vp run basic#dev"
   },
   "commitlint": {
-    "extends": ["@commitlint/config-conventional"]
+    "extends": [
+      "@commitlint/config-conventional"
+    ]
   },
   "devDependencies": {
     "@commitlint/cli": "21.3.0",

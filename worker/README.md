@@ -65,14 +65,14 @@ Choose the narrowest event type that covers the handler. Each row includes
 the operations above it. The [builder](../worker_build/README.md) uses the
 resume signature to select host calls.
 
-| Resume parameter | Additional steps | Example |
-|---|---|---|
-| `worker.Event` | `.Fetch`, `.Cache` | [Proxy](../examples/proxy/README.md) |
-| `worker.ResourceEvent` | `.Kv`, `.Stream` | [KV](../examples/kv/README.md) |
-| `worker.R2Event` | `.R2` | [R2](../examples/r2/README.md) |
-| `worker.D1Event` | `.D1` | [D1](../examples/d1/README.md) |
-| `worker.SecretEvent` | Secrets Store `get` | [Environment](../examples/environment/README.md) |
-| `worker.QueueEvent` | `.Queue`, `.Email` | [Events](../examples/events/README.md) |
+| Resume parameter       | Additional steps    | Example                                          |
+| ---------------------- | ------------------- | ------------------------------------------------ |
+| `worker.Event`         | `.Fetch`, `.Cache`  | [Proxy](../examples/proxy/README.md)             |
+| `worker.ResourceEvent` | `.Kv`, `.Stream`    | [KV](../examples/kv/README.md)                   |
+| `worker.R2Event`       | `.R2`               | [R2](../examples/r2/README.md)                   |
+| `worker.D1Event`       | `.D1`               | [D1](../examples/d1/README.md)                   |
+| `worker.SecretEvent`   | Secrets Store `get` | [Environment](../examples/environment/README.md) |
+| `worker.QueueEvent`    | `.Queue`, `.Email`  | [Events](../examples/events/README.md)           |
 
 For [non-HTTP callbacks](EVENTS.md) return `.Done` or `.Fail` after the last
 operation. The same module can serve Fetch and receive other events.
@@ -87,14 +87,14 @@ in `fetch_resume` alongside other events. Use typed JSON state within the same
 
 ### SDK limits
 
-| Boundary | Limit and consequence |
-|---|---|
-| Fetch, Cache and storage combined | 16 operations per invocation. Reply on the limit error; another attempt fails. |
-| Typed continuation state | 64 KiB encoded per turn. Oversize state cannot resume (500). |
-| Buffered bodies | 4 MiB each. Oversize incoming uploads return 413; oversize buffered replies on typed resume/body paths return 500. |
-| Incoming buffer reservations | 16 MiB shared per runtime instance; exhaustion returns 503. |
-| Typed HTTP metadata | 128 KiB for the incoming head plus `cf` (431), each command and buffered response metadata. |
-| Storage | 4 MiB per buffered payload or encoded result. JSON escaping, arrays of BLOB bytes and metadata count. |
+| Boundary                          | Limit and consequence                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Fetch, Cache and storage combined | 16 operations per invocation. Reply on the limit error; another attempt fails.                                     |
+| Typed continuation state          | 64 KiB encoded per turn. Oversize state cannot resume (500).                                                       |
+| Buffered bodies                   | 4 MiB each. Oversize incoming uploads return 413; oversize buffered replies on typed resume/body paths return 500. |
+| Incoming buffer reservations      | 16 MiB shared per runtime instance; exhaustion returns 503.                                                        |
+| Typed HTTP metadata               | 128 KiB for the incoming head plus `cf` (431), each command and buffered response metadata.                        |
+| Storage                           | 4 MiB per buffered payload or encoded result. JSON escaping, arrays of BLOB bytes and metadata count.              |
 
 Ordinary buffered uploads and `BodyPlan.Buffer` release their staging buffers
 after synchronous handoff, on early exit, or when the host signals abort.

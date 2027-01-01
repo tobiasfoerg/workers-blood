@@ -6,16 +6,16 @@ names with `blood map` and compiles direct calls in the staged entrypoint.
 The [mixed example](../examples/events/src/main.blood) uses one `State`
 and one `fetch_resume` across HTTP and scheduled sends.
 
-| Callback | First argument | Successful completion |
-| --- | --- | --- |
-| `fetch` (derive `worker.Fetch`) | `worker.Request` | HTTP response |
-| `fetch_scheduled` | `worker.ScheduledEvent` | `.Done` |
-| `fetch_queue` | `worker.MessageBatch` | `.Done` |
-| `fetch_email` | [`worker.EmailEvent`](../examples/events/EMAIL.md) | `.Done` |
-| `fetch_tail` | [`worker.TailBatch`](../examples/events/tail.md) | `.Done` |
-| `fetch_trace` (legacy alternative to `fetch_tail`) | `worker.TailBatch` | `.Done` |
-| `fetch_tail_stream` (experimental `tailStream`) | `worker.TailFrame` | `.Done` per callback |
-| `fetch_test` | `worker.TestController` (empty, `workerd test`) | `.Done` |
+| Callback                                           | First argument                                     | Successful completion |
+| -------------------------------------------------- | -------------------------------------------------- | --------------------- |
+| `fetch` (derive `worker.Fetch`)                    | `worker.Request`                                   | HTTP response         |
+| `fetch_scheduled`                                  | `worker.ScheduledEvent`                            | `.Done`               |
+| `fetch_queue`                                      | `worker.MessageBatch`                              | `.Done`               |
+| `fetch_email`                                      | [`worker.EmailEvent`](../examples/events/EMAIL.md) | `.Done`               |
+| `fetch_tail`                                       | [`worker.TailBatch`](../examples/events/tail.md)   | `.Done`               |
+| `fetch_trace` (legacy alternative to `fetch_tail`) | `worker.TailBatch`                                 | `.Done`               |
+| `fetch_tail_stream` (experimental `tailStream`)    | `worker.TailFrame`                                 | `.Done` per callback  |
+| `fetch_test`                                       | `worker.TestController` (empty, `workerd test`)    | `.Done`               |
 
 Non-HTTP callbacks borrow `env: worker.Env` and `ctx: worker.Context`
 and return `worker.Step<State>`. Borrow the input except for Email, which

@@ -5,25 +5,25 @@
   "compatibility_date": "2026-12-29",
   "observability": {
     "traces": {
-      "enabled": true
-    }
+      "enabled": true,
+    },
   },
   "durable_objects": {
     "bindings": [
       {
         "name": "COUNTERS",
-        "class_name": "Counter"
-      }
-    ]
+        "class_name": "Counter",
+      },
+    ],
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["Counter"]
-    }
+      "new_sqlite_classes": ["Counter"],
+    },
   ],
   "build": {
     "command": "vp run build",
-    "watch_dir": ["src", "../../worker/src", "../../pkg/web_sys/src", "../../worker_build"]
-  }
+    "watch_dir": ["src", "../../worker/src", "../../pkg/web_sys/src", "../../worker_build"],
+  },
 }

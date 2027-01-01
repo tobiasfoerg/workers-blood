@@ -69,14 +69,14 @@ BASE=http://127.0.0.1:18939
 All routes accept `GET`; other methods return `405`, missing query parameters
 return `400`, and unknown paths return `404`.
 
-| Route | Behavior |
-|---|---|
-| `/objects/id/name?name=<name>` | Derives the stable 64-character lowercase hex ID for a name (`1..2048` UTF-8 bytes) |
-| `/objects/id/unique` | Returns a fresh unique 64-character hex ID |
-| `/objects/id/parse?id=<id>` | Validates a serialized 64-character hex ID and returns its canonical string |
-| `/objects/id/roundtrip?name=<name>` | `id_from_name` -> `to_string` -> `id_from_string` -> `to_string`; returns `{ name, first, second, same }` |
-| `/objects/counter/by-name?name=<name>` | Derives the ID from the name and calls its stub |
-| `/objects/counter/by-id?id=<id>` | Parses the serialized ID and calls its stub |
+| Route                                  | Behavior                                                                                                  |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `/objects/id/name?name=<name>`         | Derives the stable 64-character lowercase hex ID for a name (`1..2048` UTF-8 bytes)                       |
+| `/objects/id/unique`                   | Returns a fresh unique 64-character hex ID                                                                |
+| `/objects/id/parse?id=<id>`            | Validates a serialized 64-character hex ID and returns its canonical string                               |
+| `/objects/id/roundtrip?name=<name>`    | `id_from_name` -> `to_string` -> `id_from_string` -> `to_string`; returns `{ name, first, second, same }` |
+| `/objects/counter/by-name?name=<name>` | Derives the ID from the name and calls its stub                                                           |
+| `/objects/counter/by-id?id=<id>`       | Parses the serialized ID and calls its stub                                                               |
 
 Counter responses are JSON:
 

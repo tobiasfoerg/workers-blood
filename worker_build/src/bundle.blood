@@ -330,7 +330,8 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
     producers: bool = false, enabled: Vec<str> = []) -> str {
     let out = ""
     let emit = true
-    for line in source.lines() {
+    for raw in source.lines() {
+        let line = raw.trim()
         if line == "// @storage" { emit = resources }
         else if line == "// @values" { emit = kv }
         else if line == "// @objects" { emit = buckets }
@@ -350,7 +351,7 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @tail_stream" { emit = enabled.contains("tail_stream") }
         else if line == "// @test" { emit = enabled.contains("test") }
         else if line == "// @end" { emit = true }
-        else if emit { out.push("$line\n") }
+        else if emit { out.push("$raw\n") }
     }
     out
 }
@@ -758,6 +759,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(),
         has_resume, has_body, http, events, producers, enabled)
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
+        .replace("import module from \"./worker.wasm\"\n", "import module from \"./worker.wasm\";\n")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
         .replace("/* SECRET_GUARDS */", secret_guards(selected))
         .replace("/* FETCHERS */", fetchers)

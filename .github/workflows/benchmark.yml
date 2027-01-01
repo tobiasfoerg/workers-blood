@@ -19,7 +19,7 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       BENCH_BASE: ${{ github.event.pull_request.base.sha }}
       BENCH_HEAD: ${{ github.event.pull_request.head.sha }}
-      CI_BLOOD_VERSION: '0.0.30'
+      CI_BLOOD_VERSION: "0.0.30"
       CI_BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
       BLOOD_TOOLCHAIN: local
     steps:
@@ -31,11 +31,14 @@ jobs:
       - id: plan
         if: hashFiles('bench/ci/measure.mjs') != ''
         run: node bench/ci/measure.mjs plan
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         if: steps.plan.outputs.cases
         with:
-          node-version: '24'
-          package-manager-cache: false
+          version: "1.12.0"
+          node-version: "24.24.0"
+          run-install: false
+          cache: false
+          cache-toolchain: false
       - name: Install the pinned benchmark compiler
         if: steps.plan.outputs.cases
         working-directory: ${{ runner.temp }}
@@ -50,7 +53,6 @@ jobs:
           test -x "$toolchain/blood"
           test -s "$toolchain/std-store/sysroot.k2"
           echo "$toolchain" >> "$GITHUB_PATH"
-          npm install -g pnpm@10.34.7
       - name: Select the same compiler for both revisions
         if: steps.plan.outputs.cases
         run: |
@@ -69,12 +71,13 @@ jobs:
           }
           JS
           test "$(blood --version | awk '{print $2}')" = "$CI_BLOOD_VERSION"
+          test "$(pnpm --version)" = 10.34.7
           pnpm install --frozen-lockfile
       - name: Compare SDK revisions with pinned Deltick
         if: steps.plan.outputs.cases
         env:
           BENCH_CASES: ${{ steps.plan.outputs.cases }}
-          BENCH_CASE_TIMEOUT_MS: '90000'
+          BENCH_CASE_TIMEOUT_MS: "90000"
           BENCH_PAIRS: ${{ steps.plan.outputs.pairs }}
         run: |
           test "$GITHUB_ACTIONS" = true
