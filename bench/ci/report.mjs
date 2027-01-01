@@ -18,7 +18,7 @@ export function table(data, identity, selected) {
   assert.equal(data.rows.length, selected.length)
   const lines = [
     "Correct responses/s (higher is better). Strobe paired relative changes and intervals.",
-    ...(data.aligned ? ["Blood pins aligned to 0.0.28 in disposable builds."] : []),
+    ...(data.aligned ? ["Blood pins were aligned so both disposable builds used the same compiler."] : []),
     "",
     "Case | Main | Head | Δ | Interval | Kept pairs | Signal",
     "---|---:|---:|---:|---|---:|---",

@@ -135,6 +135,15 @@ test("replace stale successes; stay silent on unrelated new PRs", async () => {
   }
 })
 
+test("explain pin alignment only when needed, without naming a compiler version", () => {
+  const note = "Blood pins were aligned so both disposable builds used the same compiler."
+  const unchanged = table(data, identity, selected)
+  const aligned = table({ ...data, aligned: true }, identity, selected)
+  assert.doesNotMatch(unchanged, /Blood pins/)
+  assert(aligned.includes(note))
+  assert.equal(aligned.replace(`${note}\n`, ""), unchanged)
+})
+
 test("render only validated numeric fields; cap compressed and expanded bytes", t => {
   for (const change of [{ id: "@everyone" }, { head: Infinity }, { estimate: "0" }, { n: 99 }]) {
     assert.throws(() => table({ ...data, rows: [{ ...data.rows[0], ...change }, data.rows[1]] }, identity, selected))
