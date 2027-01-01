@@ -40,6 +40,20 @@ try {
   globalThis.fetch = () => { calls.push("global"); return new Response("public") }
   const api = { fetch() { calls.push("service"); return new Response("private") } }
   const env = { API: api, FILES: { fetch() { calls.push("assets"); return new Response("file") } }, OTHER: api }
+  const guarded = {
+    get API() { calls.push("lookup API"); return api },
+    get FILES() { calls.push("lookup FILES"); return env.FILES },
+  }
+  for (const target of ["global", "assets", "service", "clone"]) {
+    assert.equal(await text(`integrity/${target}`, guarded), "integrity")
+  }
+  assert.equal(await text("space/service", guarded, { method: "POST", body: "payload" }), "integrity")
+  assert.deepEqual(calls, [])
+  assert.equal(await text("empty/global", env), "public")
+  assert.equal(await text("empty/assets", env), "file")
+  assert.equal(await text("empty/service", env), "private")
+  assert.deepEqual(calls, ["global", "assets", "service"])
+  calls.length = 0
   for (const bad of [{}, Object.create(env), { API: {} }, { API: "text" }]) {
     assert.equal(await text("service", bad), "invalid")
   }

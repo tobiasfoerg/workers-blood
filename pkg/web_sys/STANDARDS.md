@@ -22,6 +22,9 @@ profiles. It does not establish full Web Platform Tests (WPT) conformance.
 
 ## Consumers and host extensions
 
+- `RequestInit.integrity` is metadata on portable requests and their clones.
+  The Workers adapter rejects nonempty integrity before global Fetch, Service
+  or Assets dispatch. It does not implement Subresource Integrity verification.
 - The router's patterns, captures, middleware, `ANY`, HEAD fallback and 405
   responses are application routing choices. Method registration uses Fetch
   normalization; dispatch preserves extension method case. Query constraints

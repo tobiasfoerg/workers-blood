@@ -16,9 +16,17 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
         else { req.inner.signal.clone() }
     let .Ok(request) = try worker.Request.new(req, web_api.RequestInit {
         signal: .Some(move signal), redirect: .Some(.Manual),
+        integrity: if url.contains("/integrity/") { .Some("sha256-fixture") }
+            else if url.contains("/empty/") { .Some("") }
+            else if url.contains("/space/") { .Some(" ") } else { .None },
     }) else { return .Reply(worker.Response.new(.Text("bad request")) ?? worker.Response.error()) }
     request.stream_response = url.ends_with("/stream")
     let state = State { repeat: url.ends_with("/budget") }
+    if url.ends_with("/clone") {
+        let .Ok(copy) = try request.try_clone() else { return .Reply(worker.Response.error()) }
+        let .Ok(next) = try worker.Request.new(copy.inner) else { return .Reply(worker.Response.error()) }
+        return .Fetch(move next, move state)
+    }
     if url.ends_with("/assets") { return env.assets("FILES").fetch(move request, move state) }
     if url.ends_with("/wrong") { return env.assets("API").fetch(move request, move state) }
     if url.ends_with("/undeclared") { return env.service("OTHER").fetch(move request, move state) }
@@ -36,7 +44,8 @@ pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context)
             ctx.env().assets("FILES").fetch(move next, state.clone())
         },
         .Failed(error) => .Reply(worker.Response.new(.Text(match error {
-            .Invalid(_) => "invalid", .Network(message) => message.clone(),
+            .Invalid(message) => if message == "Unsupported request integrity" { "integrity" } else { "invalid" },
+            .Network(message) => message.clone(),
             .LimitExceeded => "limit", .Timeout => "timeout", .Aborted => "aborted",
             _ => "unexpected failure",
         })) ?? worker.Response.error()),

@@ -141,6 +141,18 @@ Use `.Manual` and validate each destination for sensitive requests.
 `.Error` rejects redirect statuses even without `Location`. HTTP 4xx/5xx
 responses arrive as `.Fetched`; transport errors arrive as `.Failed`.
 
+Request construction and cloning preserve `integrity` metadata. The Worker
+adapter cannot verify response integrity. Global Fetch, Service and Assets
+requests with any nonempty `integrity` return
+`.Failed(.Invalid("Unsupported request integrity"))` before dispatch.
+Omitted or empty metadata requests no integrity check.
+
+The adapter does not forward `mode`, `credentials`, `referrer`,
+`referrer_policy`, `priority` or `keepalive` as host Fetch options.
+These fields describe the portable request. Do not rely on them for browser
+CORS enforcement, cookie handling or scheduling. The header rules above
+apply independently of `credentials`.
+
 Pass `req.inner.signal` to follow a client disconnect. Combine it with
 `web_api.AbortSignal.timeout(ms)` via `AbortSignal.any` for a deadline
 (`needs { web_api.AbortTimer }`). A local controller is snapshotted at

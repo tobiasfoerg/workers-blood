@@ -722,6 +722,9 @@ function fetchBinding(env, op) {
 }
 
 async function outbound(op, body, scope, original) {
+  if (op.kind === "unsupportedIntegrity") {
+    return { code: cacheCode.invalid, info: encoder.encode("Unsupported request integrity") };
+  }
   const incoming = original.signal;
   if (op.cache === "invalid") {
     return { code: cacheCode.invalid, info: encoder.encode("Unsupported request cache mode") };

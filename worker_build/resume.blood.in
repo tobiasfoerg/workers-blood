@@ -17,6 +17,10 @@ priv struct Outbound {
 
 priv fn outbound(move request: worker.Request, move family: str, move binding: str, state: [u8], invocation: u64,
     mut length: u32, mut init_length: u32) -> u64 {
+    // All Fetch targets share this path. Reject before transferring the body.
+    if !request.inner.integrity.is_empty() {
+        return pack_operation(state, "{\"kind\":\"unsupportedIntegrity\"}", .None, mut length, mut init_length)
+    }
     let used = request.inner.body_used()
     let worker.Request { inner, stream_response, .. } = move request
     let cache = match inner.cache {
