@@ -131,6 +131,10 @@ Discard output on cancellation. Host input arrives in pieces of at most
 Apply a shared transform before `tee`. Set `source.with_length(n)` **after**
 transformation when the output size is known. A mismatch can fail delivery
 after headers. KV and R2 streaming writes require a known byte count.
+After a disconnect, verify the stored value before assuming an upload
+completed or the previous value survived. A length declaration alone
+doesn't establish the outcome of an interrupted write. See the
+[local KV and R2 diagnostic](../pkg/web_sys/tests/interrupted-put.md).
 Use `ResponseInit.manual_encoding` when bytes already carry `Content-Encoding`.
 
 For [independent readers](src/stream.blood), return `.Stream(operation, move state)`.
