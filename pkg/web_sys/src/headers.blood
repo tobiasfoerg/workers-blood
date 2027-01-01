@@ -59,8 +59,10 @@ pub fn Headers.new(init: [(str, str)] = []) -> Headers fails { HeaderError } {
 /// Record form of HeadersInit. Case-distinct keys are appended in map order.
 pub fn Headers.from_record(init: Map<str, str>) -> Headers fails { HeaderError } {
     let result = Headers {}
-    for name in init.keys_view() {
-        if init.lookup(name) is .Some(value) { result.append(name, value)? }
+    let names = init.keys_view()
+    let values = init.values_view()
+    for i in 0..names.len() {
+        result.append(names[i], values[i])?
     }
     result
 }

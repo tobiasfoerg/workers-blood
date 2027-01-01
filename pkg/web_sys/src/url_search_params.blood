@@ -120,9 +120,13 @@ pub fn URLSearchParams.new(input: str = "") -> URLSearchParams {
 /// duplicates. Inputs are literal strings; only `URLSearchParams.new` parses
 /// form escapes.
 pub fn URLSearchParams.from_entries(entries: [(str, str)]) -> URLSearchParams {
-    let params = URLSearchParams.new()
-    for pair in entries { params.append(pair.0, pair.1) }
-    params
+    let n = entries.len()
+    if n == 0 { return URLSearchParams {} }
+    // Keep room for a first append when it would fit the old growth bucket.
+    let capacity = if n < 4 { 4 } else if (n & (n - 1)) == 0 { n } else { n + 1 }
+    let pairs: Vec<(str, str)> = Vec.with_capacity(capacity)
+    for pair in entries { pairs.push((pair.0.clone(), pair.1.clone())) }
+    URLSearchParams { pairs: move pairs }
 }
 
 /// Web IDL record conversion follows OrdinaryOwnPropertyKeys: array indices
