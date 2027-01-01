@@ -15,6 +15,7 @@ pub struct Pending<S> {
 pub enum Operation {
     Cache(CacheOperation),
     Fetch(Request),
+    BoundFetch(BoundFetch),
     /// Opaque storage envelope. The resume event identifies the family.
     Kv(KvOperation),
     Stream(StreamOperation),

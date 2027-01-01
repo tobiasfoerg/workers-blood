@@ -83,6 +83,22 @@ priv fn d1_packet(move op: D1Operation, current: u64) -> (NativePlan, Option<Vec
 }
 // @end
 
+pub fn native_secret(code: u32, bytes: [u8]) -> SecretResult {
+    match code {
+        0 => {
+            if bytes.len() > 65536 { return .Error(.LimitExceeded) }
+            let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return .Error(.Unavailable) }
+            .Value(std.Redacted.new<str>(move text))
+        },
+        7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid),
+        12 => .Error(.MissingBinding),
+        13 => .Error(.WrongBinding),
+        15 => .Error(.Scope),
+        _ => .Error(.Unavailable),
+    }
+}
+
 // A dynamic handle can name a family absent from the selected manifest.
 // Only existence and scope can be checked; no native method is emitted.
 priv fn unbound(target: BindingRef, current: u64, span: str) -> (NativePlan, Option<Vec<u8>>) {
@@ -106,6 +122,11 @@ pub fn storage_packet(move op: KvOperation, current: u64, now: i64) -> (u32, Nat
             let bound = std.mem.take(mut action.bound)
             let (command, bytes) = D1_PACKET
             (224, move command, move bytes, move bound)
+        },
+        .Secret(target) => {
+            let (command, bytes) = unbound(target, current, "worker.secret")
+            command.call = "secret.get"
+            (240, move command, move bytes, [])
         },
     }
 }

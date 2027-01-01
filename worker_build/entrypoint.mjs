@@ -160,6 +160,7 @@ const wasm = new WebAssembly.Instance(module, {
       try {
         const name = exactDecoder.decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, length));
         if (!Object.hasOwn(scope.env, name)) return -1;
+        /* SECRET_GUARDS */
         const value = scope.env[name];
         let text;
         if (kind === 1) {
@@ -255,7 +256,7 @@ function contextJSON(value) {
 
 // No Wasm views, allocations or reply handles survive this synchronous call.
 // The second output is ResponseInit on fetch and the next owned state on pull.
-function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
+function exchange(first, second, cf, invoke, metadata = empty, head = empty, sensitive = false) {
   const size = 12 + first.length + second.length + cf.length + metadata.length + head.length;
   const input = allocate(size);
   let handle = 0n, length, extra, flags;
@@ -286,6 +287,11 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty) {
     extra = sizes.getUint32(4, true);
     flags = sizes.getUint32(8, true);
   } finally {
+    if (sensitive) {
+      // Reacquire memory after the call: Wasm growth can detach the old view.
+      cf.fill(0);
+      new Uint8Array(wasm.memory.buffer, input + 12 + first.length + second.length, cf.length).fill(0);
+    }
     if (!retired) callWasm(wasm.blood_free, input, size);
   }
   try {
@@ -546,7 +552,7 @@ function wantsStream(head, cf, invocation) {
 // suspended frames survive across turns.
 const bodyLimit = 4 * 1024 * 1024;
 const metadataLimit = 128 * 1024;
-const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160 };
+const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160, secret: 240 };
 
 function isStep(flags) {
   return flags >= stepFlag.cache && flags < 256;
@@ -712,6 +718,13 @@ async function cacheOperation(op, body, scope, request) {
   }
 }
 
+function fetchBinding(env, op) {
+  if (!op.binding || !Object.hasOwn(env, op.binding)) return;
+  switch (op.family + ":" + op.binding) {
+    /* FETCHERS */
+  }
+}
+
 async function outbound(op, body, scope, original) {
   const incoming = original.signal;
   if (op.kind === "unsupportedCf" || op.cache === "invalid") {
@@ -758,6 +771,12 @@ async function outbound(op, body, scope, original) {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new TypeError("Expected an HTTP(S) URL without credentials");
     }
+    // Resolve only after admission and before claiming a live upload.
+    // A denied binding must never fall back to the public network.
+    const target = op.family === "" ? null : fetchBinding(scope.env, op);
+    if (op.family !== "" && !target) {
+      return { code: cacheCode.invalid, info: encoder.encode("Unavailable fetch binding") };
+    }
     const headers = new Headers(op.headers);
     // Error mode is enforced here even on compatibility dates where the
     // native Request constructor supports only manual and follow.
@@ -767,7 +786,7 @@ async function outbound(op, body, scope, original) {
       cache: op.cache || undefined, signal: controller.signal, duplex: op.mode ? "half" : undefined,
     });
     sending = true;
-    const response = await fetch(request);
+    const response = target ? await target.fetch(request) : await fetch(request);
     if (op.redirect === "error" && [301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
       throw new TypeError("Redirect rejected");
@@ -778,7 +797,7 @@ async function outbound(op, body, scope, original) {
       transferred = true;
       return await hostResponse(response, scope, true, tracked);
     }
-    return await hostResponse(response, scope, op.stream_response, response.body, true);
+    return await hostResponse(response, scope, op.stream_response, response.body, !target);
   } catch (error) {
     if (controller.signal.aborted) return { code: expired ? cacheCode.timeout : cacheCode.aborted };
     return { code: sending ? cacheCode.host : cacheCode.invalid,
@@ -1039,6 +1058,15 @@ async function nativeExchange(scope, op, bytes, request) {
     for (const prepare of native.before ?? []) prepare(h);
     facts.dispatched = true;
     let value = await native.call(h);
+    // Keep Secrets Store values and rejection details out of JSON facts.
+    if (native.family === "secret") {
+      if (typeof value !== "string") return { code: 13 };
+      if (value.length > 65536) return { code: 7 };
+      const data = encoder.encode(value);
+      if (data.length <= 65536) return { code: 0, bytes: data };
+      data.fill(0);
+      return { code: 7 };
+    }
     facts.completed = true;
     facts.present = value != null;
     const encode = v => JSON.stringify(v, (_, item) => {
@@ -1105,6 +1133,7 @@ async function nativeExchange(scope, op, bytes, request) {
     facts.overflow = !data || data.length > bodyLimit;
     return { code: 0, info: encoder.encode(JSON.stringify(facts)), bytes: facts.overflow ? empty : data };
   } catch (error) {
+    if (native?.family === "secret") return { code: 9 };
     facts.error_name = error?.name ?? "";
     // Keep diagnostic text inside the private decode turn. Bound both ends:
     // native errors can prefix an operation and suffix a status code.
@@ -1466,7 +1495,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
     if (wasm.worker_resume) {
       reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out, d) =>
           wasm.worker_resume(a, state.length, b, info.length, c, bytes.length, d, metadata.length,
-            code, family, invocation, headOnly, out, out + 4, out + 8), metadata));
+            code, family, invocation, headOnly, out, out + 4, out + 8), metadata, empty, family === stepFlag.secret));
     } else {
       reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out) =>
         wasm.worker_cache_resume(a, state.length, b, info.length, c, bytes.length,

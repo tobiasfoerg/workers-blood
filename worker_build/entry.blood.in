@@ -22,25 +22,32 @@ priv extern service Lifecycle {
 
 priv layer RuntimeEnv: worker.Environment needs { Lifecycle } {
     fn read(env: worker.Env, name: str, kind: u32) -> str fails { worker.EnvError } {
-        if kind > 2 { fail .WrongType }
-        if name.is_empty() { fail .Missing }
-        if name.len > 256 { fail .LimitExceeded }
-        let buf = Vec.zeroed_u8(512)
-        let n = Lifecycle.env_read(worker.env_id(env), name, kind, mut buf)
-        if n == -1 { fail .Missing }
-        if n == -2 { fail .WrongType }
-        if n == -5 { fail .InvalidJson }
-        if n == -3 || n > 65536 { fail .LimitExceeded }
-        if n < 0 { fail .Unavailable }
-        let size = n.to_u64()
-        if size > buf.len() {
-            buf.resize_u8(size, 0)
-            if Lifecycle.env_read(worker.env_id(env), name, kind, mut buf) != n { fail .Unavailable }
-        }
-        let text = std.text.from_utf8_slice(buf.view_of()[0..size]) catch { _ => fail .Unavailable }
-        if kind == 2 { for i in 0..size { buf[i] = 0 } }
-        text
+        if kind > 1 { fail .WrongType }
+        env_value(env, name, kind)?
     }
+    fn read_secret(env: worker.Env, name: str) -> std.Redacted<str> fails { worker.EnvError } {
+        let value = env_value(env, name, 2)?
+        std.Redacted.new<str>(move value)
+    }
+}
+
+priv fn env_value(env: worker.Env, name: str, kind: u32) -> str needs { Lifecycle } fails { worker.EnvError } {
+    if name.is_empty() { fail .Missing }
+    if name.len > 256 { fail .LimitExceeded }
+    let buf = Vec.zeroed_u8(512)
+    defer { if kind == 2 { for i in 0..buf.len() { buf[i] = 0 } } }
+    let n = Lifecycle.env_read(worker.env_id(env), name, kind, mut buf)
+    if n == -1 { fail .Missing }
+    if n == -2 { fail .WrongType }
+    if n == -5 { fail .InvalidJson }
+    if n == -3 || n > 65536 { fail .LimitExceeded }
+    if n < 0 { fail .Unavailable }
+    let size = n.to_u64()
+    if size > buf.len() {
+        buf.resize_u8(size, 0)
+        if Lifecycle.env_read(worker.env_id(env), name, kind, mut buf) != n { fail .Unavailable }
+    }
+    std.text.from_utf8_slice(buf.view_of()[0..size]) catch { _ => fail .Unavailable }
 }
 
 priv layer RuntimeContext: worker.ExecutionContext needs { Lifecycle } {

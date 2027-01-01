@@ -11,7 +11,7 @@ pub fn Env.kv(env: Env, name: str) -> Kv {
     Kv { target: BindingRef { invocation: env.invocation, name: name.clone() } }
 }
 
-/// Opaque storage operation shared by KV, R2 and D1. The resume event
+/// Opaque storage operation shared by KV, R2, D1 and Secrets Store. The resume event
 /// distinguishes the resource family.
 pub struct KvOperation {
     priv request: StorageRequest,
@@ -21,6 +21,7 @@ priv enum StorageRequest {
     Namespace(NamespaceRequest),
     Bucket(R2Operation),
     Database(D1Operation),
+    Secret(BindingRef),
 }
 
 priv struct NamespaceRequest {

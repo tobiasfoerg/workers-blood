@@ -91,7 +91,8 @@ priv fn reserved_word(name: str) -> bool {
 }
 
 priv fn usable_name(name: str) -> bool {
-    for member in ["vars", "text", "json", "with_secret", "kv", "r2", "d1", "env"] {
+    for member in ["vars", "secrets", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets",
+        "secret_store", "env"] {
         if name == member { return false }
     }
     valid_identifier(name) && !reserved_word(name)
@@ -245,10 +246,19 @@ priv fn has_binding(bindings: Vec<Binding>, name: str) -> bool {
     false
 }
 
+priv fn is_var_family(family: str) -> bool {
+    family == "var" || family == "var_json"
+}
+
+priv fn family_scope(family: str) -> str {
+    if is_var_family(family) { return "vars" }
+    if family == "secret_value" { return "secrets" }
+    "env"
+}
+
 priv fn method_collision(bindings: Vec<Binding>, scope: str, method: str) -> bool {
     for entry in bindings {
-        let entry_scope = if entry.family == "var" { "vars" } else { "env" }
-        if entry_scope == scope && entry.alias == method { return true }
+        if family_scope(entry.family) == scope && entry.alias == method { return true }
     }
     false
 }
@@ -273,7 +283,7 @@ priv fn add_binding(mut state: ParseState, name: str, family: str) {
         }
         method = name.clone()
     }
-    let scope = if family == "var" { "vars" } else { "env" }
+    let scope = family_scope(family)
     if method_collision(state.bindings, scope, method) {
         state.type_error = "binding method collision in $scope: ${safe_label(method)}"
     }
@@ -379,8 +389,43 @@ priv fn parse_vars(node: std.json.DocNode, mut state: ParseState) {
         }
         if f.value.is_str() {
             add_binding(mut state, name, "var")
+        } else if f.value.is_object() || f.value.is_array() {
+            add_binding(mut state, name, "var_json")
         } else {
             state.warnings.push("unsupported var ${safe_label(name)} (${json_kind_label(f.value)})")
+        }
+    }
+}
+
+priv fn parse_secrets(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "secrets must be an object" }
+        return
+    }
+    if duplicate_key(node, "required") {
+        state.error = "duplicate secrets.required"
+        return
+    }
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        if f.key_eq("required") {
+            if !f.value.is_array() {
+                state.error = "secrets.required must be an array"
+                return
+            }
+            let elems = f.value.elems()
+            while elems.next(f.value) is .Some(elem) {
+                if !state.error.is_empty() { return }
+                let value = elem.as_str()
+                let .Some(name) = value else {
+                    state.error = "secrets.required must contain strings"
+                    return
+                }
+                add_binding(mut state, name, "secret_value")
+            }
+        } else {
+            state.warnings.push("unsupported secrets field ${safe_label(f.key_str())}")
         }
     }
 }
@@ -422,6 +467,34 @@ priv fn parse_binding_array(node: std.json.DocNode, family: str, key: str, mut s
         let .Some(name) = binding else { return }
         add_binding(mut state, name, family)
     }
+}
+
+priv fn parse_assets(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "assets must be an object" }
+        return
+    }
+    let binding: Option<str> = .None
+    let seen_binding = false
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        if f.key_eq("binding") {
+            if seen_binding {
+                state.error = "assets has duplicate binding fields"
+                return
+            }
+            seen_binding = true
+            let value = f.value.as_str()
+            let .Some(name) = value else {
+                state.error = "assets binding must be a string"
+                return
+            }
+            binding = .Some(move name)
+        }
+    }
+    let .Some(name) = binding else { return }
+    add_binding(mut state, name, "assets")
 }
 
 priv fn warn_family(mut state: ParseState, kind: str, name: Option<str>) {
@@ -496,9 +569,6 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
                 warn_family(mut state, key, name)
             }
         }
-    } else if key == "assets" {
-        let name = first_field_string(node, "binding")
-        if name is .Some(value) { warn_family(mut state, key, .Some(value)) }
     } else if key == "send_email" {
         warn_named_array(mut state, key, node, "name")
     } else if key == "unsafe_bindings" {
@@ -511,10 +581,10 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
 }
 
 priv fn is_unsupported_key(key: str) -> bool {
-    for name in ["durable_objects", "queues", "services", "ai", "vectorize", "hyperdrive", "browser",
+    for name in ["durable_objects", "queues", "ai", "vectorize", "hyperdrive", "browser",
         "mtls_certificates", "send_email", "analytics_engine_datasets", "dispatch_namespaces", "workflows",
-        "pipelines", "secrets_store_secrets", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
-        "ratelimits", "logfwdr", "assets", "worker_loaders", "agent_memory", "images", "ai_search",
+        "pipelines", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
+        "ratelimits", "logfwdr", "worker_loaders", "agent_memory", "images", "ai_search",
         "k2", "artifacts", "vpc_services", "vpc_networks", "realtimekit", "otlp"] {
         if key == name { return true }
     }
@@ -580,7 +650,10 @@ priv fn validate_compatibility(node: std.json.DocNode, mut state: ParseState) {
     }
 }
 
-priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> Manifest {
+// Wrangler 4.177.0 treats `assets` as inheritable and `services` as not
+// inheritable. A named environment that omits `assets` uses the top-level
+// value; an explicit value (including a directory-only object) replaces it.
+priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, target: str, move aliases: Vec<Alias>) -> Manifest {
     let state = ParseState { bindings: [], warnings: [], aliases: move aliases, error: "" }
     validate_compatibility(selected, mut state)
     let seen: Vec<str> = []
@@ -588,8 +661,9 @@ priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> 
     while fields.next(selected) is .Some(f) {
         if !state.error.is_empty() { break }
         let key = f.key_str()
-        let binding_key = key == "vars" || key == "kv_namespaces" || key == "r2_buckets" ||
-            key == "d1_databases" || is_unsupported_key(key)
+        let binding_key = key == "vars" || key == "secrets" || key == "secrets_store_secrets" ||
+            key == "kv_namespaces" || key == "r2_buckets" || key == "d1_databases" ||
+            key == "services" || key == "assets" || is_unsupported_key(key)
         if binding_key {
             if seen.contains(key) {
                 state.error = "duplicate configuration key ${safe_label(key)}"
@@ -599,14 +673,29 @@ priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> 
         }
         if key == "vars" {
             parse_vars(f.value, mut state)
+        } else if key == "secrets" {
+            parse_secrets(f.value, mut state)
+        } else if key == "secrets_store_secrets" {
+            parse_binding_array(f.value, "secret", key, mut state)
         } else if key == "kv_namespaces" {
             parse_binding_array(f.value, "kv", key, mut state)
         } else if key == "r2_buckets" {
             parse_binding_array(f.value, "r2", key, mut state)
         } else if key == "d1_databases" {
             parse_binding_array(f.value, "d1", key, mut state)
+        } else if key == "services" {
+            parse_binding_array(f.value, "service", key, mut state)
+        } else if key == "assets" {
+            parse_assets(f.value, mut state)
         } else if is_unsupported_key(key) {
             report_unsupported(key, f.value, mut state)
+        }
+    }
+    if state.error.is_empty() && !target.is_empty() && !seen.contains("assets") {
+        if duplicate_key(root, "assets") {
+            state.error = "duplicate configuration key assets"
+        } else if root.get("assets") is .Some(assets) {
+            parse_assets(assets, mut state)
         }
     }
     if !state.error.is_empty() {
@@ -716,7 +805,7 @@ pub fn manifest(cwd: str, config: str, target: str) -> Manifest needs { std.sys.
         validate_compatibility(selected, mut selected_compat)
         if !selected_compat.error.is_empty() { return invalid_manifest(selected_compat.error) }
     }
-    let m = parse_selected(selected, move aliases)
+    let m = parse_selected(selected, root, target, move aliases)
     m.stamp = target_stamp(root, selected, target)
     m
 }
@@ -727,21 +816,46 @@ pub fn selectors(m: Manifest, family: str) -> str {
     if family == "kv" || family == "kv_namespaces" { want = "kv" }
     else if family == "r2" || family == "r2_buckets" { want = "r2" }
     else if family == "d1" || family == "d1_databases" { want = "d1" }
+    else if family == "service" || family == "services" { want = "service" }
+    else if family == "assets" { want = "assets" }
+    else if family == "secret" || family == "secrets_store_secrets" || family == "secret_store" { want = "secret" }
     else { return "" }
     let cases = ""
     for binding in m.bindings {
         if binding.family != want { continue }
         let name = std.json.encode(binding.name).replace("/", "\\/")
-        let member = if want == "kv" { "getWithMetadata" } else if want == "r2" { "head" } else { "prepare" }
+        let member = if want == "kv" { "getWithMetadata" }
+            else if want == "r2" { "head" }
+            else if want == "d1" { "prepare" }
+            else if want == "secret" { "get" }
+            else { "fetch" }
         cases.push("case \"$want:\" + $name: return typeof env[$name]?.$member === \"function\" ? env[$name] : undefined;\n")
     }
     cases
+}
+
+// Guard direct plain reads so secret bindings never fall back to `kind` 0/1.
+priv fn secret_guards(m: Manifest) -> str {
+    if !m.valid { return "" }
+    let guards = ""
+    for binding in m.bindings {
+        let name = std.json.encode(binding.name).replace("/", "\\/")
+        if binding.family == "secret_value" {
+            guards.push("if (name === $name && kind !== 2) return -2;\n")
+        } else if binding.family == "secret" {
+            guards.push("if (name === $name) return -2;\n")
+        }
+    }
+    guards
 }
 
 priv fn family_type(family: str) -> str {
     if family == "kv" { return "worker.Kv" }
     if family == "r2" { return "worker.R2" }
     if family == "d1" { return "worker.D1" }
+    if family == "service" { return "worker.Service" }
+    if family == "assets" { return "worker.Assets" }
+    if family == "secret" { return "worker.SecretStoreSecret" }
     ""
 }
 
@@ -749,37 +863,53 @@ priv fn family_call(family: str) -> str {
     if family == "kv" { return "kv" }
     if family == "r2" { return "r2" }
     if family == "d1" { return "d1" }
+    if family == "service" { return "service" }
+    if family == "assets" { return "assets" }
+    if family == "secret" { return "secret_store" }
     ""
 }
 
 pub fn typed_source(m: Manifest, app: str) -> str {
     if !m.valid || app.is_empty() { return "" }
     let has_vars = false
-    let has_storage = false
+    let has_secrets = false
+    let has_env = false
     for binding in m.bindings {
-        if binding.family == "var" { has_vars = true } else { has_storage = true }
+        if is_var_family(binding.family) { has_vars = true }
+        else if binding.family == "secret_value" { has_secrets = true }
+        else { has_env = true }
     }
     let out = "namespace $app\n\n// Generated by worker_build types v1 (${m.stamp}).\n// Do not edit by hand; update the configuration or bindings.aliases.jsonc instead.\n\n"
-    if !has_vars && !has_storage { return out }
+    if !has_vars && !has_secrets && !has_env { return out }
     if has_vars {
         out.push("@derive(Copy)\npub struct Vars {\n    priv env: view worker.Env,\n}\n\n")
     }
+    if has_secrets {
+        out.push("@derive(Copy)\npub struct Secrets {\n    priv env: view worker.Env,\n}\n\n")
+    }
     out.push("pub trait Bindings {\n")
     for binding in m.bindings {
-        if binding.family == "var" { continue }
+        if family_scope(binding.family) != "env" { continue }
         out.push("    fn ${binding.alias}(env: Self) -> ${family_type(binding.family)}\n")
     }
     if has_vars { out.push("    fn vars(env: Self) -> Vars\n") }
+    if has_secrets { out.push("    fn secrets(env: Self) -> Secrets\n") }
     out.push("}\n\nimpl Bindings for worker.Env {\n")
     for binding in m.bindings {
-        if binding.family == "var" { continue }
+        if family_scope(binding.family) != "env" { continue }
         out.push("    fn ${binding.alias}(env: Self) -> ${family_type(binding.family)} { worker.Env.${family_call(binding.family)}(env, ${blood_string(binding.name)}) }\n")
     }
     if has_vars { out.push("    fn vars(env: Self) -> Vars { Vars { env: env } }\n") }
+    if has_secrets { out.push("    fn secrets(env: Self) -> Secrets { Secrets { env: env } }\n") }
     out.push("}\n")
     for binding in m.bindings {
-        if binding.family != "var" { continue }
-        out.push("\npub fn Vars.${binding.alias}(vars: Vars) -> str needs { worker.Environment } fails { worker.EnvError } {\n    worker.Env.text(vars.env, ${blood_string(binding.name)})?\n}\n")
+        if binding.family == "var" {
+            out.push("\npub fn Vars.${binding.alias}(vars: Vars) -> str needs { worker.Environment } fails { worker.EnvError } {\n    worker.Env.text(vars.env, ${blood_string(binding.name)})?\n}\n")
+        } else if binding.family == "var_json" {
+            out.push("\npub fn Vars.${binding.alias}<T: std.Json>(vars: Vars) -> T needs { worker.Environment } fails { worker.EnvError } {\n    worker.Env.json<T>(vars.env, ${blood_string(binding.name)})?\n}\n")
+        } else if binding.family == "secret_value" {
+            out.push("\npub fn Secrets.${binding.alias}<T>(secrets: Secrets, body: |std.Redacted<str>| -> T from { body } fails E) -> T needs { worker.Environment } fails { worker.EnvError, E } {\n    worker.Env.with_secret<T>(secrets.env, ${blood_string(binding.name)}, body)?\n}\n")
+        }
     }
     out
 }
@@ -815,6 +945,11 @@ priv fn native_methods(family: str) -> Vec<NativeMethod> {
             NativeMethod { name: "uploadPart", args: "h.options.partNumber, h.body" },
             NativeMethod { name: "complete", args: "h.payload" },
             NativeMethod { name: "abort" },
+        ]
+    }
+    if family == "secret" {
+        return [
+            NativeMethod { name: "get" },
         ]
     }
     [

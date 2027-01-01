@@ -30,6 +30,7 @@ resume signature to select host calls.
 | `worker.ResourceEvent` | `.Kv`, `.Stream` | [KV](../examples/kv/README.md) |
 | `worker.R2Event` | `.R2` | [R2](../examples/r2/README.md) |
 | `worker.D1Event` | `.D1` | [D1](../examples/d1/README.md) |
+| `worker.SecretEvent` | Secrets Store `get` | [Environment](../examples/environment/README.md) |
 
 Only owned JSON data survives in state. Keep requests, streams, statements,
 binding handles and borrows in the current turn. Reacquire handles from
@@ -150,10 +151,53 @@ from an absent record. Use trusted names and authorize access in your app.
 Reading data needs `worker.Environment`. Names are 1–256 UTF-8 bytes and
 encoded values are limited to 64 KiB. Use `env.text` for public strings,
 `env.json<T>` for objects or arrays and [`env.with_secret`](src/env.blood)
-for credentials. Workerd exposes ordinary variables and traditional secrets
-as strings. Never fall back to `text` for secrets or put exposed values in
+for credentials. The builder blocks public reads of declared secrets.
+Workerd exposes undeclared secret strings just like public text.
+Never fall back to `text` for secrets or put exposed values in
 state, errors, logs or responses. [Platform traces](../pkg/tracing/README.md)
 can include URLs, keys, SQL text and bookmarks.
+
+### Variables and secrets
+
+Generated `env.vars().GREETING()` reads a string. `env.vars().CONFIG<Config>()`
+decodes an object or array into a caller-selected `std.Json` type. A mismatched
+shape yields `.InvalidJson`; using a string where an object is expected yields
+`.WrongType`. Declare `needs { worker.Environment }` for synchronous reads.
+
+`secrets.required` generates callbacks such as
+`env.secrets().TOKEN<bool>() { secret => ... }`. The callback receives
+`std.Redacted<str>`. Interpolation and JSON encoding redact the value.
+Only expose it at the point of use. Redaction cannot prevent deliberate
+extraction or guarantee erasure of every copy. Custom `worker.Environment`
+layers must implement `read_secret`; `read` accepts only public kinds 0 and 1.
+
+For [Secrets Store](https://developers.cloudflare.com/secrets-store/integrations/workers/),
+return `env.STORED().get(move state)` and match `.Secret(.Value(value))`
+or `.Secret(.Error(err))` on `worker.SecretEvent`. `value` is also redacted.
+The host runs one fixed `get()` against the declared binding. This consumes one
+operation and allows 64 KiB of UTF-8. Missing or wrong bindings, invalid names,
+stale scope and limit failures are distinct. Native rejection, including a
+missing value inside the store, yields `.Unavailable` without diagnostic text.
+There is no store enumeration, mutation, or cancellation API. See the
+[local redaction checks](../examples/environment/README.md).
+
+### Service and static asset fetches
+
+`env.ORIGIN().fetch(move request, move state)` calls a configured service;
+`env.ASSETS().fetch(move request, move state)` calls the asset handler.
+Both return `Step<State>` and resume through `.Fetched` or `.Failed` on
+any typed event. Use `worker.Request.new` with a valid HTTP(S) URL and
+the [outbound HTTP rules](#http), including redirect and credential handling.
+The same limits, signal snapshot, streaming and operation budget apply.
+An HTTP 404 is a response. Rejected calls report `.Network`; an unavailable,
+stale or wrong-family binding reports `.Invalid`. A failed selection never
+falls back to global Fetch.
+
+Use `--typed` to verify accessors. `env.service(name)` and `env.assets(name)`
+can select only declared names in their own family. The runtime checks for a
+callable `fetch`; Wrangler supplies the configured receiver. Only HTTP is
+supported; RPC and dynamic dispatch are outside this API. See the
+[local example](../examples/fetchers/README.md).
 
 ### KV
 
