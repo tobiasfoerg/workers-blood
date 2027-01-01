@@ -1,0 +1,153 @@
+namespace objects_demo
+
+@derive(std.Json)
+pub struct State {
+    pub action: str,
+}
+
+@derive(std.Json)
+pub struct ObjectState {
+    pub id: str,
+    pub count: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct IdReply {
+    id: str,
+}
+
+@derive(std.Json)
+priv struct RoundTripReply {
+    name: str,
+    first: str,
+    second: str,
+    same: bool,
+}
+
+@derive(std.Json)
+priv struct CounterReply {
+    id: str,
+    state_id: str,
+    count: u64,
+}
+
+@derive(worker.Start)
+pub fn start() {}
+
+priv fn error(status: u16, message: str) -> worker.Step<State> {
+    let response = worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    .Reply(move response)
+}
+
+priv fn json_reply<T: std.Json>(value: T) -> worker.Step<State> {
+    .Reply(worker.Response.json(value) ?? worker.Response.error())
+}
+
+priv fn durable_error(err: worker.DurableObjectError) -> worker.Step<State> {
+    match err {
+        .InvalidId => error(400, "Invalid Durable Object ID"),
+        .InvalidName => error(400, "Invalid Durable Object name"),
+        .WrongNamespace => error(409, "Durable Object ID belongs to another namespace"),
+        .MissingBinding => error(500, "Durable Object binding unavailable"),
+        .Unavailable => error(503, "Durable Object namespace unavailable"),
+    }
+}
+
+priv fn counter_step(ns: worker.DurableObjectNamespace, id: worker.DurableObjectId) -> worker.Step<State> {
+    let stub = match try ns.get(id) {
+        .Ok(stub) => stub,
+        .Err(err) => return durable_error(err),
+    }
+    let .Ok(object_request) = try worker.Request.new("https://counter.invalid/next", web_api.RequestInit {}) else {
+        return error(500, "Invalid object request")
+    }
+    stub.fetch(move object_request, State { action: "counter" })
+}
+
+@derive(worker.Fetch)
+pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State>
+    needs { worker.DurableObjects } {
+    if req.inner.method != "GET" { return error(405, "Method not allowed") }
+    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
+    let ns = env.COUNTERS()
+    match url.pathname() {
+        "/objects/id/name" => {
+            let .Some(name) = url.params.get("name") else { return error(400, "Missing name") }
+            match try ns.id_from_name(name) {
+                .Ok(id) => json_reply(IdReply { id: id.to_string() }),
+                .Err(err) => durable_error(err),
+            }
+        },
+        "/objects/id/unique" => match try ns.new_unique_id() {
+            .Ok(id) => json_reply(IdReply { id: id.to_string() }),
+            .Err(err) => durable_error(err),
+        },
+        "/objects/id/parse" => {
+            let .Some(raw) = url.params.get("id") else { return error(400, "Missing id") }
+            match try ns.id_from_string(raw) {
+                .Ok(id) => json_reply(IdReply { id: id.to_string() }),
+                .Err(err) => durable_error(err),
+            }
+        },
+        "/objects/id/roundtrip" => {
+            let .Some(name) = url.params.get("name") else { return error(400, "Missing name") }
+            let id = match try ns.id_from_name(name) {
+                .Ok(id) => id,
+                .Err(err) => return durable_error(err),
+            }
+            let first = id.to_string()
+            let parsed = match try ns.id_from_string(first) {
+                .Ok(parsed) => parsed,
+                .Err(err) => return durable_error(err),
+            }
+            let second = parsed.to_string()
+            let same = first == second
+            json_reply(RoundTripReply { name: name, first: first, second: second, same: same })
+        },
+        "/objects/counter/by-name" => {
+            let .Some(name) = url.params.get("name") else { return error(400, "Missing name") }
+            let id = match try ns.id_from_name(name) {
+                .Ok(id) => id,
+                .Err(err) => return durable_error(err),
+            }
+            counter_step(ns, id)
+        },
+        "/objects/counter/by-id" => {
+            let .Some(raw) = url.params.get("id") else { return error(400, "Missing id") }
+            let id = match try ns.id_from_string(raw) {
+                .Ok(id) => id,
+                .Err(err) => return durable_error(err),
+            }
+            counter_step(ns, id)
+        },
+        _ => error(404, "Not found"),
+    }
+}
+
+pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context) -> worker.Step<State> {
+    match move event {
+        .Fetched(response) => .Reply(move response),
+        .Failed(_) => error(502, "Durable Object request failed"),
+        .Cache(_) => error(500, "Unexpected cache event"),
+    }
+}
+
+pub fn fetch_object_init(id: str) -> ObjectState {
+    ObjectState { id: id.clone(), count: 0 }
+}
+
+pub fn fetch_object(
+    req: worker.Request,
+    env: worker.Env,
+    ctx: worker.Context,
+    id: str,
+    mut state: ObjectState,
+) -> worker.Response {
+    state.count += 1
+    let reply = CounterReply {
+        id: id.clone(),
+        state_id: state.id.clone(),
+        count: state.count,
+    }
+    worker.Response.json(reply) ?? worker.Response.error()
+}

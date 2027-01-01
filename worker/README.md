@@ -277,6 +277,22 @@ missing value inside the store, yields `.Unavailable` without diagnostic text.
 There is no store enumeration, mutation, or cancellation API. See the
 [local redaction checks](../examples/environment/README.md).
 
+### Durable Object namespaces
+
+The [counter example](../examples/objects/README.md) calls a local object through
+`env.COUNTERS()`. Name resolution, unique ID generation and parsing a saved ID
+require `worker.DurableObjects`. The SDK accepts nonempty names up to 2,048
+UTF-8 bytes. `id_from_string` checks 64 hexadecimal digits, then asks the
+runtime to validate the ID against that namespace. Treat the ID as opaque.
+Use `id.to_string()` to carry it across a wait. Reacquire the namespace on
+resume and parse the saved string again.
+
+`namespace_handle.get(id)` rejects IDs from another binding or invocation.
+`stub.fetch(move request, move state)` uses the existing HTTP continuation
+and returns `Fetched` or `Failed` on resume. Each call opens a fresh host
+stub. Calls do not share a stub's ordering guarantees. Missing bindings
+and bad IDs cannot fall back to global Fetch.
+
 ### Service and static asset fetches
 
 `env.ORIGIN().fetch(move request, move state)` calls a configured service;

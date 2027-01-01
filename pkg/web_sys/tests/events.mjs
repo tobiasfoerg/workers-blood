@@ -13,7 +13,7 @@ const info = console.info
 try {
   for (const path of ["workspace.blood", "worker", "worker_build", "pkg/router",
     "pkg/web_sys/package.blood", "pkg/web_sys/src"]) cpSync(path, join(root, path), { recursive: true })
-  for (const file of ["queue_tests", "email_tests", "bindings_env_tests", "bindings_service_assets_tests", "bindings_queue_tests"]) {
+  for (const file of ["queue_tests", "email_tests", "bindings_env_tests", "bindings_service_assets_tests", "bindings_queue_tests", "bindings_durable_tests"]) {
     const pkg = file.startsWith("bindings") ? "worker_build" : "worker"
     cpSync(`pkg/web_sys/fixtures/${file}.blood.in`, join(root, pkg, "src", `${file}.blood`))
   }

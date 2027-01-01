@@ -19,18 +19,19 @@ pub fn Env.assets(env: Env, name: str) -> Assets {
 }
 
 @derive(Copy)
-priv enum FetchFamily { Service, Assets }
+priv enum FetchFamily { Service, Assets, Durable }
 
 /// Opaque until the runtime checks the invocation and selects the receiver.
 pub struct BoundFetch {
     priv family: FetchFamily,
     priv target: BindingRef,
     priv request: Request,
+    priv object_id: str,
 }
 
-priv fn bound_fetch<S>(family: FetchFamily, target: BindingRef, move request: Request, move state: S) -> Step<S> {
+priv fn bound_fetch<S>(family: FetchFamily, target: BindingRef, move request: Request, move state: S, object_id: str = "") -> Step<S> {
     request.inner.signal = request.inner.signal.for_host()
-    let op = BoundFetch { family, target: target.clone(), request: move request }
+    let op = BoundFetch { family, target: target.clone(), request: move request, object_id: object_id.clone() }
     .Pending(Pending { operation: .BoundFetch(move op), state: move state })
 }
 

@@ -38,7 +38,8 @@ the [compatibility policy](COMPATIBILITY.md) and the [roadmap](ROADMAP.md).
 | [Worker events](worker/EVENTS.md) | Supported | [Queue consumers (text or JSON) and Cron](examples/events/README.md), [inbound email and forwarding](examples/events/EMAIL.md), [Tail batches and workerd tests](examples/events/tail.md). |
 | [Streaming Tail](examples/events/tail.md#streaming) | Experimental | Receive selected metadata per frame. |
 | [Observability](worker/README.md#observability) | Supported | Log with `std.Log` and enable structured logs and Workers spans with `--tracing`. |
-| [Other entrypoints](worker/EVENTS.md#other-entrypoints) | Missing | WebSockets, inbound `connect`, Durable Objects, RPC and Workflows. |
+| [Durable Objects](examples/objects/README.md) | Partial | Typed namespaces, named and unique IDs, serialized IDs, stub Fetch and one local class with in-memory state. Storage and alarms remain [planned](ROADMAP.md#phase-2--stateful-and-real-time-applications). |
+| [Other entrypoints](worker/EVENTS.md#other-entrypoints) | Missing | WebSockets, inbound `connect`, RPC and Workflows. |
 
 ## Verify
 

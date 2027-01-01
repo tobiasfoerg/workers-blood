@@ -1,4 +1,7 @@
 import module from "./worker.wasm";
+// @durable
+import { DurableObject } from "cloudflare:workers";
+// @end
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -58,6 +61,38 @@ let retired = false;
 const wasm = new WebAssembly.Instance(module, {
   env: {
     /* METHODS */
+// @durable
+    blood_object_id(id, ptr, length, kind, value, size, out, capacity) {
+      const scope = invocations.get(id);
+      if (!scope?.env || capacity !== 64 || size > 2048) return -3;
+      try {
+        const memory = wasm.memory.buffer;
+        const binding = exactDecoder.decode(new Uint8Array(memory, ptr >>> 0, length));
+        const ns = fetchBinding(scope.env, { family: "durable", binding });
+        if (!ns) return -1;
+        const input = exactDecoder.decode(new Uint8Array(memory, value >>> 0, size));
+        let objectId;
+        switch (kind) {
+          case 0: objectId = ns.idFromName(input); break;
+          case 1: objectId = ns.newUniqueId(); break;
+          case 2: objectId = ns.idFromString(input); break;
+          default: return -3;
+        }
+        const text = objectId.toString();
+        if (!/^[\da-f]{64}$/.test(text)) return -3;
+        new Uint8Array(memory, out >>> 0, capacity).set(encoder.encode(text));
+        return 64;
+      } catch {
+        return kind === 2 ? -2 : -3;
+      }
+    },
+    blood_object_save(id, ptr, size) {
+      const scope = invocations.get(id);
+      if (!scope?.objectTurn || !size || size > 65536) return 0;
+      scope.snapshot = new Uint8Array(wasm.memory.buffer, ptr >>> 0, size).slice();
+      return 1;
+    },
+// @end
     blood_log_record(level, ptr, length) {
       try {
         const bytes = new Uint8Array(wasm.memory.buffer, ptr >>> 0, length >>> 0);
@@ -109,7 +144,7 @@ const wasm = new WebAssembly.Instance(module, {
     },
     blood_pass_through(id) {
       const scope = invocations.get(id);
-      if (scope.kind) {
+      if (scope.kind || scope.objectTurn) {
         scope.invalid = true;
         return;
       }
@@ -296,7 +331,7 @@ function contextPacket(ctx) {
 
 // No Wasm views, allocations or reply handles survive this synchronous call.
 // The second output is ResponseInit on fetch and the next owned state on pull.
-function exchange(first, second, cf, invoke, metadata = empty, head = empty, sensitive = false) {
+function exchange(first, second, cf, invoke, metadata = empty, head = empty, sensitive = false, objectTurn = false) {
   const size = 12 + first.length + second.length + cf.length + metadata.length + head.length;
   const input = allocate(size);
   let handle = 0n, length, extra, flags;
@@ -338,8 +373,8 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty, sen
     if (flags === 24) {
       throw new TypeError("Queue and Email operations require worker.QueueEvent; forwarding also requires an email handler");
     }
-    // Only typed Fetch and resume calls pass invocation metadata. Check
-    // terminal replies before allocating the second Wasm buffer.
+    // A synthetic 500 would look like a completed turn and commit the snapshot.
+    if (objectTurn && (flags || length > bodyLimit || extra > metadataLimit)) return null;
     if ((wasm.worker_resume || wasm.worker_body) && metadata.length && flags === 0 &&
         (length > bodyLimit || extra > metadataLimit)) {
       return { flags: 0, body: encoder.encode("Response exceeds SDK limits"), extra: encoder.encode('{"status":500}') };
@@ -818,7 +853,11 @@ async function outbound(op, body, scope, original) {
     }
     // Resolve only after admission and before claiming a live upload.
     // A denied binding must never fall back to the public network.
-    const target = op.family === "" ? null : fetchBinding(scope.env, op);
+    let target = op.family === "" ? null : fetchBinding(scope.env, op);
+    if (op.family === "durable" && target) {
+      // Reconstruct from the validated ID, never a request-controlled URL.
+      target = target.get(target.idFromString(op.object_id));
+    }
     if (op.family !== "" && !target) {
       return { code: cacheCode.invalid, info: encoder.encode("Unavailable fetch binding") };
     }
@@ -1805,6 +1844,39 @@ async function runEvent(kind, trigger, env, ctx) {
 // @end
 return {
   get retired() { return retired; },
+// @durable
+  async object(request, env, ctx, instance) {
+    const invocation = nextInvocation++;
+    const scope = invocationScope(invocation, env, ctx, request);
+    scope.objectTurn = true;
+    try {
+      const head = requestHead(request);
+      const cf = encoder.encode(request.cf == null ? "" : JSON.stringify(request.cf));
+      if (head.length + cf.length > metadataLimit) return new Response(null, { status: 431 });
+      return await bufferRequest(request, scope, bodyLimit, body => {
+        // Read after any async body buffering. No await separates reading
+        // this instance's snapshot, running Blood and committing the update.
+        const previous = instance.state;
+        const reply = inScope(invocation, scope, () =>
+          exchange(head, body, cf, (a, b, c, out, d, e) =>
+            wasm.worker_object(a, head.length, b, body.length, c, cf.length,
+              d, previous.length, e, instance.id.length, invocation, out, out + 4, out + 8),
+          previous, instance.id, false, true));
+        if (!reply || reply.flags || !scope.snapshot || reply.body?.length > bodyLimit ||
+            reply.extra.length > metadataLimit) throw new TypeError("Invalid buffered Durable Object reply");
+        const response = new Response(reply.body, JSON.parse(decoder.decode(reply.extra)));
+        instance.state = scope.snapshot;
+        return response;
+      });
+    } finally {
+      try { releaseSources(scope); }
+      finally {
+        closeResources(scope);
+        if (scope.pendingBody && !request.body.locked) ctx.waitUntil(drain(request.body));
+      }
+    }
+  },
+// @end
 // @events
   deliver,
 // @end
@@ -1843,12 +1915,16 @@ function closeResources(scope) {
   discardDownloads(scope);
 }
 
+function requestHead(request) {
+  return encoder.encode(JSON.stringify({
+    method: request.method, url: request.url, headers: [...request.headers],
+    has_body: request.body !== null, redirect: request.redirect,
+    aborted: request.signal?.aborted === true,
+  }));
+}
+
 async function handle(request, env, ctx) {
-    const head = encoder.encode(JSON.stringify({
-      method: request.method, url: request.url, headers: [...request.headers],
-      has_body: request.body !== null, redirect: request.redirect,
-      aborted: request.signal?.aborted === true,
-    }));
+    const head = requestHead(request);
     const cf = encoder.encode(request.cf == null ? "" : JSON.stringify(request.cf));
     if ((wasm.worker_resume || wasm.worker_body) && head.length + cf.length > metadataLimit) {
       if (request.body) ctx.waitUntil(drain(request.body));
@@ -1965,6 +2041,22 @@ async function handle(request, env, ctx) {
 }
 
 let runtime = createRuntime();
+// @durable
+// Only owned bytes live across requests. Eviction releases them with the
+// host instance; there is no isolate-wide object registry or finalizer.
+class BloodObject extends DurableObject {
+  #instance;
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.#instance = { id: encoder.encode(ctx.id.toString()), state: new Uint8Array() };
+  }
+  fetch(request) {
+    if (runtime.retired) runtime = createRuntime();
+    return runtime.object(request, this.env, this.ctx, this.#instance);
+  }
+}
+/* OBJECT_EXPORT */
+// @end
 export default {
   /* EVENTS */
 // @tail_stream

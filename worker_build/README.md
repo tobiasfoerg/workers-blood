@@ -89,6 +89,22 @@ accessor. Set `run_worker_first` when matching files should reach your handler.
 The generated selector pairs each name with its family and exposes only
 `fetch(request)` through the existing HTTP continuation.
 
+`durable_objects.bindings` generates `worker.DurableObjectNamespace`
+accessors. Declare the local class and its migration in Wrangler as in the
+[counter example](../examples/objects/README.md). Select one class per build.
+For a handler named `fetch`, provide `fetch_resume`, a JSON-serializable
+`ObjectState`, `fetch_object_init(id)` and
+`fetch_object(req, env, ctx, id, mut state)`. The builder exports the
+configured class. The runtime supplies its ID independently of request
+headers. The class handles buffered HTTP requests and replies synchronously.
+
+The initializer runs lazily on the first buffered request. Only the class
+instance retains its state, as at most 64 KiB of owned JSON. The handler
+reads the previous snapshot after body buffering and replaces it on a
+successful turn, including ordinary HTTP error replies. A trap or invalid
+reply discards the pending update. Eviction releases the snapshot without
+a final callback. Persistent storage requires separate support.
+
 For punctuation, keywords or collisions, map the original name to a
 stable method in `bindings.aliases.jsonc` beside the Wrangler config,
 for example `{"my-cache":"CACHE"}`. This leaves the runtime name unchanged.
