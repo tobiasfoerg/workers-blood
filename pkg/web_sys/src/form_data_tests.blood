@@ -87,6 +87,30 @@ test "multipart parser accepts whitespace around Content-Disposition separators"
     assert file.bytes() == [100, 97, 116, 97]
 }
 
+@budget(max_heap_allocs: 32)
+priv fn parse_long_multipart_form(body: [u8]) -> FormData fails { FormDataError } {
+    provide { TestFileClock } { FormData.parse_multipart(body, "b")? }
+}
+
+test "multipart decoding keeps each owned long field name and value" {
+    let name = std.text.repeat("東京é🙂", 8)
+    let text = std.text.repeat("Québec☃", 8)
+    let part = "--b\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$text\r\n"
+    let body = std.text.repeat(part, 12)
+    body.push("--b--\r\n")
+    let form = parse_long_multipart_form(body)?
+    assert form.keys() == Vec.filled(12, name.clone())
+    let values = form.get_all(name)
+    assert values.len() == 12
+    for value in values {
+        let .Text(decoded) = value else {
+            assert false
+            return
+        }
+        assert decoded == text
+    }
+}
+
 test "multipart round trip keeps literal backslashes, MIME case and binary bytes" {
     let form = FormData.new()
     let file = file_from_mime([0, 255, 13, 10], "dir\\data.bin\\\\", "Application/Octet-Stream; note=MiXeD")
