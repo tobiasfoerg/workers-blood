@@ -1,7 +1,7 @@
 # workers-blood
 
-Write Cloudflare Workers in Blood. The [SDK](worker/README.md) provides HTTP
-handlers, streaming bodies, service and static asset fetches, Cache, KV, R2 and D1. The [builder](worker_build/README.md)
+Write Cloudflare Workers in Blood. The [SDK](worker/README.md) handles HTTP
+requests, background events and bindings. The [builder](worker_build/README.md)
 compiles the handler to WebAssembly and generates the JavaScript entrypoint
 that connects it to the Workers runtime.
 
@@ -20,18 +20,23 @@ Open [the JSON endpoint](http://127.0.0.1:18929/json) or run
 [basic handler](examples/basic/src/main.blood) automatically. The examples
 use local resources and need no Cloudflare credentials.
 
-## Where to start
+## Feature matrix
 
-- [Basic responses](examples/basic/README.md) and [a caching proxy](examples/proxy/README.md).
-- [Call a local Worker and serve static assets](examples/fetchers/README.md).
-- [Read typed variables, required secrets and Secrets Store bindings](examples/environment/README.md).
-- [Send and consume Queue messages and run scheduled jobs](examples/events/README.md).
-- [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker_build/README.md#generated-bindings).
-- [Portable Web APIs](pkg/web_sys/README.md), [Fetch router](pkg/router/README.md) and [Worker observability](worker/README.md#observability).
-- [Local Strobe benchmarks](bench/README.md): compare Blood with workers-rs, TypeScript or a Git revision.
+Supported means the SDK implements the listed operations. See [SDK limits](worker/README.md#sdk-limits),
+the [compatibility policy](COMPATIBILITY.md) and the [roadmap](ROADMAP.md).
 
-See the SDK for [typed steps](worker/README.md#typed-steps),
-[limits](worker/README.md#sdk-limits) and [streaming](worker/README.md#streaming).
+| Area | Status | Scope |
+|---|---|---|
+| Portable Blood | Supported | [Fetch values, URLs, forms and encoding](pkg/web_sys/README.md) and the [router](pkg/router/README.md) run without Workers. |
+| HTTP and Cache | Supported | [Serve requests](examples/basic/README.md), [fetch and cache responses](examples/proxy/README.md) and resume [typed steps](worker/README.md#typed-steps). |
+| [Fetch options](pkg/web_sys/STANDARDS.md#outbound-requestinit-behavior) | Partial | The adapter forwards selected options and rejects nonempty `integrity` before dispatch. |
+| [Streams](worker/README.md#streaming) | Partial | Stream uploads and responses, read into buffers and transform bytes. No general `WritableStream` or `TransformStream`. |
+| [Generated bindings](worker_build/README.md#generated-bindings) | Supported | [Variables, secrets and Secrets Store](examples/environment/README.md), [services and assets over HTTP](examples/fetchers/README.md) and [Queue producers](worker/ENV.md). |
+| Storage bindings | Supported | [KV reads and writes](examples/kv/README.md), [R2 objects and multipart uploads](examples/r2/README.md) and [D1 statements, batches and sessions](examples/d1/README.md). |
+| [Worker events](worker/EVENTS.md) | Supported | [Queue consumers (text or JSON) and Cron](examples/events/README.md), [inbound email and forwarding](examples/events/EMAIL.md), [Tail batches and workerd tests](examples/events/tail.md). |
+| [Streaming Tail](examples/events/tail.md#streaming) | Experimental | Receive selected metadata per frame. |
+| [Observability](worker/README.md#observability) | Supported | Log with `std.Log` and enable structured logs and Workers spans with `--tracing`. |
+| [Other entrypoints](worker/EVENTS.md#other-entrypoints) | Missing | WebSockets, inbound `connect`, Durable Objects, RPC and Workflows. |
 
 ## Verify
 
@@ -45,8 +50,14 @@ blood test pkg/router --engine native --release
 vp run build
 ```
 
-The tests cover the portable Web APIs and router. The build compiles all example Workers;
-use the example guides to exercise runtime bindings locally.
+The native tests cover the portable Web APIs and router. The build compiles
+the examples. See [PR correctness checks](.github/CORRECTNESS.md) for binding
+and adapter tests. Follow the [event checks](worker/EVENTS.md#verification)
+and example guides for local runtime coverage. Hosted delivery and telemetry
+need separate verification.
+
+See [local Strobe benchmarks](bench/README.md) to compare Blood with
+workers-rs, TypeScript or a Git revision.
 
 ## Commits
 

@@ -37,11 +37,12 @@ change first: PR automation always runs the driver on the base branch.
 
 ## PR comments
 
-After both workflows land on `main`, [PR benchmarks](../.github/workflows/benchmark.yml)
-runs on open, reopen, synchronize and ready for review for same-repository PRs into `main`.
-The introducing PR has no base-side driver. Existing PRs need a new event. Forks and runs
-without a single verified PR association get no report. A push to `main` alone does not
-refresh comments. Each comment identifies the revisions it covers.
+The [PR benchmarks workflow](../.github/workflows/benchmark.yml) runs on open,
+reopen, synchronize and ready for review for PRs targeting `main`. Changing the
+base alone does not trigger it. The default branch requires the GitHub Actions
+`measure` check on an up-to-date branch. GitHub skips the job for forks.
+Runs without a single verified PR association get no report. A push to `main`
+alone does not refresh comments. Each comment identifies the revisions it covers.
 
 The read-only job checks out the event's base and sets `BENCH_HEAD` so `vp run bench:pr`
 archives both exact SDK commits. Driver, fixture, dependencies and compiler come from
@@ -69,7 +70,22 @@ It updates one marked GitHub Actions bot comment, including failures, unsupporte
 results, a changed base or removal of previously affected paths. New unrelated PRs
 stay silent. GitHub's 3,000-file API limit can prevent scope verification.
 Results are untrusted and hosted timing is noisy. Reproduce locally before drawing
-conclusions. No throughput threshold gates merges; leave these jobs optional.
+conclusions. The check requires a successful run or an explicit skip. There is
+no throughput threshold.
+
+### Verify a report before merging
+
+1. Open `PR benchmarks` for the current PR head. Check the `measure` job and
+   the artifact for that run attempt. For a docs-only change, the comparison
+   step should be skipped and `benchmark.json` should say `status: "skipped"`.
+2. Keep the PR open until the separate `Report PR benchmarks` workflow finishes.
+   Find it in Actions on the default branch. It runs after `measure` and does
+   not appear as a required check on the PR head. A missing run is distinct
+   from a job GitHub explicitly skipped.
+3. For an eligible SDK change, check the bot comment against the base and head
+   SHAs and selected cases. A later run should update the same comment. A new
+   docs-only PR should have no benchmark comment. A closed PR or superseded
+   head cannot receive a fresh report.
 
 Run `node --test pkg/web_sys/tests/benchmark-report.mjs` with Git, zip and unzip.
 The writer uses [GitHub's `queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
