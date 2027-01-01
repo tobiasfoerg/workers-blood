@@ -1,5 +1,21 @@
 import { expect, test } from "vite-plus/test"
 import { affected, smoke } from "../../../bench/ci/scope.mjs"
+import { bloodsDependencies } from "../../../bench/bloods.mjs"
+
+test("the Blood lock selects all routes and pins both fixture dependencies", () => {
+  expect(affected(["package.lock"])).toEqual(affected(["workspace.blood"]))
+  const pin = `commit: "${"a".repeat(40)}"`
+  const deps = bloodsDependencies(`${pin}\n${pin}`)
+  for (const [index, name] of ["web_sys", "router"].entries()) {
+    expect(deps[index]).toContain(
+      `url: "https://github.com/tobiasfoerg/bloods.git", rev: "${"a".repeat(40)}", path: "pkg/${name}"`,
+    )
+    expect(deps[index]).toContain("caps: []")
+  }
+  for (const lock of [pin, `${pin}\ncommit: "main"`, `${pin}\ncommit: "${"b".repeat(40)}"`]) {
+    expect(() => bloodsDependencies(lock)).toThrow(/immutable commit/)
+  }
+})
 
 test("test-only edits keep the PR benchmark scope empty", () => {
   expect(affected(["pkg/web_sys/tests/scope.test.ts", "vite.config.ts"])).toEqual([])

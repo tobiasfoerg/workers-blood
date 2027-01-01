@@ -1,9 +1,18 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { seed } from "./workload.mjs"
+import { resolveBloods } from "./bloods.mjs"
 
 export const wrangler = resolve("examples/kv/node_modules/.bin/wrangler")
 export const runtimeEnv = {
@@ -66,11 +75,21 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
   // Archive the revision's own packages, including dependencies retired since then.
   const paths = ["workspace.blood", "worker", "worker_build", "pkg"]
   if (base) {
+    if (command("git", ["ls-tree", "--name-only", base, "--", "package.lock"]))
+      paths.push("package.lock")
     const archive = execFileSync("git", ["archive", base, "--", ...paths], { maxBuffer: 64 << 20 })
     execFileSync("tar", ["-xf", "-"], { cwd: dir, input: archive })
   } else {
     // Include local changes, additions and deletions without staging or touching the index.
-    const files = command("git", ["ls-files", "-z", "-co", "--exclude-standard", "--", ...paths])
+    const files = command("git", [
+      "ls-files",
+      "-z",
+      "-co",
+      "--exclude-standard",
+      "--",
+      ...paths,
+      "package.lock",
+    ])
     for (const file of files.split("\0")) {
       if (!file || !existsSync(file) || !/\.(blood|in|mjs|lock)$/.test(file)) continue
       mkdirSync(dirname(join(dir, file)), { recursive: true })
@@ -90,7 +109,15 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
   mkdirSync(join(app, "src/ext"), { recursive: true })
   // Use only fixed names. Older revisions predate the package rename and
   // some also predate the move of ResponseInit out of worker.
-  const web = existsSync(join(dir, "pkg/bloods/web_sys/package.blood")) ? "web_sys" : "web_api"
+  const manifest = readFileSync(join(dir, "worker/package.blood"), "utf8")
+  const gitWeb = /\bname:\s*"web_sys"/.test(manifest)
+  if (gitWeb && /\bname:\s*"web_api"/.test(manifest)) throw new Error("Ambiguous Web dependency")
+  const web = gitWeb ? "web_sys" : "web_api"
+  if (gitWeb && env.BLOOD_OFFLINE !== "1") {
+    env = { ...env, BLOOD_PKG_CACHE: mkdtempSync(join(dirname(dir), "packages-")) }
+  }
+  const dependency =
+    web === "web_sys" ? resolveBloods(dir, compiler, env) : `Dep { name: "web_api", caps: [] }`
   const legacy = /^pub struct ResponseInit \{/m.test(
     readFileSync(join(dir, "worker/src/http.blood"), "utf8"),
   )
@@ -109,15 +136,17 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
     join(app, "package.blood"),
     `Package {
     name: "kv_demo"
-    deps: [Dep { name: "worker", caps: [] }, Dep { name: "${web}", caps: [] }]
+    deps: [Dep { name: "worker", caps: [] }, ${dependency}]
     caps: []
     src: "src"
 }\n`,
   )
   config(app, "build/entrypoint.mjs")
   const args = ["run", "worker_build", "--"]
-  const opts = { cwd: app, env, stdio: "inherit" }
-  command(compiler, [...args, "types", "--config", "bench.json"], { cwd: app, env })
+  const offline = { ...env, BLOOD_OFFLINE: "1", GIT_ALLOW_PROTOCOL: "none" }
+  if (gitWeb) command(compiler, ["check", "--frozen"], { cwd: dir, env: offline })
+  const opts = { cwd: app, env: offline, stdio: "inherit" }
+  command(compiler, [...args, "types", "--config", "bench.json"], { cwd: app, env: offline })
   execFileSync(compiler, [...args, "kv_demo.fetch", "--typed", "--config", "bench.json"], opts)
   return {
     dir: app,
