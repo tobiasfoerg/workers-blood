@@ -89,6 +89,16 @@ accessor. Set `run_worker_first` when matching files should reach your handler.
 The generated selector pairs each name with its family and exposes only
 `fetch(request)` through the existing HTTP continuation.
 
+`version_metadata`, `ratelimits` and `analytics_engine_datasets` generate
+`worker.VersionMetadata`, `worker.RateLimit` and `worker.AnalyticsEngine`
+accessors, subject to the same aliases, collision checks and named-environment
+isolation. Their declarations are validated locally (binding names, positive
+integer `namespace_id`, `simple.limit`, `period` 10 or 60, optional
+`scope: "global"`, dataset names and optional boolean `remote`) while
+configuration values such as limits, periods, scopes, namespace IDs and
+dataset names are omitted from generated source. See the
+[local telemetry example](../examples/telemetry/README.md).
+
 `durable_objects.bindings` generates `worker.DurableObjectNamespace`
 accessors. Declare the local class and its migration in Wrangler as in the
 [counter example](../examples/objects/README.md). Select one class per build.

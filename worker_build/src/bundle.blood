@@ -296,7 +296,7 @@ priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>, durable: boo
         let .Some(count) = leb(mut imports) else { return false }
         let allowed: Vec<str> = ["blood_console_write", "blood_wait_until", "blood_pass_through", "blood_env_read",
             "blood_now_ms", "blood_abort_schedule", "blood_request_id", "blood_watch_request", "blood_retain_controller",
-            "blood_delivery", "blood_email_reject"]
+            "blood_delivery", "blood_email_reject", "blood_analytics_write"]
         for port in ports { allowed.push(port.clone()) }
         if web { for name in web_symbols() { allowed.push(name.clone()) } }
         if durable {
@@ -348,7 +348,7 @@ priv fn fetch_hooks(app: str, fetch: str) -> Vec<str>
         let name = line[at + 3..end]
         names.push(name.clone())
         if name == "$app.${fetch}_resume" {
-            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent", "worker.QueueEvent", "worker.RpcEvent"] {
+            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent", "worker.QueueEvent", "worker.RpcEvent", "worker.RateLimitEvent"] {
                 if line.contains(": $input,") { names.push(input.clone()) }
             }
         }
@@ -476,7 +476,8 @@ Workspace {
     let auto_pull = hooks.contains("$app.${fetch}_pull")
     let has_wait = hooks.contains("$app.${fetch}_wait_until")
     let has_resume = hooks.contains("$app.${fetch}_resume")
-    let producers = hooks.contains("worker.QueueEvent")
+    let rate_limits = hooks.contains("worker.RateLimitEvent")
+    let producers = rate_limits || hooks.contains("worker.QueueEvent")
     let secrets = producers || hooks.contains("worker.SecretEvent")
     let d1 = secrets || hooks.contains("worker.D1Event")
     let r2 = d1 || hooks.contains("worker.R2Event")
@@ -597,6 +598,10 @@ namespace worker
 pub fn invocation_id(ctx: Context) -> u64 { ctx.env.invocation }
 pub fn env_id(env: Env) -> u64 { env.invocation }
 
+pub fn metadata_target(meta: VersionMetadata) -> (u64, str) {
+    (meta.target.invocation, meta.target.name.clone())
+}
+
 pub fn object_target(ns: DurableObjectNamespace) -> (u64, str) {
     (ns.target.invocation, ns.target.name.clone())
 }
@@ -666,7 +671,8 @@ Package {
             "blood_now_ms", "blood_abort_schedule", "worker_abort_timer", "worker_release_timer",
             "blood_request_id", "blood_watch_request", "worker_abort_request", "worker_release_request",
             "blood_retain_controller", "worker_release_controller", "blood_delivery", "worker_queue", "worker_scheduled",
-            "blood_email_reject", "worker_email", "worker_tail", "worker_test", "worker_trace", "worker_tail_stream"$symbols]
+            "blood_email_reject", "worker_email", "worker_tail", "worker_test", "worker_trace", "worker_tail_stream",
+            "blood_analytics_write"$symbols]
         common: Link { ld_flags: ["--allow-undefined"] }
     }
 }
@@ -686,7 +692,7 @@ Package {
             std.Malformed { .. } => fail std.sys.io(.Invalid, "resume.blood.in"),
             _ => ?,
         }
-        let event_type = if producers { "worker.QueueEvent" } else if secrets { "worker.SecretEvent" } else if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
+        let event_type = if rate_limits { "worker.RateLimitEvent" } else if producers { "worker.QueueEvent" } else if secrets { "worker.SecretEvent" } else if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
         if resources {
             let layer = std.sys.Fs.read_text("$tools/ports.blood.in") catch {
                 std.Malformed { .. } => fail std.sys.io(.Invalid, "ports.blood.in"),
@@ -760,6 +766,14 @@ Package {
                     pack_operation(json, worker.email_packet(move action, invocation), .None, mut length, mut init_length)
 """ } else { "missing_delivery(mut length, mut init_length, mut flags)" }
         let email_event = if email && producers { "if family == 249 { return .Email(worker.email_result(code)) }" } else { "" }
+        let rate_limit_step = if rate_limits { """
+                    flags = 251
+                    pack_operation(json, worker.rate_limit_packet(move action, invocation), .None, mut length, mut init_length)
+""" } else { """
+                    let error = worker.Response.new(.Text("Rate limit operation requires worker.RateLimitEvent"), web_sys.ResponseInit { status: 500 }) ?? worker.Response.error()
+                    finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
+""" }
+        let rate_limit_event = if rate_limits { "if family == 251 { return .RateLimit(worker.rate_limit_result(code)) }" } else { "" }
         let rpc_step = if rpc { """
                     flags = 250
                     pack_operation(json, worker.rpc_packet(move action, invocation), .None, mut length, mut init_length)
@@ -769,9 +783,10 @@ Package {
 """ }
         let decode_event = if rpc { "worker.rpc_result(code, info, family)" } else { "event(code, info, bytes, family, env, invocation)" }
         source.replace("RESUME_CALLBACK", "$app.${fetch}_resume").replace("EVENT_TYPE", event_type).replace("STREAM_STEP", stream_step)
-            .replace("RPC_STEP", rpc_step).replace("DECODE_EVENT", decode_event)
+            .replace("RPC_STEP", rpc_step).replace("RATE_LIMIT_STEP", rate_limit_step).replace("DECODE_EVENT", decode_event)
             .replace("EMAIL_STEP", email_step).replace("EMAIL_EVENT", email_event)
             .replace("QUEUE_STEP", queue_step).replace("QUEUE_EVENT", queue_event)
+            .replace("RATE_LIMIT_EVENT", rate_limit_event)
             .replace("KV_EVENT", kv_event).replace("KV_STEP", kv_step)
     } else { "" }
     let body = if !has_body { "" } else {
@@ -884,6 +899,9 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
         .replace("/* RPC_CLIENT */", calls).replace("/* RPC_SERVER */", methods_rpc)
         .replace("/* SECRET_GUARDS */", secret_guards(selected))
+        .replace("/* VERSION_METADATA */", selectors(selected, "version_metadata"))
+        .replace("/* ANALYTICS */", selectors(selected, "analytics"))
+        .replace("/* RATE_LIMIT */", selectors(selected, "ratelimit"))
         .replace("/* FETCHERS */", fetchers)
         .replace("/* QUEUES */", queues).replace("/* EVENTS */", exports)
         .replace("/* BINDINGS */", "$kv$buckets$databases$stores")

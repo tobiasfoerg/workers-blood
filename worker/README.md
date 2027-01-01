@@ -65,14 +65,15 @@ Choose the narrowest event type that covers the handler. Each row includes
 the operations above it. The [builder](../worker_build/README.md) uses the
 resume signature to select host calls.
 
-| Resume parameter       | Additional steps    | Example                                          |
-| ---------------------- | ------------------- | ------------------------------------------------ |
-| `worker.Event`         | `.Fetch`, `.Cache`  | [Proxy](../examples/proxy/README.md)             |
-| `worker.ResourceEvent` | `.Kv`, `.Stream`    | [KV](../examples/kv/README.md)                   |
-| `worker.R2Event`       | `.R2`               | [R2](../examples/r2/README.md)                   |
-| `worker.D1Event`       | `.D1`               | [D1](../examples/d1/README.md)                   |
-| `worker.SecretEvent`   | Secrets Store `get` | [Environment](../examples/environment/README.md) |
-| `worker.QueueEvent`    | `.Queue`, `.Email`  | [Events](../examples/events/README.md)           |
+| Resume parameter        | Additional steps    | Example                                          |
+| ----------------------- | ------------------- | ------------------------------------------------ |
+| `worker.Event`          | `.Fetch`, `.Cache`  | [Proxy](../examples/proxy/README.md)             |
+| `worker.ResourceEvent`  | `.Kv`, `.Stream`    | [KV](../examples/kv/README.md)                   |
+| `worker.R2Event`        | `.R2`               | [R2](../examples/r2/README.md)                   |
+| `worker.D1Event`        | `.D1`               | [D1](../examples/d1/README.md)                   |
+| `worker.SecretEvent`    | Secrets Store `get` | [Environment](../examples/environment/README.md) |
+| `worker.QueueEvent`     | `.Queue`, `.Email`  | [Events](../examples/events/README.md)           |
+| `worker.RateLimitEvent` | `.RateLimit`        | [Telemetry](../examples/telemetry/README.md)     |
 
 For [non-HTTP callbacks](EVENTS.md) return `.Done` or `.Fail` after the last
 operation. The same module can serve Fetch and receive other events.
@@ -284,6 +285,58 @@ stale scope and limit failures are distinct. Native rejection, including a
 missing value inside the store, yields `.Unavailable` without diagnostic text.
 There is no store enumeration, mutation, or cancellation API. See the
 [local redaction checks](../examples/environment/README.md).
+
+### Version metadata, rate limiting and analytics
+
+Generated accessors cover Wrangler's `version_metadata`, `ratelimits` and
+`analytics_engine_datasets` entries. These declarations are not inherited by
+named environments; pass the same `--env` and `--config` when generating types
+and building. Binding names that collide with `Env` methods or contain
+punctuation need a stable alias in `bindings.aliases.jsonc`. Resource IDs,
+limits, periods, scopes and dataset names stay out of generated source. The
+[local telemetry example](../examples/telemetry/README.md) documents local
+runtime support and hosted-only behavior.
+
+**Deployment version metadata.** `env.VERSION_METADATA().read()` returns
+`worker.VersionMetadataValue { id, tag, timestamp }` and needs
+`worker.Environment`. `tag` can be empty. This binding describes the deployed
+Worker version; it is separate from the optional per-invocation
+[`Context.version`](src/context.blood) value. Reads fail with
+`VersionMetadataError` (`MissingBinding`, `WrongBinding`, `Invalid`,
+`LimitExceeded`, `Unavailable`). Local Wrangler supplies a synthetic UUID,
+empty tag and startup timestamp.
+
+**Rate limiting.** `env.RATE_LIMITER().limit(worker.RateLimitOptions { key,
+delta })` returns an operation for
+`Step.RateLimit(operation, state)`, resumed through `worker.RateLimitEvent`.
+Match `.RateLimit(.Allowed)`, `.RateLimit(.Denied)` or
+`.RateLimit(.Error(err))`. `delta` is a positive `u32` weighted count
+defaulting to 1; a call is allowed while the preceding count is below the
+limit, even when its weight crosses it, and denied calls add nothing. Errors
+are `RateLimitError` (`MissingBinding`, `WrongBinding`, `Invalid`,
+`LimitExceeded`, `Scope`, `Unavailable`). Decisions are approximate and local
+to a Cloudflare location; local Wrangler supports weighted deltas and accepts
+`scope: "global"` without applying global counting.
+
+**Analytics Engine.** `env.ANALYTICS().write(point)` with
+`worker.AnalyticsDataPoint { blobs, doubles, indexes }` needs
+`worker.Environment` and is non-blocking. It is separate from `std.Log`
+diagnostic output and does not write logs. Blood validates the point before
+calling the host: at most 20 blobs, 16,000 cumulative UTF-8 blob bytes, 20
+finite `f64` doubles, 1 index of at most 96 UTF-8 bytes, and 250 successful
+writes per invocation. Failures are `AnalyticsError` (`MissingBinding`,
+`WrongBinding`, `Invalid`, `LimitExceeded`, `Scope`, `Unavailable`); raw
+native text and data point contents are not included. Local Wrangler accepts
+points through a simulator without local storage or query; hosted ingestion,
+querying and retention need separate verification.
+
+**Migration.** Custom `worker.Environment` layers that previously implemented
+only `read` and `read_secret` must also implement `read_version_metadata` and
+`write_analytics` (see [the service signatures](src/events.blood)). Layers
+without these bindings can fail both operations with `.MissingBinding`.
+Exhaustive matches on `worker.Operation` must handle `.RateLimit`; existing
+resume event types are unchanged. Regenerate typed accessors with
+`blood run worker_build -- types` in each affected app and rebuild the Worker.
 
 ### Durable Object namespaces
 

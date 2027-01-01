@@ -14,10 +14,12 @@ pub linear struct Env {
 @derive(Copy)
 pub enum EnvError { Missing, WrongType, InvalidJson, LimitExceeded, Unavailable }
 
-/// Invocation-scoped access to an explicitly named data value.
+/// Invocation-scoped access to an explicitly named environment value or small binding.
 pub service Environment {
     fn read(env: Env, name: str, kind: u32) -> str fails { EnvError }
     fn read_secret(env: Env, name: str) -> std.Redacted<str> fails { EnvError }
+    fn read_version_metadata(meta: VersionMetadata) -> str fails { VersionMetadataError }
+    fn write_analytics(engine: AnalyticsEngine, point: AnalyticsDataPoint) fails { AnalyticsError }
 }
 
 pub linear struct Context {

@@ -19,6 +19,7 @@ priv extern service Lifecycle {
     fn pass(id: u64) = "blood_pass_through"
     fn schedule(id: u64, payload: [u8], delay_ms: u32) -> i32 = "blood_wait_until"
     fn env_read(id: u64, name: [u8], kind: u32, mut out: [u8]) -> i32 = "blood_env_read"
+    fn analytics_write(id: u64, name: [u8], payload: [u8]) -> i32 = "blood_analytics_write"
 }
 
 // @durable
@@ -150,20 +151,45 @@ priv layer RuntimeDelivery: worker.Delivery needs { Lifecycle } {
 priv layer RuntimeEnv: worker.Environment needs { Lifecycle } {
     fn read(env: worker.Env, name: str, kind: u32) -> str fails { worker.EnvError } {
         if kind > 1 { fail .WrongType }
-        env_value(env, name, kind)?
+        env_value(worker.env_id(env), name, kind)?
     }
     fn read_secret(env: worker.Env, name: str) -> std.Redacted<str> fails { worker.EnvError } {
-        let value = env_value(env, name, 2)?
+        let value = env_value(worker.env_id(env), name, 2)?
         std.Redacted.new<str>(move value)
+    }
+    fn read_version_metadata(meta: worker.VersionMetadata) -> str fails { worker.VersionMetadataError } {
+        let (invocation, name) = worker.metadata_target(meta)
+        if name.is_empty() { fail .MissingBinding }
+        if name.len > 256 { fail .LimitExceeded }
+        match try env_value(invocation, name, 3) {
+            .Ok(value) => value.clone(),
+            .Err(.Missing) => fail .MissingBinding,
+            .Err(.WrongType) => fail .WrongBinding,
+            .Err(.InvalidJson) => fail .Invalid,
+            .Err(.LimitExceeded) => fail .LimitExceeded,
+            .Err(.Unavailable) => fail .Unavailable,
+        }
+    }
+    fn write_analytics(engine: worker.AnalyticsEngine, point: worker.AnalyticsDataPoint) fails { worker.AnalyticsError } {
+        let (invocation, name, payload) = worker.analytics_packet(engine, point)?
+        match Lifecycle.analytics_write(invocation, name, payload) {
+            0 => (),
+            7 => fail .LimitExceeded,
+            8 => fail .Invalid,
+            12 => fail .MissingBinding,
+            13 => fail .WrongBinding,
+            15 => fail .Scope,
+            _ => fail .Unavailable,
+        }
     }
 }
 
-priv fn env_value(env: worker.Env, name: str, kind: u32) -> str needs { Lifecycle } fails { worker.EnvError } {
+priv fn env_value(invocation: u64, name: str, kind: u32) -> str needs { Lifecycle } fails { worker.EnvError } {
     if name.is_empty() { fail .Missing }
     if name.len > 256 { fail .LimitExceeded }
     let buf = Vec.zeroed_u8(512)
     defer { if kind == 2 { for i in 0..buf.len() { buf[i] = 0 } } }
-    let n = Lifecycle.env_read(worker.env_id(env), name, kind, mut buf)
+    let n = Lifecycle.env_read(invocation, name, kind, mut buf)
     if n == -1 { fail .Missing }
     if n == -2 { fail .WrongType }
     if n == -5 { fail .InvalidJson }
@@ -172,7 +198,7 @@ priv fn env_value(env: worker.Env, name: str, kind: u32) -> str needs { Lifecycl
     let size = n.to_u64()
     if size > buf.len() {
         buf.resize_u8(size, 0)
-        if Lifecycle.env_read(worker.env_id(env), name, kind, mut buf) != n { fail .Unavailable }
+        if Lifecycle.env_read(invocation, name, kind, mut buf) != n { fail .Unavailable }
     }
     std.text.from_utf8_slice(buf.view_of()[0..size]) catch { _ => fail .Unavailable }
 }
