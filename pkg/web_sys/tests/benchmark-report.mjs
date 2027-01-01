@@ -1,0 +1,150 @@
+import { strict as assert } from "node:assert"
+import { test } from "node:test"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { affected } from "../../../bench/ci/scope.mjs"
+import { decode, report, table } from "../../../bench/ci/report.mjs"
+
+const json = "pkg/web_sys/src/json_response.blood"
+const selected = ["json-c1", "json-c8"]
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), "benchmark-test-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test("git plan includes earlier changes, renames, deletions and rejects symlinks", t => {
+  const cwd = scratch(t)
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+  git("init", "-q")
+  const commit = () => {
+    git("add", "-A")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test")
+    return git("rev-parse", "HEAD")
+  }
+  mkdirSync(join(cwd, "pkg/web_sys/src"), { recursive: true })
+  writeFileSync(join(cwd, json), "source")
+  const base = commit()
+  renameSync(join(cwd, json), join(cwd, "notes.md"))
+  commit()
+  writeFileSync(join(cwd, "docs.md"), "docs")
+  const rename = commit()
+  rmSync(join(cwd, "notes.md"))
+  const deletion = commit()
+  symlinkSync("docs.md", join(cwd, "link"))
+  const link = commit()
+  git("checkout", "-q", base)
+  const output = join(cwd, "output")
+  for (const head of [rename, deletion, link]) {
+    writeFileSync(output, "")
+    execFileSync(process.execPath, [resolve("bench/ci/measure.mjs"), "plan"], {
+      cwd, env: { ...process.env, BENCH_BASE: base, BENCH_HEAD: head, GITHUB_OUTPUT: output },
+    })
+    if (head === link) assert.equal(JSON.parse(readFileSync(join(cwd, "benchmark.json"))).status, "unsupported")
+    else assert.equal(readFileSync(output, "utf8"), "cases=json-c1,json-c8\n")
+  }
+})
+
+test("full path union, including deleted sources and conservative fallback", () => {
+  assert.deepEqual(affected(["docs/setup.mdx", "README.md", "pkg/web_sys/src/stream_tests.blood"]), [])
+  assert.deepEqual(affected([".github/workflows/benchmark.yml", "examples/kv/src/main.blood", "package.json",
+    "bench/run.mjs", "pkg/web_sys/bench/main.blood", "pnpm-lock.yaml"]), [])
+  assert.deepEqual(affected([json, "README.md"]), selected)
+  assert.equal(affected(["worker_build/kv.blood.in"]).length, 18)
+  assert.equal(affected(["worker/src/kv.blood", json]).length, 20)
+  for (const path of ["worker_build/entrypoint.mjs", "pkg/web_sys/src/body.blood", "worker/new\nsource", "workspace.blood"]) {
+    assert.equal(affected([json, path]).length, 24)
+  }
+})
+
+const repo = { id: 1, full_name: "owner/repo" }
+const pull = {
+  number: 7, state: "open", changed_files: 101,
+  base: { repo, ref: "main", sha: "a".repeat(40) },
+  head: { repo, ref: "topic", sha: "b".repeat(40) },
+}
+const run = {
+  id: 42, run_number: 3, run_attempt: 1, path: ".github/workflows/benchmark.yml",
+  repository: repo, event: "pull_request", status: "completed", conclusion: "success",
+  head_repository: repo, head_branch: "topic", head_sha: pull.head.sha, pull_requests: [pull],
+}
+const identity = { base: pull.base.sha, head: pull.head.sha, pr: 7, run: 42, attempt: 1 }
+const data = {
+  ...identity, status: "ok", aligned: false,
+  rows: selected.map(id => ({ id, base: 100, head: 101, estimate: 0.01, lo: -0.02, hi: 0.04, n: 8, decided: false })),
+}
+const bot = { id: 23, user: { id: 41898282, login: "github-actions[bot]" }, body: "<!-- workers-blood:pr-benchmarks -->" }
+
+async function simulate({ changes, live = pull, final = live, comments = [bot], docs, artifact = data } = {}) {
+  const writes = []
+  let reads = 0
+  await report({ repository: repo, workflow_run: run }, async (path, method, payload) => {
+    if (method) return writes.push({ path, method, body: payload?.body })
+    switch (path) {
+      case "actions/runs/42": return { ...run, ...changes }
+      case "pulls/7": return reads++ ? final : live
+      case "issues/7/comments?per_page=100&page=1": return Array(100).fill({ ...bot, user: { id: 2 } })
+      case "issues/7/comments?per_page=100&page=2": return comments
+      case "pulls/7/files?per_page=100&page=1": return Array(100).fill({ filename: "docs/a.md" })
+      case "pulls/7/files?per_page=100&page=2": return [{ filename: "README.md", previous_filename: docs ? undefined : json }]
+      default: assert.fail(path)
+    }
+  }, async () => artifact)
+  return writes
+}
+
+test("pagination, rename source, create/update, remove duplicate bot comments", async () => {
+  const [created] = await simulate({ comments: [] })
+  assert.equal(created.method, "POST")
+  assert.match(created.body, /json-c1 .*100\.0 .*101\.0 .*\+1\.00% .*Inconclusive/)
+  assert.match(created.body, /runs\/42\/attempts\/1/)
+  assert(created.body.includes(`Main \`${identity.base}\` → PR \`${identity.head}\``))
+  assert(created.body.includes("https://github.com/owner/repo/actions/runs/42/attempts/1"))
+  const [updated, removed] = await simulate({ comments: [bot, { ...bot, id: 24 }] })
+  assert.equal(updated.path, "issues/comments/23")
+  assert.equal(updated.method, "PATCH")
+  assert.equal(removed.method, "DELETE")
+  assert.deepEqual(await simulate({ comments: [{ ...bot, body: created.body }] }), [])
+})
+
+test("ignore forks, ambiguous associations, older runs and races", async () => {
+  const fork = { ...pull, head: { ...pull.head, repo: { id: 2 } } }
+  for (const options of [
+    { changes: { path: "other" } }, { changes: { head_repository: { id: 2 } } },
+    { changes: { pull_requests: [] } }, { changes: { run_attempt: 2 } },
+    { live: fork }, { final: { ...pull, head: { ...pull.head, sha: "c".repeat(40) } } },
+    { comments: [{ ...bot, body: bot.body + "\n<!-- run: 4.1 -->" }] },
+  ]) assert.deepEqual(await simulate(options), [])
+})
+
+test("replace stale successes; stay silent on unrelated new PRs", async () => {
+  assert.deepEqual(await simulate({ docs: true, comments: [] }), [])
+  for (const [options, expected] of [
+    [{ docs: true }, /Skipped/], [{ changes: { conclusion: "failure" } }, /failed/],
+    [{ live: { ...pull, changed_files: 3001 } }, /incomplete/],
+    [{ live: { ...pull, base: { ...pull.base, sha: "d".repeat(40) } } }, /advanced/],
+    [{ artifact: { ...data, status: "unsupported" } }, /Unsupported/],
+    [{ artifact: { ...data, run: 43 } }, /Unavailable/],
+  ]) {
+    const [write] = await simulate(options)
+    assert.equal(write.method, "PATCH")
+    assert.match(write.body, expected)
+    assert.doesNotMatch(write.body, /json-c1/)
+  }
+})
+
+test("render only validated numeric fields; cap compressed and expanded bytes", t => {
+  for (const change of [{ id: "@everyone" }, { head: Infinity }, { estimate: "0" }, { n: 99 }]) {
+    assert.throws(() => table({ ...data, rows: [{ ...data.rows[0], ...change }, data.rows[1]] }, identity, selected))
+  }
+  assert.throws(() => decode(Buffer.alloc(65537)))
+  const cwd = scratch(t)
+  const zip = input => {
+    writeFileSync(join(cwd, "benchmark.json"), JSON.stringify(input))
+    return execFileSync("zip", ["-q", "-", "benchmark.json"], { cwd })
+  }
+  assert.deepEqual(decode(zip(data)), data)
+  assert.throws(() => decode(zip("a".repeat(65537))))
+})
