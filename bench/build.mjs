@@ -47,11 +47,8 @@ export function bloodToolchain() {
 }
 
 function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain()) {
-  const paths = ["workspace.blood", "worker", "worker_build", "pkg/web_sys", "pkg/tracing"]
-  // git archive rejects missing paths on revisions from before the router.
-  if (!base || command("git", ["ls-tree", "--name-only", base, "--", "pkg/router"])) {
-    paths.push("pkg/router")
-  }
+  // Archive the revision's own packages, including dependencies retired since then.
+  const paths = ["workspace.blood", "worker", "worker_build", "pkg"]
   if (base) {
     const archive = execFileSync("git", ["archive", base, "--", ...paths], { maxBuffer: 64 << 20 })
     execFileSync("tar", ["-xf", "-"], { cwd: dir, input: archive })
@@ -73,7 +70,12 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
     (aligned ? ` aligned to ${version} in disposable copy` : " unchanged"))
   const app = join(dir, "examples/kv")
   mkdirSync(join(app, "src/ext"), { recursive: true })
-  copyFileSync("pkg/web_sys/bench/main.blood", join(app, "src/main.blood"))
+  // The initializer moved to web_api. Adapt only its type name in the shared
+  // fixture so both builders still validate exactly the same response inputs.
+  const legacy = /^pub struct ResponseInit \{/m.test(readFileSync(join(dir, "worker/src/http.blood"), "utf8"))
+  const fixture = readFileSync("pkg/web_sys/bench/main.blood", "utf8")
+  writeFileSync(join(app, "src/main.blood"),
+    fixture.replaceAll(/\b(?:worker|web_api)\.ResponseInit\b/g, legacy ? "worker.ResponseInit" : "web_api.ResponseInit"))
   copyFileSync("examples/kv/src/ext/bindings.blood", join(app, "src/ext/bindings.blood"))
   writeFileSync(join(app, "package.blood"), `Package {
     name: "kv_demo"

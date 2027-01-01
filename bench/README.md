@@ -30,6 +30,11 @@ Run `node pkg/web_sys/tests/kv-binary.mjs` for single-key KV boundary, cancellat
 
 Before binding generation, the runner aligns both `workspace.blood` and the builder's staged workspace pin in disposable copies. It prints any alignment and records `baseCommit`, `blood.pins` and `base.pins` in `versions.json`. `workspace` and `builder` are the original pins; `effective` is the compiler used. An `aligned` result measures the revision's sources with adjusted pins. It does not validate the revision's original toolchain. Missing or ambiguous pins and compiler version mismatches stop the run.
 
+Each archive includes its own `pkg/` tree. The runner adapts the shared fixture's
+`ResponseInit` namespace to the staged SDK, keeping the response inputs identical.
+When updating from an older driver with a fixed package list, land the driver
+change first: PR automation always runs the driver on the base branch.
+
 ## PR comments
 
 After both workflows land on `main`, [PR benchmarks](../.github/workflows/benchmark.yml)
@@ -45,7 +50,7 @@ sides of renames and deleted paths. A later docs commit keeps earlier SDK edits 
 [Selection](ci/scope.mjs) covers both concurrency levels: JSON response changes select
 JSON, KV implementation changes select get/use/chain at all sizes, and shared or unknown
 paths within the archived SDK select all 24 cases. Only `workspace.blood`, `worker/`,
-`worker_build/` and `pkg/{router,tracing,web_sys}/` can trigger timing. Markdown, portable
+`worker_build/` and `pkg/{router,web_sys}/` can trigger timing. Markdown, portable
 tests/fixtures and the base-only `pkg/web_sys/bench/` fixture are excluded. Example,
 workflow, JS dependency and driver edits alone skip installation and timing because
 both builds would use identical SDK inputs. Symlinks and submodules are unsupported.
