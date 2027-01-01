@@ -24,7 +24,7 @@ profiles. It does not establish full Web Platform Tests (WPT) conformance.
 ## Portable events
 
 Use `web_api.EventTarget<C>` for synchronous dispatch. `C` is your callback
-state. The [Wrangler fixture](fixtures/event_target.blood.in) uses a list of
+state. The [portable fixture](fixtures/event_target.blood.in) uses a list of
 strings to record calls. Keep the `EventListener` returned by `new` to remove
 it later. Constructing another listener around the same function creates a
 new identity. Reusing the same listener, event type and capture flag keeps
@@ -49,11 +49,13 @@ entry. To dispatch the abort itself, pass an `EventTarget<AbortEvent>` to
 `subscription.dispatch_event(mut target)` after delivery. This consumes
 the pending notification just like `take()`. Close the subscription as usual.
 
-Run `node pkg/web_sys/tests/event-target.mjs` from the repository root
-after installation. It compares a Blood Worker in local Wrangler with
-Node's native `EventTarget` on nested dispatch, cancellation, propagation
-and listener failures. It uses ports 26318 and 26319 by default; set
-`EVENT_TARGET_PORT` to change the first port.
+From this package directory, `node tests/event-target.mjs` uses Blood and
+Node 24.24.0 to compare nested dispatch, cancellation, propagation and
+listener failures in both native profiles. It needs no SDK or npm packages.
+For a separate SDK check, run `node pkg/web_sys/tests/event-target-wrangler.mjs`
+from the repository root after installation. It compares the same fixture
+in local Wrangler on ports 26318 and 26319. Set `EVENT_TARGET_PORT` to
+change the first port.
 
 ## Outbound RequestInit behavior
 

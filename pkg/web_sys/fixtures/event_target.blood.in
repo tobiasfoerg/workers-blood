@@ -1,8 +1,3 @@
-namespace app
-
-@derive(worker.Start)
-pub fn start() {}
-
 priv fn outer(mut target: web_api.EventTarget<Vec<str>>, mut event: web_api.Event, mut calls: Vec<str>) -> Option<str> {
     calls.push("outer")
     if (try target.dispatch_event(mut event, mut calls)) is .Err(.AlreadyDispatching) { calls.push("busy") }
@@ -29,8 +24,7 @@ priv fn last(mut _target: web_api.EventTarget<Vec<str>>, mut _event: web_api.Eve
     .None
 }
 
-@derive(worker.Fetch)
-pub fn fetch(_req: worker.Request) -> worker.Response {
+priv fn event_trace() -> Vec<str> fails { web_api.DispatchError } {
     let target = web_api.EventTarget.new<Vec<str>>()
     let event = web_api.Event.new("x", true)
     let calls: Vec<str> = []
@@ -40,8 +34,8 @@ pub fn fetch(_req: worker.Request) -> worker.Response {
     target.add_event_listener("x", listener)
     target.add_event_listener("x", web_api.EventListener.new<Vec<str>>(immediate))
     target.add_event_listener("x", web_api.EventListener.new<Vec<str>>(last))
-    let .Ok(result) = try target.dispatch_event(mut event, mut calls) else { return worker.Response.error() }
+    let result = target.dispatch_event(mut event, mut calls)?
     if !result.accepted && event.default_prevented() { calls.push("canceled") }
     for error in result.errors { calls.push(error.clone()) }
-    worker.Response.json(calls) ?? worker.Response.error()
+    calls
 }
