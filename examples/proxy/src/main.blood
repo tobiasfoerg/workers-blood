@@ -12,7 +12,7 @@ pub struct State {
 pub fn start() needs { std.Log } { std.Log.info("proxy ready") }
 
 priv fn error(status: u16, message: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
@@ -24,7 +24,7 @@ pub fn fetch(req: worker.Request) -> worker.Step<State> {
         "if-match", "if-none-match", "if-modified-since", "if-unmodified-since"] {
         if req.inner.headers.has(name) ?? true { return error(400, "Expected an anonymous, unconditional GET") }
     }
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
     let path = url.pathname()
     match path {
         "/" | "/json" | "/html" | "/bytes" | "/empty" | "/redirect" | "/missing" => (),
@@ -36,7 +36,7 @@ pub fn fetch(req: worker.Request) -> worker.Step<State> {
 
 priv fn origin(state: State) -> worker.Step<State> needs { std.Log } {
     std.Log.info("proxy", [.Str("source", "origin")])
-    let .Ok(request) = try worker.Request.new(state.url, web_api.RequestInit { redirect: .Some(.Manual) }) else { return error(500, "Invalid origin") }
+    let .Ok(request) = try worker.Request.new(state.url, web_sys.RequestInit { redirect: .Some(.Manual) }) else { return error(500, "Invalid origin") }
     .Fetch(move request, state.clone())
 }
 
@@ -61,7 +61,7 @@ pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context)
             }
             if response.inner.status != 200 { return .Reply(move response) }
             // The basic Worker has no caching directives. Give its public assets a short TTL.
-            let .Ok(copy) = try web_api.Headers.new(headers.entries()) else { return error(502, "Invalid headers") }
+            let .Ok(copy) = try web_sys.Headers.new(headers.entries()) else { return error(502, "Invalid headers") }
             let .Ok(_) = try copy.set("Cache-Control", "public, max-age=60") else { return error(502, "Invalid cache policy") }
             response.inner.headers = move copy
             .Store(worker.caches.open("public-basic"), state.url, move response)

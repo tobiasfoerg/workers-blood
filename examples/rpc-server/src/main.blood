@@ -7,7 +7,7 @@ priv struct Health {
 }
 
 priv fn plain(status: u16, message: str) -> worker.Response {
-    worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
 }
 
 @derive(worker.Start)
@@ -16,7 +16,7 @@ pub fn start() {}
 /// Regular HTTP health route; RPC methods are separate named exports on BloodRpc.
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request) -> worker.Response {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return plain(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return plain(400, "Invalid URL") }
     if req.inner.method != "GET" { return plain(405, "Method not allowed") }
     match url.pathname() {
         "/health" => worker.Response.json(Health { ok: true, service: "rpc_server" }) ?? plain(500, "Response error"),

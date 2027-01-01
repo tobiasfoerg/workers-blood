@@ -11,17 +11,11 @@ const root = mkdtempSync(join(tmpdir(), "blood-event-probe-"))
 const app = join(root, "examples/probe")
 const info = console.info
 try {
-  for (const path of [
-    "workspace.blood",
-    "worker",
-    "worker_build",
-    "pkg/router",
-    "pkg/web_sys/package.blood",
-    "pkg/web_sys/src",
-  ])
+  for (const path of ["workspace.blood", "worker", "worker_build", "package.lock"])
     cpSync(path, join(root, path), { recursive: true })
   for (const file of [
     "queue_tests",
+    "transport_tests",
     "email_tests",
     "bindings_env_tests",
     "bindings_service_assets_tests",

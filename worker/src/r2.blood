@@ -18,7 +18,7 @@ pub struct R2Operation {
     priv key: str,
     priv options: str,
     priv bytes: Option<Vec<u8>> = .None,
-    priv stream: Option<web_api.ReadableStream> = .None,
+    priv stream: Option<web_sys.ReadableStream> = .None,
 }
 
 /// Binding, validation and host failure categories. Raw exceptions stay out of
@@ -96,7 +96,7 @@ pub enum R2Data {
     Empty,
     Text(str),
     Bytes(Vec<u8>),
-    Stream(web_api.ReadableStream),
+    Stream(web_sys.ReadableStream),
 }
 
 /// Conditional request constraints. Dates are Unix epoch milliseconds. Pass
@@ -260,8 +260,8 @@ priv fn r2_http_date(ms: i64) -> str fails { R2MetadataError } {
 /// use `R2Object.http_etag`.
 pub fn R2HttpMetadata.write_headers(
     metadata: R2HttpMetadata,
-    mut headers: web_api.Headers,
-) -> () fails { web_api.HeaderError, R2MetadataError } {
+    mut headers: web_sys.Headers,
+) -> () fails { web_sys.HeaderError, R2MetadataError } {
     let expires: Option<str> = .None
     if metadata.cache_expiry_ms is .Some(value) {
         expires = .Some(r2_http_date(value)?)
@@ -279,8 +279,8 @@ pub fn R2HttpMetadata.write_headers(
 /// range/conditional decisions remain explicit.
 pub fn R2Object.write_http_metadata(
     object: R2Object,
-    mut headers: web_api.Headers,
-) -> () fails { web_api.HeaderError, R2MetadataError } {
+    mut headers: web_sys.Headers,
+) -> () fails { web_sys.HeaderError, R2MetadataError } {
     object.http_metadata.write_headers(mut headers)?
 }
 
@@ -319,7 +319,7 @@ pub fn R2Multipart.upload_id(upload: R2Multipart) -> str {
 /// discarded download is cancelled on invocation exit.
 pub struct R2Body {
     pub object: R2Object,
-    pub stream: web_api.ReadableStream,
+    pub stream: web_sys.ReadableStream,
 }
 
 /// Outcome of a staged R2 operation.
@@ -642,7 +642,7 @@ pub fn R2.put(
     options: R2PutOptions = R2PutOptions {},
 ) -> R2Operation {
     let bytes: Option<Vec<u8>> = .None
-    let stream: Option<web_api.ReadableStream> = .None
+    let stream: Option<web_sys.ReadableStream> = .None
     match move data {
         .Empty => (),
         .Text(text) => { bytes = .Some(std.bytes.of_str(text)) },
@@ -697,7 +697,7 @@ pub fn R2.put_json<T: std.Json>(
 pub fn R2.put_stream(
     bucket: R2,
     key: str,
-    move source: web_api.ReadableStream,
+    move source: web_sys.ReadableStream,
     options: R2PutOptions = R2PutOptions {},
 ) -> R2Operation {
     R2.put(bucket, key, .Stream(move source), options)
@@ -767,7 +767,7 @@ pub fn R2.resume_multipart_upload(bucket: R2, key: str, upload_id: str) -> R2Mul
 /// Resumes with `.Part(part)`.
 pub fn R2Multipart.upload_part(upload: R2Multipart, part_number: u32, move data: R2Data) -> R2Operation {
     let bytes: Option<Vec<u8>> = .None
-    let stream: Option<web_api.ReadableStream> = .None
+    let stream: Option<web_sys.ReadableStream> = .None
     match move data {
         .Empty => (),
         .Text(text) => { bytes = .Some(std.bytes.of_str(text)) },

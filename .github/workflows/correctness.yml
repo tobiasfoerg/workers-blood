@@ -65,7 +65,7 @@ jobs:
         name: Check benchmark inputs on the merge ref
         run: |
           if git diff --quiet --no-renames HEAD^1 HEAD -- \
-            bench pkg/web_sys/bench examples/kv/src/ext/bindings.blood \
+            bench pkg/web_sys/bench package.lock worker/package.blood examples/kv/src/ext/bindings.blood \
             package.json pnpm-lock.yaml pnpm-workspace.yaml vite.config.ts \
             'pkg/web_sys/tests/benchmark-*.mjs' pkg/web_sys/tests/deltick-smoke.mjs \
             '.github/workflows/benchmark*.yml' .github/workflows/correctness.yml .github/setup-sdk; then
@@ -115,15 +115,18 @@ jobs:
           pnpm fmt
           pnpm lint
           pnpm test:js
-          pnpm exec vp staged --diff HEAD^1..HEAD
-      - name: Check and lint Blood
-        run: sh .vite-hooks/check-blood.sh
-      - name: Test Web API and router on the native engine
+      - name: Fetch locked Bloods packages and switch Blood offline
         run: |
-          for package in pkg/web_sys pkg/router; do
-            blood test "$package" --engine native
-            blood test "$package" --engine native --release
-          done
+          GIT_ALLOW_PROTOCOL=https blood pkg fetch
+          git diff --exit-code -- package.lock
+          blood check --frozen
+          echo "BLOOD_OFFLINE=1" >> "$GITHUB_ENV"
+      - name: Check and lint Blood
+        run: |
+          pnpm exec vp staged --diff HEAD^1..HEAD
+          sh .vite-hooks/check-blood.sh
+      - name: Test Web API and router on the native engine
+        run: node tools/bloods.mjs test
       - name: Reject a mismatched compiler before generation or measurement
         run: node --test pkg/web_sys/tests/compiler.mjs
       - name: Check generated bindings
@@ -140,7 +143,7 @@ jobs:
           done
       - name: Exercise generated adapters and local workerd
         run: |
-          for suite in benchmark-report adapter-retirement environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
+          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
             echo "Running $suite"
             args=(--unhandled-rejections=strict)
             if [[ "$suite" == benchmark-report ]]; then

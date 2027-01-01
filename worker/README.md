@@ -130,12 +130,12 @@ preserved separate `Set-Cookie` lines and manual gzip bytes. Worker JSON
 retains exact `std.Json` bytes (`1.0`, full-width integers); portable
 `Response.json` uses JavaScript number formatting (`1`). Use strings for
 large IDs consumed by JavaScript `Number` clients.
-Use `web_api.RequestInit` and `web_api.Headers.new()` with `worker.Request.new`.
+Use `web_sys.RequestInit` and `web_sys.Headers.new()` with `worker.Request.new`.
 Only incoming requests carry host `cf` metadata; outbound `cf` options are
 unsupported. Use `worker.Response.new(.Text("hello"))?` for a 200 text
 response. `response.is_ok()` reads Fetch's boolean `ok` property.
 Use `req.inner.json<T>()` for typed input. For `req.inner.form_data()` or
-`response.inner.form_data()` declare `needs { web_api.FileClock }`. The
+`response.inner.form_data()` declare `needs { web_sys.FileClock }`. The
 generated layer supplies the clock; Blood traits cannot declare effects.
 
 Build a fresh request to a trusted HTTP(S) URL. The transport omits inherited
@@ -158,8 +158,8 @@ CORS enforcement, cookie handling or scheduling. The header rules above
 apply independently of `credentials`.
 
 Pass `req.inner.signal` to follow a client disconnect. Combine it with
-`web_api.AbortSignal.timeout(ms)` via `AbortSignal.any` for a deadline
-(`needs { web_api.AbortTimer }`). A local controller is snapshotted at
+`web_sys.AbortSignal.timeout(ms)` via `AbortSignal.any` for a deadline
+(`needs { web_sys.AbortTimer }`). A local controller is snapshotted at
 `.Fetch`. Read its reason before dispatch. Timeouts and linked disconnects
 remain active through a streamed body; after headers they fail the stream.
 Disconnect notification depends on the runtime and compatibility flags.
@@ -175,7 +175,7 @@ storage; avoid 206 responses and `Vary: *`. Preserve range and conditional
 headers for host-generated 206/304 hits.
 
 Blood reserves `match`: use `.Cache(cache.r#match(key), move state)` for
-`Cache.match`. Strings, `web_api.URL`, `web_api.Request` and `worker.Request`
+`Cache.match`. Strings, `web_sys.URL`, `web_sys.Request` and `worker.Request`
 are accepted. Request keys copy only method, URL and headers, even after the
 body was read. `worker.CacheKey` additionally permits explicit cache `cf` options.
 Use `.Cache(cache.put(key, move response), move state)` to handle the result.
@@ -209,8 +209,8 @@ Linked Fetch signals, deadlines, explicit `with_length` declarations, tee
 branches and transforms keep their existing readers.
 
 For generated bodies and live transforms, define
-`fetch_pull(mut state: Vec<u8>, input: [u8], done: bool, signal: web_api.AbortSignal) -> Option<Vec<u8>>`.
-Declare `web_api` as a direct dependency when naming its types. Return
+`fetch_pull(mut state: Vec<u8>, input: [u8], done: bool, signal: web_sys.AbortSignal) -> Option<Vec<u8>>`.
+Declare `web_sys` as a direct dependency when naming its types. Return
 nonempty bytes from a producer or `.None` to close. A transform may return
 `.Some([])` to skip output and flush on empty input with `done=true`.
 Discard output on cancellation. Host input arrives in pieces of at most
@@ -223,7 +223,7 @@ After a disconnect, verify the stored value before assuming an upload
 completed or the previous value survived. A length declaration alone
 doesn't establish the outcome of an interrupted write. See the
 [local KV and R2 diagnostic](../pkg/web_sys/tests/interrupted-put.md).
-Pass `web_api.ResponseInit` directly to `worker.Response.new` or `.json`.
+Pass `web_sys.ResponseInit` directly to `worker.Response.new` or `.json`.
 The shared constructor checks status, status text and body restrictions.
 Set the returned `response.manual_encoding` when bytes already carry
 `Content-Encoding`, and `response.cf` for Workers metadata. These extensions

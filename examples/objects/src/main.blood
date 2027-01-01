@@ -35,7 +35,7 @@ priv struct CounterReply {
 pub fn start() {}
 
 priv fn error(status: u16, message: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
@@ -59,7 +59,7 @@ priv fn counter_step(ns: worker.DurableObjectNamespace, id: worker.DurableObject
         .Ok(stub) => stub,
         .Err(err) => return durable_error(err),
     }
-    let .Ok(object_request) = try worker.Request.new(target, web_api.RequestInit {}) else {
+    let .Ok(object_request) = try worker.Request.new(target, web_sys.RequestInit {}) else {
         return error(500, "Invalid object request")
     }
     stub.fetch(move object_request, State { action: "counter" })
@@ -68,7 +68,7 @@ priv fn counter_step(ns: worker.DurableObjectNamespace, id: worker.DurableObject
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State>
     needs { worker.DurableObjects } {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
     let ns = env.COUNTERS()
     if url.pathname() == "/objects/storage" || url.pathname() == "/objects/alarm" {
         if req.inner.method != "POST" { return error(405, "Method not allowed") }
@@ -214,22 +214,22 @@ priv fn stored_value(ctx: worker.Context, action: str, value: str) -> Stored
     Stored { value: expected }
 }
 
-priv fn storage_request(url: web_api.URL, ctx: worker.Context) -> worker.Response needs { worker.ObjectStorage } {
+priv fn storage_request(url: web_sys.URL, ctx: worker.Context) -> worker.Response needs { worker.ObjectStorage } {
     let .Some(action) = url.params.get("action") else { return worker.Response.error() }
     let value = url.params.get("value").unwrap_or("")
     let .Ok(reply) = try stored_value(ctx, action, value) else { return worker.Response.error() }
     worker.Response.json(reply) ?? worker.Response.error()
 }
 
-priv fn alarm_request(url: web_api.URL, ctx: worker.Context) -> worker.Response
-    needs { worker.ObjectAlarms, worker.ObjectStorage, web_api.FileClock } {
+priv fn alarm_request(url: web_sys.URL, ctx: worker.Context) -> worker.Response
+    needs { worker.ObjectAlarms, worker.ObjectStorage, web_sys.FileClock } {
     let .Some(action) = url.params.get("action") else { return worker.Response.error() }
     match action {
         "set" => {
             let .Some(raw) = url.params.get("delay") else { return worker.Response.error() }
             let delay = std.num.parse_i64(raw) ?? 0
             if delay < 1 || delay > 60000 { return worker.Response.error() }
-            let at = web_api.FileClock.now_ms() + delay
+            let at = web_sys.FileClock.now_ms() + delay
             if !(try worker.ObjectAlarms.set(ctx, at)).is_ok() { return worker.Response.error() }
         },
         "cancel" => {
@@ -248,8 +248,8 @@ pub fn fetch_object(
     ctx: worker.Context,
     id: str,
     mut state: ObjectState,
-) -> worker.Response needs { worker.ObjectStorage, worker.ObjectAlarms, web_api.FileClock } {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return worker.Response.error() }
+) -> worker.Response needs { worker.ObjectStorage, worker.ObjectAlarms, web_sys.FileClock } {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return worker.Response.error() }
     if url.pathname() == "/objects/alarm" { return alarm_request(url, ctx) }
     if url.pathname() == "/objects/storage" { return storage_request(url, ctx) }
     state.count += 1

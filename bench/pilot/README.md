@@ -12,15 +12,15 @@ pnpm exec vp run bench
 BENCH_BASE=origin/main pnpm exec vp run bench:pr
 ```
 
-The runner downloads [Deltick](https://github.com/tobiasfoerg/deltick) at the [pinned revision](../deltick-pin.mjs), verifies the archive SHA-256 and extracts only `lib` into a temporary workspace. `BLOOD_BIN` optionally selects an absolute path to Blood 0.0.30 with its matching standard library. The runner compiles [the typed suite](src/main.blood) as a release host executable with `web_api`, separately from the Wasm builds. `check --json` must list the native case and all 24 HTTP cases in the same order as the Node fixture. The wire test uses a local Node responder to verify keys, lane scheduling and validation failures before running real Workers.
+The runner downloads [Deltick](https://github.com/tobiasfoerg/deltick) at the [pinned revision](../deltick-pin.mjs), verifies the archive SHA-256 and extracts only `lib` into a temporary workspace. `BLOOD_BIN` optionally selects an absolute path to Blood 0.0.30 with its matching standard library. The runner compiles [the typed suite](src/main.blood) as a release host executable with `web_sys`, separately from the Wasm builds. `check --json` must list the native case and all 24 HTTP cases in the same order as the Node fixture. The wire test uses a local Node responder to verify keys, lane scheduling and validation failures before running real Workers.
 
-| Command | Work |
-|---|---|
-| `bench:check` | Build and preflight Blood, Rust and TypeScript. Run a single load on each side per selected comparison (default `get-64-c8`). |
-| `bench` | Pair Blood separately with Rust and TypeScript, reversing control order between cases. |
-| `bench:pr` | Pair a Git base with the local SDK or `BENCH_HEAD` using the active compiler and fixture. No Rust tools needed. |
-| `bench:deltick` | Require Deltick. Run native `URLSearchParams` parse + serialization and compare TypeScript with Blood. No Rust tools needed. |
-| `bench:deltick:report` | Run one HTTP suite, optionally save or compare a baseline, apply limits and render Markdown or JUnit. No Rust tools needed. |
+| Command                | Work                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `bench:check`          | Build and preflight Blood, Rust and TypeScript. Run a single load on each side per selected comparison (default `get-64-c8`). |
+| `bench`                | Pair Blood separately with Rust and TypeScript, reversing control order between cases.                                        |
+| `bench:pr`             | Pair a Git base with the local SDK or `BENCH_HEAD` using the active compiler and fixture. No Rust tools needed.               |
+| `bench:deltick`        | Require Deltick. Run native `URLSearchParams` parse + serialization and compare TypeScript with Blood. No Rust tools needed.  |
+| `bench:deltick:report` | Run one HTTP suite, optionally save or compare a baseline, apply limits and render Markdown or JUnit. No Rust tools needed.   |
 
 `BENCH_PORT` selects the first loopback port (19700 by default); each server uses two. `BENCH_CASES` selects comma-separated HTTP IDs. Deltick comparisons accept even `BENCH_PAIRS` from 2 to 1000 (default 8). `BENCH_CASE_TIMEOUT_MS` optionally caps each comparison. The CLI has a 30-second limit per HTTP sample including readiness and warmup. The runner starts local Wrangler with independently cloned KV seeds, checks all routes and limits with Node and stops the server groups on exit.
 
@@ -56,7 +56,7 @@ Use a new baseline filename. Keep the same library revision, cases, endpoints, b
 `--budgets FILE` supplies optional per-case limits. The file names existing typed cases only. For example, to require completion p95 at most 20 ms and throughput at least 100 correct responses/s:
 
 ```json
-[{"id":"wrangler/json-c8","max_p95_ns":20000000,"min_correct_per_second":100}]
+[{ "id": "wrangler/json-c8", "max_p95_ns": 20000000, "min_correct_per_second": 100 }]
 ```
 
 Each limit applies to every measured observation on both sides when paired. Zero disables that metric. Use a single-side run to enforce a limit on Blood alone.

@@ -29,16 +29,16 @@ pub fn start() {}
 
 /// Select live request input only for the streaming upload route.
 pub fn fetch_stream(req: worker.Request) -> bool {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return false }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return false }
     url.pathname() == "/kv/stream" && req.inner.method == "PUT"
 }
 
 priv fn plain(status: u16, message: str) -> worker.Response {
-    worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
 }
 
 priv fn empty(status: u16) -> worker.Response {
-    worker.Response.new(.Empty, web_api.ResponseInit { status: status }) ?? plain(500, "Response error")
+    worker.Response.new(.Empty, web_sys.ResponseInit { status: status }) ?? plain(500, "Response error")
 }
 
 priv fn method_not_allowed() -> worker.Response {
@@ -50,7 +50,7 @@ priv fn json_reply<T: std.Json>(value: T) -> worker.Response {
 }
 
 priv fn bytes_reply(move bytes: Vec<u8>) -> worker.Response {
-    let init = web_api.ResponseInit {}
+    let init = web_sys.ResponseInit {}
     let .Ok(_) = try init.headers.set("Content-Type", "application/octet-stream") else {
         return plain(500, "Response error")
     }
@@ -76,7 +76,7 @@ priv fn parse_json_bytes(move bytes: Vec<u8>) -> Option<std.json.Value> {
 
 priv fn stream_reply(move body: worker.KvBody) -> worker.Response {
     let worker.KvBody { metadata, stream, .. } = move body
-    let init = web_api.ResponseInit {}
+    let init = web_sys.ResponseInit {}
     let .Ok(_) = try init.headers.set("Content-Type", "application/octet-stream") else {
         return plain(500, "Response error")
     }
@@ -128,7 +128,7 @@ priv fn read_body_bytes(req: worker.Request) -> Option<Vec<u8>> {
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else {
         return .Reply(plain(400, "Invalid URL"))
     }
     let method = req.inner.method.clone()

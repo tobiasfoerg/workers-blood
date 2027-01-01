@@ -30,7 +30,7 @@ pub struct State {
 }
 
 priv fn plain(status: u16, message: str) -> worker.Response {
-    worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
 }
 
 priv fn error(status: u16, message: str) -> worker.Step<State> {
@@ -57,7 +57,7 @@ priv fn rpc_error(err: worker.RpcError) -> worker.Step<State> {
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
     if req.inner.method != "GET" { return error(405, "Method not allowed") }
     match url.pathname() {
         "/health" => json_step(Health { ok: true, service: "rpc_demo" }),

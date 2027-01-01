@@ -1,0 +1,21 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "router"
+      url: "https://github.com/tobiasfoerg/bloods.git"
+      version: "0.1.0"
+      commit: "e771ef73be1bd21f41006431857fc04dca7814f5"
+      hash: "blake3:14f1baeafa3f233447ce3f7d503bef6df6b534b940c4a6c34c8775b4a3270dbf"
+      path: "pkg/router"
+      deps: ["web_sys"]
+    }
+    LockedDep {
+      name: "web_sys"
+      url: "https://github.com/tobiasfoerg/bloods.git"
+      version: "0.1.0"
+      commit: "e771ef73be1bd21f41006431857fc04dca7814f5"
+      hash: "blake3:e75a4dc7054c37f9bb65d0656b8739c0abbb2eb2df7311411693e6b94fe8d401"
+      path: "pkg/web_sys"
+    }
+  ]
+}

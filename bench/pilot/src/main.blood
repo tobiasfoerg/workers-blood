@@ -63,7 +63,7 @@ priv fn define(mut s: deltick.Suite) {
     s.describe("native") { b =>
         b.fixture("search-params", deltick.Fixture<u64, str, str> {
             param: 1, batch: 128, setup: query, validate
-        }) { input => web_api.URLSearchParams.new(input).to_string() }
+        }) { input => web_sys.URLSearchParams.new(input).to_string() }
     }
     s.describe("wrangler") { b =>
         workloads(mut b, 1)

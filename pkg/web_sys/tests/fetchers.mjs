@@ -5,19 +5,13 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { dependency } from "../../../tools/bloods.mjs"
 
 const root = mkdtempSync(join(tmpdir(), "blood-fetchers-"))
 const app = join(root, "examples/dispatch")
 const original = globalThis.fetch
 try {
-  for (const path of [
-    "workspace.blood",
-    "worker",
-    "worker_build",
-    "pkg/router",
-    "pkg/web_sys/package.blood",
-    "pkg/web_sys/src",
-  ]) {
+  for (const path of ["workspace.blood", "worker", "worker_build", "package.lock"]) {
     cpSync(path, join(root, path), { recursive: true })
   }
   mkdirSync(join(app, "src"), { recursive: true })
@@ -26,7 +20,7 @@ try {
     join(app, "package.blood"),
     `Package {
     name: "dispatch_test"
-    deps: [Dep { name: "worker", caps: [] }, Dep { name: "web_api", caps: [] }]
+    deps: [Dep { name: "worker", caps: [] }, ${dependency("web_sys")}]
     caps: []
     src: "src"
 }`,

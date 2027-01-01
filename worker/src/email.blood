@@ -4,9 +4,9 @@ namespace worker
 pub struct EmailEvent {
     pub from: str,
     pub to: str,
-    pub headers: web_api.Headers,
+    pub headers: web_sys.Headers,
     pub raw_size: u64,
-    pub raw: web_api.ReadableStream,
+    pub raw: web_sys.ReadableStream,
     /// Older runtimes may omit the capability flag.
     pub can_be_forwarded: Option<bool>,
 }

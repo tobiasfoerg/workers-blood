@@ -14,6 +14,7 @@ building. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
+blood pkg fetch
 vp run basic#dev --port 18929 --inspector-port 18928
 ```
 
@@ -27,31 +28,29 @@ use local resources and need no Cloudflare credentials.
 Supported means the SDK implements the listed operations. See [SDK limits](worker/README.md#sdk-limits),
 the [compatibility policy](COMPATIBILITY.md) and the [roadmap](ROADMAP.md).
 
-| Area                                                                    | Status       | Scope                                                                                                                                                                                      |
-| ----------------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Portable Blood                                                          | Supported    | [Fetch values, URLs, forms and encoding](pkg/web_sys/README.md) and the [router](pkg/router/README.md) run without Workers.                                                                |
-| HTTP and Cache                                                          | Supported    | [Serve requests](examples/basic/README.md), [fetch and cache responses](examples/proxy/README.md) and resume [typed steps](worker/README.md#typed-steps).                                  |
-| [Fetch options](pkg/web_sys/STANDARDS.md#outbound-requestinit-behavior) | Partial      | The adapter forwards selected options and rejects nonempty `integrity` before dispatch.                                                                                                    |
-| [Streams](worker/README.md#streaming)                                   | Partial      | Stream uploads and responses, read into buffers and transform bytes. No general `WritableStream` or `TransformStream`.                                                                     |
-| [Generated bindings](worker_build/README.md#generated-bindings)         | Supported    | [Variables, secrets and Secrets Store](examples/environment/README.md), [services and assets over HTTP](examples/fetchers/README.md) and [Queue producers](worker/ENV.md).                 |
-| Storage bindings                                                        | Supported    | [KV reads and writes](examples/kv/README.md), [R2 objects and multipart uploads](examples/r2/README.md) and [D1 statements, batches and sessions](examples/d1/README.md).                  |
-| [Worker events](worker/EVENTS.md)                                       | Supported    | [Queue consumers (text or JSON) and Cron](examples/events/README.md), [inbound email and forwarding](examples/events/EMAIL.md), [Tail batches and workerd tests](examples/events/tail.md). |
-| [Streaming Tail](examples/events/tail.md#streaming)                     | Experimental | Receive selected metadata per frame.                                                                                                                                                       |
-| [Observability](worker/README.md#observability)                         | Supported    | Log with `std.Log` and enable structured logs and Workers spans with `--tracing`.                                                                                                          |
-| [Durable Objects](examples/objects/README.md)                           | Partial      | Typed namespaces, IDs, stub Fetch, one local class, [SQLite, transactions and alarms](examples/objects/STORAGE.md).                                                                        |
-| [WebSockets](examples/sockets/README.md)                                | Partial      | Server upgrades, text and binary messages, close, errors and Durable Object hibernation callbacks.                                                                                         |
-| [Service Binding RPC](examples/rpc/README.md)                           | Partial      | Declared unary calls, scalar results and invocation-scoped remote targets.                                                                                                                 |
-| [Other entrypoints](worker/EVENTS.md#other-entrypoints)                 | Missing      | Inbound `connect` and Workflows.                                                                                                                                                           |
+| Area                                                                    | Status       | Scope                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portable Blood                                                          | Supported    | [Fetch values, URLs, forms and encoding](pkg/web_sys/README.md) and the [router](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/router/README.md) run without Workers. |
+| HTTP and Cache                                                          | Supported    | [Serve requests](examples/basic/README.md), [fetch and cache responses](examples/proxy/README.md) and resume [typed steps](worker/README.md#typed-steps).                                                       |
+| [Fetch options](pkg/web_sys/STANDARDS.md#outbound-requestinit-behavior) | Partial      | The adapter forwards selected options and rejects nonempty `integrity` before dispatch.                                                                                                                         |
+| [Streams](worker/README.md#streaming)                                   | Partial      | Stream uploads and responses, read into buffers and transform bytes. No general `WritableStream` or `TransformStream`.                                                                                          |
+| [Generated bindings](worker_build/README.md#generated-bindings)         | Supported    | [Variables, secrets and Secrets Store](examples/environment/README.md), [services and assets over HTTP](examples/fetchers/README.md) and [Queue producers](worker/ENV.md).                                      |
+| Storage bindings                                                        | Supported    | [KV reads and writes](examples/kv/README.md), [R2 objects and multipart uploads](examples/r2/README.md) and [D1 statements, batches and sessions](examples/d1/README.md).                                       |
+| [Worker events](worker/EVENTS.md)                                       | Supported    | [Queue consumers (text or JSON) and Cron](examples/events/README.md), [inbound email and forwarding](examples/events/EMAIL.md), [Tail batches and workerd tests](examples/events/tail.md).                      |
+| [Streaming Tail](examples/events/tail.md#streaming)                     | Experimental | Receive selected metadata per frame.                                                                                                                                                                            |
+| [Observability](worker/README.md#observability)                         | Supported    | Log with `std.Log` and enable structured logs and Workers spans with `--tracing`.                                                                                                                               |
+| [Durable Objects](examples/objects/README.md)                           | Partial      | Typed namespaces, IDs, stub Fetch, one local class, [SQLite, transactions and alarms](examples/objects/STORAGE.md).                                                                                             |
+| [WebSockets](examples/sockets/README.md)                                | Partial      | Server upgrades, text and binary messages, close, errors and Durable Object hibernation callbacks.                                                                                                              |
+| [Service Binding RPC](examples/rpc/README.md)                           | Partial      | Declared unary calls, scalar results and invocation-scoped remote targets.                                                                                                                                      |
+| [Other entrypoints](worker/EVENTS.md#other-entrypoints)                 | Missing      | Inbound `connect` and Workflows.                                                                                                                                                                                |
 
 ## Verify
 
 ```sh
-blood check --offline
+blood pkg fetch
+blood check --frozen
 blood lint
-blood test pkg/web_sys --engine native
-blood test pkg/web_sys --engine native --release
-blood test pkg/router --engine native
-blood test pkg/router --engine native --release
+node tools/bloods.mjs test
 vp run build
 ```
 
@@ -75,8 +74,8 @@ directory, check `pnpm exec vp hooks status` and have your existing
 ## License
 
 [MIT](LICENSE). Source and redistribution notices accompany the
-[WHATWG labels](pkg/web_sys/src/encoding_labels.blood),
-[single-byte](pkg/web_sys/src/encoding_single_byte_indices.blood) and
-[multibyte indexes](pkg/web_sys/src/encoding_multibyte_indices.blood),
-[Unicode properties](pkg/web_sys/src/url_idna_properties.blood) and
-[adapted Web Platform Tests](pkg/web_sys/src/encoding_wpt_tests.blood).
+[WHATWG labels](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/src/encoding_labels.blood),
+[single-byte](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/src/encoding_single_byte_indices.blood) and
+[multibyte indexes](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/src/encoding_multibyte_indices.blood),
+[Unicode properties](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/src/url_idna_properties.blood) and
+[adapted Web Platform Tests](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/src/encoding_wpt_tests.blood).

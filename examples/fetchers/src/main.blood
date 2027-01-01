@@ -18,12 +18,12 @@ priv struct ChainReply {
 pub fn start() {}
 
 priv fn error(status: u16, message: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
 priv fn request(path: str, stream: bool) -> Option<worker.Request> {
-    let .Ok(request) = try worker.Request.new("https://local.invalid$path", web_api.RequestInit {
+    let .Ok(request) = try worker.Request.new("https://local.invalid$path", web_sys.RequestInit {
         redirect: .Some(.Manual),
     }) else { return .None }
     request.stream_response = stream
@@ -33,7 +33,7 @@ priv fn request(path: str, stream: bool) -> Option<worker.Request> {
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
     if req.inner.method != "GET" { return error(405, "Method not allowed") }
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
     let pathname = url.pathname()
     let path = match pathname {
         "/service/hello" | "/chain" | "/dynamic/missing" | "/dynamic/cross-family" => "/",

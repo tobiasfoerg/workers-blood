@@ -6,10 +6,9 @@ adapter and all available D1 fixtures in a temporary workspace:
 
 ```sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/d1-rows.XXXXXX")
-mkdir -p "$scratch/pkg"
 cp -R worker "$scratch/worker"
-cp -R pkg/web_sys "$scratch/pkg/web_sys"
-sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
+cp package.lock "$scratch/"
+sed 's/members: .*/members: ["worker"]/' workspace.blood \
   > "$scratch/workspace.blood"
 {
   head -n 1 worker_build/d1.blood.in

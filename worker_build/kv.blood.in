@@ -112,14 +112,14 @@ priv fn kv_metadata_scan(text: str) -> bool {
 // the JSON with ECMAScript property and number rules.
 priv fn kv_parse_metadata(text: str) -> Option<str> {
     if !kv_metadata_scan(text) { return .None }
-    let result = try web_api.native_json(text)
+    let result = try web_sys.native_json(text)
     let .Ok(compact) = result else { return .None }
     .Some(move compact)
 }
 
 priv fn kv_metadata_value(move value: std.json.Value) -> Option<str> {
     let text = std.json.encode(value)
-    let result = try web_api.native_json(text)
+    let result = try web_sys.native_json(text)
     let .Ok(compact) = result else { return .None }
     .Some(move compact)
 }
@@ -348,7 +348,7 @@ priv fn kv_packet(move op: NamespaceRequest, current: u64, now_ms: i64) -> (Nati
         kind = "scope"
     } else if move stream is .Some(source) {
         exact_length = source.length()
-        let (payload, flags) = web_api.reader_source(move source, current)
+        let (payload, flags) = reader_source(move source, current)
         bytes = move payload
         mode = flags
     }
@@ -877,7 +877,7 @@ pub fn native_kv(code: u32, info: [u8], bytes: [u8], invocation: u64) -> KvResul
         return .Body(KvBody {
             metadata,
             cache_status,
-            stream: web_api.object_source(invocation, facts.source),
+            stream: object_source(invocation, facts.source),
         })
     }
     if tag.starts_with("getMany:") || tag.starts_with("getManyWithMetadata:") {

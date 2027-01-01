@@ -33,7 +33,11 @@ Run `node pkg/web_sys/tests/kv-binary.mjs` for single-key KV boundary, cancellat
 
 Before binding generation, the runner aligns both `workspace.blood` and the builder's staged workspace pin in disposable copies. It prints any alignment and records `baseCommit`, `blood.pins` and `base.pins` in `versions.json`. `workspace` and `builder` are the original pins; `effective` is the compiler used. An `aligned` result measures the revision's sources with adjusted pins. It does not validate the revision's original toolchain. Missing or ambiguous pins and compiler version mismatches stop the run.
 
-Each archive includes its own `pkg/` tree. The runner adapts the shared fixture's
+Each archive includes its own `pkg/` tree and, when present, `package.lock`.
+The driver verifies each side's lock against the public Bloods Git packages in
+a fresh cache before building offline. The pilot uses the driver's own lock.
+For offline runs, prefetch both revisions with `blood pkg fetch` and set
+`BLOOD_OFFLINE=1`. The runner adapts the shared fixture's
 `ResponseInit` namespace to the staged SDK, keeping the response inputs identical.
 When updating from an older driver with a fixed package list, land the driver
 change first: PR automation always runs the driver on the base branch.
@@ -65,7 +69,7 @@ KV changes exercise `get-64-c1`, `use-131072-c8` and `chain-2097152-c8`.
 Changes to both groups run all five cases. Shared SDK changes run those
 five plus `http-c1` and `stream-c8`.
 Run `pnpm exec vp run bench:pr` locally for all 24 cases.
-Only `workspace.blood`, `worker/`,
+Only `workspace.blood`, `package.lock`, `worker/`,
 `worker_build/` and `pkg/{router,web_sys}/` can trigger timing. Markdown, portable
 tests/fixtures and the base-only `pkg/web_sys/bench/` fixture are excluded. Example,
 workflow, JS dependency and driver edits alone skip installation and timing because
@@ -125,14 +129,14 @@ the [JSON response benchmarks](../pkg/web_sys/fixtures/response_render.md).
 
 Append `-c1` or `-c8` for one or eight concurrent request lanes. For KV replace `N` with `64`, `131072` or `2097152` bytes.
 
-| ID prefix | GET response |
-|---|---|
-| `http` | `hello` as plain text |
-| `json` | Serialize `{"ok":true,"message":"hello","count":42}` in this order |
-| `stream` | Eight 16 KiB chunks of `x`; verify all bytes independently of HTTP packet boundaries |
-| `get-N` | Return the value unchanged |
-| `use-N` | XOR the first byte with 255 |
-| `chain-N` | Decode a UTF-8 link, then fetch its target |
+| ID prefix | GET response                                                                         |
+| --------- | ------------------------------------------------------------------------------------ |
+| `http`    | `hello` as plain text                                                                |
+| `json`    | Serialize `{"ok":true,"message":"hello","count":42}` in this order                   |
+| `stream`  | Eight 16 KiB chunks of `x`; verify all bytes independently of HTTP packet boundaries |
+| `get-N`   | Return the value unchanged                                                           |
+| `use-N`   | XOR the first byte with 255                                                          |
+| `chain-N` | Decode a UTF-8 link, then fetch its target                                           |
 
 The runner builds the checkout's actual typed Step adapter with tracing off and compiler defaults. It applies no experimental transport patches. TypeScript uses native `arrayBuffer` and can return the buffer directly or modify a view. Blood and Rust move bytes through Wasm. Wrangler seeds deterministic binary data once and clones private stores for separate local servers. Each lane uses distinct keys. Preflight checks include zero bytes, missing (404), invalid key and malformed UTF-8 (502), exactly 4 MiB and one byte over. Blood rejects oversized reads with 502; TS checks after allocation. Rust accepts the oversized body, which is checked in full.
 

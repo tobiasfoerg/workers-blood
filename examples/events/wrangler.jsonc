@@ -10,13 +10,13 @@
         "queue": "workers-blood-jobs",
         "max_batch_size": 10,
         "max_batch_timeout": 1,
-        "max_retries": 2
-      }
-    ]
+        "max_retries": 2,
+      },
+    ],
   },
   "triggers": { "crons": ["*/5 * * * *"] },
   "build": {
     "command": "vp run build",
-    "watch_dir": ["src", "../../worker/src", "../../pkg/web_sys/src", "../../worker_build"]
-  }
+    "watch_dir": ["src", "../../worker/src", "../../package.lock", "../../worker_build"],
+  },
 }

@@ -1,4 +1,4 @@
-namespace web_api
+namespace web_sys
 
 @derive(std.Json)
 priv struct BenchRecord {
@@ -19,7 +19,7 @@ priv enum BenchPhase {
 priv fn bench_records(mut b: std.perf.Bencher, count: u64, phase: BenchPhase) -> u64 {
     // Keep the two number policies distinct before timing either constructor.
     let id: u64 = 9007199254740993
-    let exact = Response.json_worker(id) ?? Response.error()
+    let exact = Response.json_server(id) ?? Response.error()
     let portable = Response.json(id) ?? Response.error()
     assert std.bytes.eq(exact.body.buffer(), b"9007199254740993")
     assert std.bytes.eq(portable.body.buffer(), b"9007199254740992")
@@ -53,7 +53,7 @@ priv fn bench_response<T: std.Json>(mut b: std.perf.Bencher, value: T, input_len
         let len = match phase {
             .Encode => bench_observe(std.json.encode(value)),
             .Worker => {
-                let .Ok(response) = try Response.json_worker(value) else {
+                let .Ok(response) = try Response.json_server(value) else {
                     assert false
                     return 0
                 }

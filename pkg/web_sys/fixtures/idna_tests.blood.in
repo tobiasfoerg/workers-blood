@@ -1,4 +1,4 @@
-namespace web_api
+namespace web_sys
 
 // Run in a disposable copy; see "Reproduce the IDNA differential" in ../README.md.
 test "WPT IdnaTestV2 raw JSON through Web IDL USVString conversion" {

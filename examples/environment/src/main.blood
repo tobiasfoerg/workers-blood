@@ -20,7 +20,7 @@ priv struct WrongConfig {
 pub fn start() {}
 
 priv fn step_reply(status: u16, category: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(category.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(category.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
@@ -55,7 +55,7 @@ pub fn fetch(
     env: worker.Env,
     ctx: worker.Context,
 ) -> worker.Step<State> needs { worker.Environment } {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else {
         return step_reply(400, "invalid_url")
     }
     if req.inner.method != "GET" { return step_reply(405, "method_not_allowed") }

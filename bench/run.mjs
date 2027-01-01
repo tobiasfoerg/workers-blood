@@ -1,6 +1,15 @@
 import { spawn } from "node:child_process"
 import { createServer } from "node:net"
-import { appendFileSync, cpSync, mkdtempSync, mkdirSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  cpSync,
+  mkdtempSync,
+  mkdirSync,
+  openSync,
+  closeSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -16,32 +25,64 @@ const mode = process.argv[2]
 const check = mode === "check"
 const pr = mode === "pr"
 const pairs = Number(process.env.BENCH_PAIRS ?? (mode === "report" ? 12 : 8))
-if (!check && (pairs % 2 || pairs > 1000)) throw new Error("Deltick requires an even BENCH_PAIRS in 2..1000")
+if (!check && (pairs % 2 || pairs > 1000))
+  throw new Error("Deltick requires an even BENCH_PAIRS in 2..1000")
 const caseTimeout = Number(process.env.BENCH_CASE_TIMEOUT_MS ?? 0)
 if (!Number.isInteger(caseTimeout) || caseTimeout < 0 || caseTimeout > 2147483647) {
   throw new Error("Expected BENCH_CASE_TIMEOUT_MS in 0..2147483647")
 }
-const selected = [...new Set(process.env.BENCH_CASES?.split(",") ?? (check ? ["get-64-c8"] : cases.keys()))]
-if (!Number.isInteger(pairs) || pairs < 2 || selected.some(id => !cases.has(id))) {
+const selected = [
+  ...new Set(process.env.BENCH_CASES?.split(",") ?? (check ? ["get-64-c8"] : cases.keys())),
+]
+if (!Number.isInteger(pairs) || pairs < 2 || selected.some((id) => !cases.has(id))) {
   throw new Error(`Expected BENCH_PAIRS >= 2 and BENCH_CASES from ${[...cases.keys()]}`)
 }
-const base = pr ? command("git", ["rev-parse", "--verify", "--end-of-options", `${process.env.BENCH_BASE || "origin/main"}^{commit}`]) : null
-// CI keeps the driver, fixture and dependencies at the base revision.
-const revision = pr && process.env.BENCH_HEAD
-  ? command("git", ["rev-parse", "--verify", "--end-of-options", `${process.env.BENCH_HEAD}^{commit}`])
+const base = pr
+  ? command("git", [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${process.env.BENCH_BASE || "origin/main"}^{commit}`,
+    ])
   : null
+// CI keeps the driver, fixture and dependencies at the base revision.
+const revision =
+  pr && process.env.BENCH_HEAD
+    ? command("git", [
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        `${process.env.BENCH_HEAD}^{commit}`,
+      ])
+    : null
 const report = mode === "report" ? reportOptions(process.argv.slice(3), selected) : null
-if (report && caseTimeout) throw new Error("BENCH_CASE_TIMEOUT_MS applies to individual comparisons, not grouped reports")
-const names = pr ? ["blood", "base"] : report && !report.paired ? ["blood"]
-  : mode === "deltick" || report ? ["blood", "ts"] : ["blood", "rust", "ts"]
+if (report && caseTimeout)
+  throw new Error("BENCH_CASE_TIMEOUT_MS applies to individual comparisons, not grouped reports")
+const names = pr
+  ? ["blood", "base"]
+  : report && !report.paired
+    ? ["blood"]
+    : mode === "deltick" || report
+      ? ["blood", "ts"]
+      : ["blood", "rust", "ts"]
 const firstPort = Number(process.env.BENCH_PORT ?? 19700)
-if (!Number.isInteger(firstPort) || firstPort < 1 || firstPort + 2 * names.length > 65536) throw new Error("Invalid BENCH_PORT")
-const require = createRequire(import.meta.resolve("../examples/kv/node_modules/wrangler/package.json"))
+if (!Number.isInteger(firstPort) || firstPort < 1 || firstPort + 2 * names.length > 65536)
+  throw new Error("Invalid BENCH_PORT")
+const require = createRequire(
+  import.meta.resolve("../examples/kv/node_modules/wrangler/package.json"),
+)
 const versions = {
-  mode, baseCommit: base, head: revision ?? command("git", ["rev-parse", "HEAD"]), status: command("git", ["status", "--short"]),
-  node: process.version, engine: "deltick", libraryRevision,
+  mode,
+  baseCommit: base,
+  head: revision ?? command("git", ["rev-parse", "HEAD"]),
+  status: command("git", ["status", "--short"]),
+  node: process.version,
+  engine: "deltick",
+  libraryRevision,
   wrangler: require("./package.json").version,
-  workerd: require("workerd/package.json").version, selected, pairs: check || report?.paired === false ? null : pairs,
+  workerd: require("workerd/package.json").version,
+  selected,
+  pairs: check || report?.paired === false ? null : pairs,
   repeats: report ? pairs : undefined,
 }
 mkdirSync("bench/out", { recursive: true })
@@ -54,7 +95,11 @@ function stop(signal) {
   suite?.stop(signal)
   for (const { child } of servers) {
     if (!child.pid) continue
-    try { process.kill(-child.pid, signal) } catch (e) { if (e.code !== "ESRCH") throw e }
+    try {
+      process.kill(-child.pid, signal)
+    } catch (e) {
+      if (e.code !== "ESRCH") throw e
+    }
   }
 }
 // Wrangler groups are detached. Reap them even when validation fails or a case stalls.
@@ -89,12 +134,31 @@ async function start(name, dir) {
   const db = join(root, `db-${name}`)
   cpSync(join(root, "seed"), db, { recursive: true })
   const fd = openSync(join(output, `${name}.log`), "w")
-  const child = spawn(wrangler, ["dev", "--local", "--config", "bench.json", "--ip", "127.0.0.1",
-    "--port", String(port), "--inspector-port", String(port + 1), "--persist-to", db, "--log-level", "error"],
-    { cwd: dir, detached: true, env: runtimeEnv, stdio: ["ignore", fd, fd] })
+  const child = spawn(
+    wrangler,
+    [
+      "dev",
+      "--local",
+      "--config",
+      "bench.json",
+      "--ip",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--inspector-port",
+      String(port + 1),
+      "--persist-to",
+      db,
+      "--log-level",
+      "error",
+    ],
+    { cwd: dir, detached: true, env: runtimeEnv, stdio: ["ignore", fd, fd] },
+  )
   closeSync(fd)
   let launchError
-  child.once("error", error => { launchError = error })
+  child.once("error", (error) => {
+    launchError = error
+  })
   child.unref()
   servers.push({ name, child, port })
   for (let i = 0; i < 120 && child.exitCode === null; i++) {
@@ -103,17 +167,21 @@ async function start(name, dir) {
     try {
       await read(port, "/get/missing", undefined, Buffer.alloc(0), 404)
       return
-    } catch (e) { if (e.code !== "ECONNREFUSED") throw e }
+    } catch (e) {
+      if (e.code !== "ECONNREFUSED") throw e
+    }
   }
   throw launchError ?? new Error(`Cannot start ${name}; see ${output}/${name}.log`)
 }
 
 async function compare(id, control, head) {
   const label = `${control.name}-${id}`
-  const timer = caseTimeout && setTimeout(() => {
-    console.error(`Timed out after ${caseTimeout}ms: ${label}. See ${output} for server logs.`)
-    close(1)
-  }, caseTimeout)
+  const timer =
+    caseTimeout &&
+    setTimeout(() => {
+      console.error(`Timed out after ${caseTimeout}ms: ${label}. See ${output} for server logs.`)
+      close(1)
+    }, caseTimeout)
   try {
     if (check) {
       for (const server of [control, head]) {
@@ -125,7 +193,9 @@ async function compare(id, control, head) {
     const summary = summarize(row, id, pairs)
     const result = { ...row, base: control.name, head: head.name, summary }
     appendFileSync(join(output, "summary.jsonl"), JSON.stringify(result) + "\n")
-    console.log(`${label}: ${summary.base.toFixed(1)} → ${summary.head.toFixed(1)} correct/s; median paired change ${(100 * summary.estimate).toFixed(2)}%`)
+    console.log(
+      `${label}: ${summary.base.toFixed(1)} → ${summary.head.toFixed(1)} correct/s; median paired change ${(100 * summary.estimate).toFixed(2)}%`,
+    )
   } finally {
     clearTimeout(timer)
   }
@@ -137,10 +207,14 @@ async function memory({ name, port, child }) {
   let pid
   try {
     const processes = command("ps", ["-axo", "pid=,pgid=,comm="]).split("\n")
-    const matches = processes.map(line => line.trim().split(/\s+/)).filter(([, group, exe]) =>
-      Number(group) === child.pid && exe.endsWith("workerd")).filter(([p]) =>
-      command("lsof", ["-nP", "-p", p, "-Fn"]).split("\n").some(line =>
-        line.includes(`/db-${name}/v3/kv/`) && line.endsWith(".sqlite")))
+    const matches = processes
+      .map((line) => line.trim().split(/\s+/))
+      .filter(([, group, exe]) => Number(group) === child.pid && exe.endsWith("workerd"))
+      .filter(([p]) =>
+        command("lsof", ["-nP", "-p", p, "-Fn"])
+          .split("\n")
+          .some((line) => line.includes(`/db-${name}/v3/kv/`) && line.endsWith(".sqlite")),
+      )
     if (matches.length !== 1) throw new Error("ambiguous workerd PID")
     pid = matches[0][0]
   } catch (error) {
@@ -150,10 +224,14 @@ async function memory({ name, port, child }) {
   const rss = () => Number(command("ps", ["-p", pid, "-o", "rss="]))
   const before = rss()
   let peak = before
-  const timer = setInterval(() => { peak = Math.max(peak, rss()) }, 20)
+  const timer = setInterval(() => {
+    peak = Math.max(peak, rss())
+  }, 20)
   try {
     await suite.http(`rss-${name}`, id, { port })
-  } finally { clearInterval(timer) }
+  } finally {
+    clearInterval(timer)
+  }
   peak = Math.max(peak, rss())
   await wait(2000)
   return { name, id, pid, before, peak, retained: rss() }
@@ -172,9 +250,11 @@ try {
   const toolchain = bloodToolchain()
   const cli = await stage("build and check Deltick", () => compile(root, toolchain))
   suite = client(cli, output)
-  if (mode === "deltick") await stage("native web_api", () => suite.native())
+  if (mode === "deltick") await stage("native web_sys", () => suite.native())
   for (const name of names) {
-    builds[name] = await stage(`build ${name}`, () => build(root, name, name === "base" ? base : revision, toolchain))
+    builds[name] = await stage(`build ${name}`, () =>
+      build(root, name, name === "base" ? base : revision, toolchain),
+    )
   }
   versions.seed = await stage("seed KV", () => populate(root, builds.blood.dir))
   for (const name of names) {
@@ -188,11 +268,15 @@ try {
   }
   const [head, ...controls] = servers
   if (report) {
-    await stage("grouped HTTP report", () => suite.report(report, selected, controls[0], head, pairs))
+    await stage("grouped HTTP report", () =>
+      suite.report(report, selected, controls[0], head, pairs),
+    )
   } else {
     for (const [i, id] of selected.entries()) {
       for (const control of controls) {
-        await stage(`${i + 1}/${selected.length} ${control.name}-${id}`, () => compare(id, control, head))
+        await stage(`${i + 1}/${selected.length} ${control.name}-${id}`, () =>
+          compare(id, control, head),
+        )
       }
       controls.reverse()
     }

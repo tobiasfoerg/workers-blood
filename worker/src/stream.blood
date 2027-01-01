@@ -14,8 +14,8 @@ pub enum ReaderMode { Default, Byob }
 /// Use CancelReader while locked and Cancel otherwise. If a tee returns
 /// Cancelling, advance or cancel its peer before checking Cancellation.
 pub enum StreamOperation {
-    Open(web_api.ReadableStream),
-    Pair((web_api.ReadableStream, web_api.ReadableStream)),
+    Open(web_sys.ReadableStream),
+    Pair((web_sys.ReadableStream, web_sys.ReadableStream)),
     Tee,
     Split(Branch),
     Acquire((Branch, ReaderMode)),

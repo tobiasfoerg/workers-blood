@@ -7,5 +7,5 @@ if [ -z "$pin" ] || [ "$actual" != "$pin" ]; then
   exit 1
 fi
 export BLOOD_TOOLCHAIN=local
-blood check --offline
+blood check --frozen
 blood lint

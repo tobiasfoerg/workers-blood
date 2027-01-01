@@ -1,4 +1,7 @@
 import module from "./worker.wasm"
+// @web_host
+import { createHost } from "./web_sys/index.mjs"
+// @end
 // @rpc_server
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers"
 // @end
@@ -90,8 +93,17 @@ function streamSpan(ctx) {
 // callback tied to its original instance; only new requests may start afresh.
 function createRuntime() {
   let retired = false
+  // @web_host
+  const webHost = createHost({
+    memory: () => wasm.memory,
+    capabilities: ["URL", "URLSearchParams", "Headers", "TextEncoder"],
+  })
+  // @end
   const wasm = new WebAssembly.Instance(module, {
     env: {
+      // @web_host
+      ...webHost.imports,
+      // @end
       /* METHODS */
       // @durable
       blood_object_id(id, ptr, length, kind, value, size, out, capacity) {
@@ -729,6 +741,9 @@ function createRuntime() {
   function callWasm(fn, ...args) {
     if (retired) throw new Error("Worker instance retired")
     try {
+      // @web_host
+      if (webHost) return webHost.run(() => fn(...args))
+      // @end
       return fn(...args)
     } catch (error) {
       retired = true
