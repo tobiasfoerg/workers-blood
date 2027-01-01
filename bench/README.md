@@ -22,6 +22,8 @@ BENCH_BASE=origin/main BENCH_CASES=http-c1,json-c8 BENCH_PAIRS=2 pnpm bench:pr
 
 `bench:check` builds all three fixtures, checks responses across all workloads and runs Strobe `--check` on both comparisons (default `get-64-c8`). No speed thresholds. Missing tools, failed builds and mismatches fail the run.
 
+Run `node pkg/web_sys/tests/kv-binary.mjs` for single-key KV boundary, cancellation, fallback and recovery checks with simulated reader faults and the generated Blood adapter. This test needs no Rust build.
+
 `bench` compares each of [workers-rs](rust/src/lib.rs) and [plain TypeScript](typescript/worker.ts) as base against Blood as head. Their order reverses between cases. Each pairwise comparison has its own Blood samples. Strobe alternates sides and handles warmup and discarded blocks. The default is eight pairs per comparison and all 24 cases. `BENCH_CASES` selects comma-separated IDs; `BENCH_PAIRS` sets the pair count.
 
 `bench:pr` compares a trusted local Git revision (default `origin/main`, no fetch) against the current SDK files, including uncommitted changes and non-ignored new sources. Both sides use **the current checkout's Blood compiler** and the same [Blood fixture](../pkg/web_sys/bench/main.blood). Each side builds its own SDK and builder and generates its STORE binding. The base must support that compiler, fixture and builder options. No Rust tools, Git checkout changes, PR or publication required.
