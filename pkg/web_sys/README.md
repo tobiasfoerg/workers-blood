@@ -319,6 +319,9 @@ blood test pkg/web_sys --engine native
 blood test pkg/web_sys --engine native --release
 ```
 
+The [KV JSON adapter tests](fixtures/kv_json_scan.md) run separately in a
+temporary workspace with the generated adapter templates.
+
 ### Test invocation metadata
 
 Fetch, body and resume turns use the same frame reader. Run the reader and the
