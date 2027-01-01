@@ -15,9 +15,17 @@ checkout credentials and no secrets. The final job has no token permissions
 and checks out no code. It runs even after a failed or skipped dependency
 and accepts only `success`. Benchmark reporting is independent.
 
+For changes to the benchmark driver, benchmark workflows, adapter tests or
+root dependencies, this job also runs the Deltick integration tests and a
+Wrangler self-comparison on the merge ref. It requires seven cases, eight
+pairs per case, 10,368 correct measured responses, matching raw reports,
+a validated artifact and a mock comment. The smoke never uploads results
+or posts comments. The separate `measure` job uses the trusted base and
+can legitimately skip timing on a driver-only PR.
+
 ## Reproduce the checks
 
-Use the checkout's single Blood pin, Clang and `wasm-ld`, Node 24.24.0,
+Use the checkout's single Blood pin, Clang and `wasm-ld`, curl, tar, Node 24.24.0,
 pnpm 10.34.7, Git, `zip` and `unzip`. The frozen lockfile selects Vite+ and the local Workers runtime.
 Run from the root in Bash:
 
@@ -27,6 +35,9 @@ pnpm install --frozen-lockfile
 blood check --offline
 blood lint
 node --test pkg/web_sys/tests/compiler.mjs
+# For benchmark changes, in a fresh checkout without prior bench/out/pr-*:
+node --test pkg/web_sys/tests/benchmark-deltick.mjs
+node pkg/web_sys/tests/deltick-smoke.mjs
 for package in pkg/web_sys pkg/router; do
   blood test "$package" --engine native
   blood test "$package" --engine native --release

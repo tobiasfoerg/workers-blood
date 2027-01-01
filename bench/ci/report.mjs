@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { affected, smoke, smokePairs } from "./scope.mjs"
 import { summarize } from "../paired.mjs"
+import { libraryRevision, tool } from "../deltick-pin.mjs"
 
 const marker = "<!-- workers-blood:pr-benchmarks -->"
 const limit = 64 * 1024
@@ -15,10 +16,12 @@ export function table(data, identity, selected) {
   for (const [key, value] of Object.entries(identity)) assert.equal(data[key], value)
   if (data.status === "unsupported") return "Unsupported source tree (symlink or submodule)."
   assert.equal(data.status, "ok")
-  assert.equal(data.engine, "node")
+  assert.equal(data.engine, "deltick")
+  assert.equal(data.libraryRevision, libraryRevision)
   assert.equal(typeof data.aligned, "boolean")
   assert(Array.isArray(data.rows) && data.rows.length === selected.length)
   const lines = [
+    `Engine: \`${tool}\` at \`${libraryRevision}\`.`,
     "Median correct responses/s. The range is the smallest to largest observed paired change. This small sample gives no confidence interval or verdict.",
     ...(data.aligned ? ["Blood pins were aligned so both disposable builds used the same compiler."] : []),
     "",

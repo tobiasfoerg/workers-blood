@@ -8,11 +8,17 @@ import { setTimeout as wait } from "node:timers/promises"
 import { bloodToolchain, build, command, populate, runtimeEnv, wrangler } from "./build.mjs"
 import { cases, read, sample, verify } from "./workload.mjs"
 import { paired, summarize } from "./paired.mjs"
+import { client, compile, engine } from "./deltick.mjs"
+import { libraryRevision } from "./deltick-pin.mjs"
+import { reportOptions } from "./report-options.mjs"
 
 const mode = process.argv[2]
 const check = mode === "check"
 const pr = mode === "pr"
-const pairs = Number(process.env.BENCH_PAIRS ?? 8)
+const pairs = Number(process.env.BENCH_PAIRS ?? (mode === "report" ? 12 : 8))
+const selectedEngine = engine(mode, process.env)
+const useDeltick = selectedEngine === "deltick"
+if (useDeltick && !check && (pairs % 2 || pairs > 1000)) throw new Error("Deltick requires an even BENCH_PAIRS in 2..1000")
 const caseTimeout = Number(process.env.BENCH_CASE_TIMEOUT_MS ?? 0)
 if (!Number.isInteger(caseTimeout) || caseTimeout < 0 || caseTimeout > 2147483647) {
   throw new Error("Expected BENCH_CASE_TIMEOUT_MS in 0..2147483647")
@@ -26,19 +32,28 @@ const base = pr ? command("git", ["rev-parse", "--verify", "--end-of-options", `
 const revision = pr && process.env.BENCH_HEAD
   ? command("git", ["rev-parse", "--verify", "--end-of-options", `${process.env.BENCH_HEAD}^{commit}`])
   : null
-const names = pr ? ["blood", "base"] : ["blood", "rust", "ts"]
+const report = mode === "report" ? reportOptions(process.argv.slice(3), selected) : null
+if (report && caseTimeout) throw new Error("BENCH_CASE_TIMEOUT_MS applies to individual comparisons, not grouped reports")
+const names = pr ? ["blood", "base"] : report && !report.paired ? ["blood"]
+  : mode === "deltick" || report ? ["blood", "ts"] : ["blood", "rust", "ts"]
+const firstPort = Number(process.env.BENCH_PORT ?? 19700)
+if (!Number.isInteger(firstPort) || firstPort < 1 || firstPort + 2 * names.length > 65536) throw new Error("Invalid BENCH_PORT")
 const require = createRequire(import.meta.resolve("../examples/kv/node_modules/wrangler/package.json"))
 const versions = {
   mode, baseCommit: base, head: revision ?? command("git", ["rev-parse", "HEAD"]), status: command("git", ["status", "--short"]),
-  node: process.version, engine: "node", wrangler: require("./package.json").version,
-  workerd: require("workerd/package.json").version, selected, pairs: check ? null : pairs,
+  node: process.version, engine: selectedEngine, libraryRevision: useDeltick ? libraryRevision : undefined,
+  wrangler: require("./package.json").version,
+  workerd: require("workerd/package.json").version, selected, pairs: check || report?.paired === false ? null : pairs,
+  repeats: report ? pairs : undefined,
 }
 mkdirSync("bench/out", { recursive: true })
 const output = mkdtempSync(resolve("bench/out", `${mode}-${Date.now()}-`))
-console.log(`Results: ${output}`)
+console.log(`Engine: ${selectedEngine}\nResults: ${output}`)
 const root = mkdtempSync(join(tmpdir(), "workers-bench-"))
 const servers = []
+let suite
 function stop(signal) {
+  suite?.stop(signal)
   for (const { child } of servers) {
     if (!child.pid) continue
     try { process.kill(-child.pid, signal) } catch (e) { if (e.code !== "ESRCH") throw e }
@@ -66,7 +81,7 @@ process.once("SIGINT", () => close(130))
 process.once("SIGTERM", () => close(143))
 
 async function start(name, dir) {
-  const port = Number(process.env.BENCH_PORT ?? 19700) + servers.length * 2
+  const port = firstPort + servers.length * 2
   for (const candidate of [port, port + 1]) {
     await new Promise((ok, fail) => {
       const probe = createServer().on("error", fail)
@@ -103,10 +118,13 @@ async function compare(id, control, head) {
   }, caseTimeout)
   try {
     if (check) {
-      for (const server of [control, head]) await sample(server.port, id, true)
+      for (const server of [control, head]) {
+        if (suite) await suite.http(`${label}-${server.name}`, id, server)
+        else await sample(server.port, id, true)
+      }
       return
     }
-    const row = await paired(id, control, head, pairs)
+    const row = suite ? await suite.http(label, id, control, head, pairs) : await paired(id, control, head, pairs)
     const summary = summarize(row, id, pairs)
     const result = { ...row, base: control.name, head: head.name, summary }
     appendFileSync(join(output, "summary.jsonl"), JSON.stringify(result) + "\n")
@@ -136,7 +154,10 @@ async function memory({ name, port, child }) {
   const before = rss()
   let peak = before
   const timer = setInterval(() => { peak = Math.max(peak, rss()) }, 20)
-  try { await sample(port, id) } finally { clearInterval(timer) }
+  try {
+    if (suite) await suite.http(`rss-${name}`, id, { port })
+    else await sample(port, id)
+  } finally { clearInterval(timer) }
   peak = Math.max(peak, rss())
   await wait(2000)
   return { name, id, pid, before, peak, retained: rss() }
@@ -153,6 +174,11 @@ async function stage(label, run) {
 try {
   const builds = {}
   const toolchain = bloodToolchain()
+  if (useDeltick) {
+    const cli = await stage("build and check Deltick", () => compile(root, toolchain))
+    suite = client(cli, output)
+    if (mode === "deltick") await stage("native web_api", () => suite.native())
+  }
   for (const name of names) {
     builds[name] = await stage(`build ${name}`, () => build(root, name, name === "base" ? base : revision, toolchain))
   }
@@ -167,13 +193,17 @@ try {
     await stage(`verify all routes and limits: ${server.name}`, () => verify(server))
   }
   const [head, ...controls] = servers
-  for (const [i, id] of selected.entries()) {
-    for (const control of controls) {
-      await stage(`${i + 1}/${selected.length} ${control.name}-${id}`, () => compare(id, control, head))
+  if (report) {
+    await stage("grouped HTTP report", () => suite.report(report, selected, controls[0], head, pairs))
+  } else {
+    for (const [i, id] of selected.entries()) {
+      for (const control of controls) {
+        await stage(`${i + 1}/${selected.length} ${control.name}-${id}`, () => compare(id, control, head))
+      }
+      controls.reverse()
     }
-    controls.reverse()
   }
-  if (!check) {
+  if (!check && !report) {
     for (const server of servers) {
       const result = await stage(`RSS ${server.name}`, () => memory(server))
       appendFileSync(join(output, "rss-kib.jsonl"), JSON.stringify(result) + "\n")

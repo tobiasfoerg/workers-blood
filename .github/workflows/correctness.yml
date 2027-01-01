@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.24.0'
@@ -67,6 +68,16 @@ jobs:
           done
       - name: Reject a mismatched compiler before generation or measurement
         run: node --test pkg/web_sys/tests/compiler.mjs
+      - name: Verify Deltick changes against local Wrangler
+        timeout-minutes: 10
+        run: |
+          # The reporting workflow uses the trusted base. Exercise a changed
+          # driver separately here, without uploading or posting its results.
+          if git diff --quiet HEAD^1 HEAD -- bench package.json pnpm-lock.yaml 'pkg/web_sys/tests/benchmark-*.mjs' pkg/web_sys/tests/deltick-smoke.mjs '.github/workflows/benchmark*.yml'; then
+            exit 0
+          fi
+          node --test pkg/web_sys/tests/benchmark-deltick.mjs
+          node pkg/web_sys/tests/deltick-smoke.mjs
       - name: Check generated bindings
         run: |
           for app in d1 environment events fetchers kv r2; do

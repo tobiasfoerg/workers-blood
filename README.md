@@ -58,8 +58,8 @@ and adapter tests. Follow the [event checks](worker/EVENTS.md#verification)
 and example guides for local runtime coverage. Hosted delivery and telemetry
 need separate verification.
 
-See [local Worker benchmarks](bench/README.md) to compare Blood with
-workers-rs, TypeScript or a Git revision.
+Use the [Deltick benchmarks](bench/README.md) to compare Blood with
+workers-rs, TypeScript or a Git revision in local Wrangler.
 
 ## Commits
 

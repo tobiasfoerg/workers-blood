@@ -70,13 +70,15 @@ jobs:
           JS
           test "$(blood --version | awk '{print $2}')" = "$CI_BLOOD_VERSION"
           pnpm install --frozen-lockfile
-      - name: Compare SDK revisions
+      - name: Compare SDK revisions with pinned Deltick
         if: steps.plan.outputs.cases
         env:
           BENCH_CASES: ${{ steps.plan.outputs.cases }}
           BENCH_CASE_TIMEOUT_MS: '90000'
           BENCH_PAIRS: ${{ steps.plan.outputs.pairs }}
         run: |
+          test "$GITHUB_ACTIONS" = true
+          unset BENCH_ENGINE DELTICK_DIR
           timeout --verbose --kill-after=15s 10m pnpm exec vp run bench:pr || {
             status=$?
             echo "::error::Benchmark exited $status (124 = 10 minute timeout). Check the last stage or case above."

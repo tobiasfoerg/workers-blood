@@ -47,7 +47,7 @@ export function seed() {
   return entries
 }
 
-function inputs({ route, size }) {
+export function inputs({ route, size }) {
   if (fixed[route]) return [[`/${route}`, ...fixed[route]]]
   return Array.from({ length: 8 }, (_, lane) => {
     const bytes = payload(size, lane)
