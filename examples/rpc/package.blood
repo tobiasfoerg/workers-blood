@@ -1,0 +1,9 @@
+Package {
+    name: "rpc_demo"
+    deps: [
+        Dep { name: "worker", caps: [] }
+        Dep { name: "web_api", caps: [] }
+    ]
+    caps: []
+    src: "src"
+}

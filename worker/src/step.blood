@@ -17,6 +17,7 @@ pub struct Pending<S> {
 }
 
 pub enum Operation {
+    Rpc(RpcOperation),
     Email(EmailOperation),
     Queue(QueueOperation),
     Cache(CacheOperation),

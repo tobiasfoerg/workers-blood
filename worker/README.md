@@ -309,12 +309,32 @@ shows which operations participate, how rollback works, and when an alarm
 can be retried. The SDK limits a batch to 1,000 operations and bounds
 encoded requests and responses at 4 MiB each. Platform limits still apply.
 
+### Service Binding RPC
+
+The [client example](../examples/rpc/README.md) calls a named Worker
+entrypoint. `rpc_API_echo(env, arg, move state)` returns a `Step` and
+resumes through `worker.RpcEvent`. The adapter accepts only declared
+binding and method pairs. It checks input and result types at the host
+boundary. A rejected call resumes as `.Error(.Remote)` without forwarding
+the remote diagnostic or attempting global Fetch.
+
+A `.Capability` result refers to a remote target held in the current
+invocation. Keep that value only in continuation state. `cap.call(arg,
+move state)` sends one string to the target, and `cap.dispose(move state)`
+invalidates every copy of the handle. An expired or foreign handle resumes
+with `.Error(.Expired)`. Cleanup disposes all remaining references when
+the invocation ends. Disposal releases the local reference immediately;
+the remote disposer may run later.
+
+The RPC continuation reports non-RPC results as `.Other`. Use the HTTP
+continuation for applications that need to inspect Fetch responses.
+
 ### Service and static asset fetches
 
 `env.ORIGIN().fetch(move request, move state)` calls a configured service;
 `env.ASSETS().fetch(move request, move state)` calls the asset handler.
 Both return `Step<State>` and resume through `.Fetched` or `.Failed` on
-any typed event. Use `worker.Request.new` with a valid HTTP(S) URL and
+an HTTP-capable event. Use `worker.Request.new` with a valid HTTP(S) URL and
 the [outbound HTTP rules](#http), including redirect and credential handling.
 The same limits, signal snapshot, streaming and operation budget apply.
 An HTTP 404 is a response. Rejected calls report `.Network`; an unavailable,

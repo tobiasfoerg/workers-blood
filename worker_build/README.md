@@ -108,6 +108,28 @@ use a SQLite-backed class. The optional `fetch_object_alarm(env, ctx, id, mut st
 hook returns `true` to acknowledge or `false` to request retry. Its presence
 enables the alarm service and the generated class's `alarm()` method.
 
+### Declared Service Binding RPC
+
+Place `rpc.json` beside the Wrangler config. Use the original service
+binding name on the client and `$self` on the server. For example:
+
+```json
+[{ "binding": "API", "method": "echo", "input": "str", "output": "str" }]
+```
+
+Set the client service binding's `entrypoint` to `BloodRpc`. Regenerate
+both apps with `blood run worker_build -- types` and build with `--typed`.
+This example generates `rpc_API_echo(env, arg, move state)` and requires
+`fetch_rpc_echo(arg: str) -> Option<str>` on the server. Returning `None`
+rejects the remote call. Server callbacks are synchronous.
+
+Each method takes one `str`, `i32` or `bool` and returns one such value.
+A string method may instead declare `output: "capability"`. Its factory
+returns an initial string. For a method called `open`, implement
+`fetch_rpc_open_call(saved: str, arg: str) -> Option<str>` for subsequent
+calls. The client owns a [scoped reference](../worker/README.md#service-binding-rpc)
+to that target. Encoded scalar inputs and outputs are limited to 64 KiB.
+
 ### WebSocket upgrades
 
 Define `fetch_upgrade` and `fetch_socket` together to enable the
