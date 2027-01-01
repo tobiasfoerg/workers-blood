@@ -293,6 +293,22 @@ and returns `Fetched` or `Failed` on resume. Each call opens a fresh host
 stub. Calls do not share a stub's ordering guarantees. Missing bindings
 and bad IDs cannot fall back to global Fetch.
 
+### Object storage and alarms
+
+Only the object Fetch and alarm callbacks have `worker.ObjectStorage`.
+Use `worker.ObjectStorage.sql(ctx, sql, params)` for SQLite and
+`kv_get`, `kv_put`, `kv_delete` or `kv_list` for synchronous object KV.
+They all use the current object's SQLite-backed storage. SQL parameters
+can be null, integers, reals, text or bytes. KV also supports booleans.
+Use safe JavaScript integers for exact numeric round trips. Name result
+columns distinctly and use `row.text("name")` or another typed getter.
+
+`worker.ObjectStorage.transaction` stages SQL and KV writes before
+committing them together. The [example](../examples/objects/STORAGE.md)
+shows which operations participate, how rollback works, and when an alarm
+can be retried. The SDK limits a batch to 1,000 operations and bounds
+encoded requests and responses at 4 MiB each. Platform limits still apply.
+
 ### Service and static asset fetches
 
 `env.ORIGIN().fetch(move request, move state)` calls a configured service;

@@ -53,12 +53,13 @@ priv fn durable_error(err: worker.DurableObjectError) -> worker.Step<State> {
     }
 }
 
-priv fn counter_step(ns: worker.DurableObjectNamespace, id: worker.DurableObjectId) -> worker.Step<State> {
+priv fn counter_step(ns: worker.DurableObjectNamespace, id: worker.DurableObjectId,
+    target: str = "https://counter.invalid/next") -> worker.Step<State> {
     let stub = match try ns.get(id) {
         .Ok(stub) => stub,
         .Err(err) => return durable_error(err),
     }
-    let .Ok(object_request) = try worker.Request.new("https://counter.invalid/next", web_api.RequestInit {}) else {
+    let .Ok(object_request) = try worker.Request.new(target, web_api.RequestInit {}) else {
         return error(500, "Invalid object request")
     }
     stub.fetch(move object_request, State { action: "counter" })
@@ -67,9 +68,18 @@ priv fn counter_step(ns: worker.DurableObjectNamespace, id: worker.DurableObject
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State>
     needs { worker.DurableObjects } {
-    if req.inner.method != "GET" { return error(405, "Method not allowed") }
     let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
     let ns = env.COUNTERS()
+    if url.pathname() == "/objects/storage" || url.pathname() == "/objects/alarm" {
+        if req.inner.method != "POST" { return error(405, "Method not allowed") }
+        let .Some(name) = url.params.get("name") else { return error(400, "Missing name") }
+        let id = match try ns.id_from_name(name) {
+            .Ok(id) => id,
+            .Err(err) => return durable_error(err),
+        }
+        return counter_step(ns, id, req.inner.url)
+    }
+    if req.inner.method != "GET" { return error(405, "Method not allowed") }
     match url.pathname() {
         "/objects/id/name" => {
             let .Some(name) = url.params.get("name") else { return error(400, "Missing name") }
@@ -136,13 +146,112 @@ pub fn fetch_object_init(id: str) -> ObjectState {
     ObjectState { id: id.clone(), count: 0 }
 }
 
+@derive(std.Json)
+priv struct Receipt {
+    delivered: str,
+}
+
+@derive(std.Json)
+priv struct Stored {
+    value: str,
+}
+
+pub fn fetch_object_alarm(env: worker.Env, ctx: worker.Context, id: str, mut state: ObjectState) -> bool
+    needs { worker.ObjectStorage } {
+    (try worker.ObjectStorage.kv_put(ctx, "receipt", .Text(id.clone()))).is_ok()
+}
+
+priv fn read_receipt(ctx: worker.Context) -> str needs { worker.ObjectStorage } fails { worker.ObjectStorageError } {
+    let value = worker.ObjectStorage.kv_get(ctx, "receipt")?
+    match value {
+        .None => "",
+        .Some(.Text(id)) => id,
+        _ => fail .Invalid,
+    }
+}
+
+priv fn stored_value(ctx: worker.Context, action: str, value: str) -> Stored
+    needs { worker.ObjectStorage } fails { worker.ObjectStorageError } {
+    let _ = worker.ObjectStorage.sql(ctx, "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, value TEXT NOT NULL)", [])?
+    if action != "read" {
+        if action != "commit" && action != "rollback" && action != "fail" && action != "oversize" && action != "insert" { fail .Invalid }
+        let result = try worker.ObjectStorage.transaction<bool, str>(ctx) { tx =>
+            if action == "insert" {
+                // Force output-buffer growth. Replaying would violate the primary key.
+                tx.sql("INSERT INTO notes VALUES (1, ?) RETURNING hex(zeroblob(800)) AS padding", [.Text(value.clone())])
+            } else {
+                tx.sql("INSERT OR REPLACE INTO notes VALUES (1, ?)", [.Text(value.clone())])
+            }
+            tx.kv_put("mirror", .Text(value.clone()))
+            if action == "rollback" { tx.sql("INSERT INTO notes VALUES (1, 'duplicate')", []) }
+            if action == "oversize" {
+                tx.sql("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<5) SELECT hex(zeroblob(450000)) AS padding FROM seq", [])
+            }
+            if action == "fail" { .Err("discard") } else { .Ok(true) }
+        }
+        match result {
+            .Ok(.Ok(true)) if action == "commit" || action == "insert" => (),
+            .Ok(.Err("discard")) if action == "fail" => (),
+            .Err(.Constraint) if action == "rollback" => (),
+            .Err(.LimitExceeded) if action == "oversize" => (),
+            _ => fail .Invalid,
+        }
+    }
+    let rows = worker.ObjectStorage.sql(ctx, "SELECT value FROM notes WHERE id = ?", [.Int(1)])?
+    let mirror = worker.ObjectStorage.kv_get(ctx, "mirror")?
+    if action == "insert" {
+        worker.ObjectStorage.kv_put(ctx, "probe", .Bool(true))?
+        let entries = worker.ObjectStorage.kv_list(ctx, worker.ObjectKvList { prefix: .Some("pro") })?
+        if entries.len() != 1 || entries[0].key != "probe" || !(entries[0].value is .Bool(true)) { fail .Invalid }
+        if !worker.ObjectStorage.kv_delete(ctx, "probe")? { fail .Invalid }
+        if worker.ObjectStorage.kv_get(ctx, "probe")?.is_some() { fail .Invalid }
+    }
+    if rows.rows.is_empty() && mirror.is_none() { return Stored { value: "" } }
+    let .Some(.Text(expected)) = mirror else { fail .Invalid }
+    let .Some(row) = rows.rows.get_view(0) else { fail .Invalid }
+    let .Some(actual) = row.text("value") else { fail .Invalid }
+    if actual != expected { fail .Invalid }
+    Stored { value: expected }
+}
+
+priv fn storage_request(url: web_api.URL, ctx: worker.Context) -> worker.Response needs { worker.ObjectStorage } {
+    let .Some(action) = url.params.get("action") else { return worker.Response.error() }
+    let value = url.params.get("value").unwrap_or("")
+    let .Ok(reply) = try stored_value(ctx, action, value) else { return worker.Response.error() }
+    worker.Response.json(reply) ?? worker.Response.error()
+}
+
+priv fn alarm_request(url: web_api.URL, ctx: worker.Context) -> worker.Response
+    needs { worker.ObjectAlarms, worker.ObjectStorage, web_api.FileClock } {
+    let .Some(action) = url.params.get("action") else { return worker.Response.error() }
+    match action {
+        "set" => {
+            let .Some(raw) = url.params.get("delay") else { return worker.Response.error() }
+            let delay = std.num.parse_i64(raw) ?? 0
+            if delay < 1 || delay > 60000 { return worker.Response.error() }
+            let at = web_api.FileClock.now_ms() + delay
+            if !(try worker.ObjectAlarms.set(ctx, at)).is_ok() { return worker.Response.error() }
+        },
+        "cancel" => {
+            if !(try worker.ObjectAlarms.cancel(ctx)).is_ok() { return worker.Response.error() }
+        },
+        "read" => {},
+        _ => return worker.Response.error(),
+    }
+    let .Ok(delivered) = try read_receipt(ctx) else { return worker.Response.error() }
+    worker.Response.json(Receipt { delivered: move delivered }) ?? worker.Response.error()
+}
+
 pub fn fetch_object(
     req: worker.Request,
     env: worker.Env,
     ctx: worker.Context,
     id: str,
     mut state: ObjectState,
-) -> worker.Response {
+) -> worker.Response needs { worker.ObjectStorage, worker.ObjectAlarms, web_api.FileClock } {
+    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return worker.Response.error() }
+    if url.pathname() == "/objects/alarm" { return alarm_request(url, ctx) }
+    if url.pathname() == "/objects/storage" { return storage_request(url, ctx) }
     state.count += 1
     let reply = CounterReply {
         id: id.clone(),

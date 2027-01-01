@@ -1,6 +1,7 @@
 // Real local namespace, stub and class. Reuse the same configuration and
 // persistence directory across two independent Wrangler processes.
 import assert from "node:assert/strict"
+import { storageChecks } from "./object-storage.mjs"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -127,6 +128,10 @@ async function checkRollback() {
   await assert.rejects(call(), /Invalid buffered Durable Object reply/)
   fault(false)
   assert.deepEqual(await (await call()).json(), counter(alpha, 2))
+  // Simulate unavailable storage. The callback rejects delivery for retry;
+  // a rejected turn must not poison the next request.
+  await assert.rejects(instance.alarm(), /alarm handler requested retry/)
+  assert.deepEqual(await (await call()).json(), counter(alpha, 3))
 }
 try {
   cpSync(join(app, "build"), join(root, "build"), { recursive: true })
@@ -178,12 +183,14 @@ try {
       }),
     )
     console.log("Wrangler: IDs, validation, stub routing and concurrent instance isolation passed")
+    await storageChecks(origin, alpha, false)
   })
   await serve(async () => {
     assert.equal(await named("alpha"), alpha)
     assert.deepEqual(await byId(alpha), counter(alpha, 1))
     assert.deepEqual(await byName("alpha"), counter(alpha, 2))
     console.log("Wrangler restart: same named ID, fresh in-memory counter")
+    await storageChecks(origin, alpha, true)
   })
   await checkRollback()
 } finally {
