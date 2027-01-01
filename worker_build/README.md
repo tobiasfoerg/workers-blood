@@ -108,6 +108,32 @@ use a SQLite-backed class. The optional `fetch_object_alarm(env, ctx, id, mut st
 hook returns `true` to acknowledge or `false` to request retry. Its presence
 enables the alarm service and the generated class's `alarm()` method.
 
+### WebSocket upgrades
+
+Define `fetch_upgrade` and `fetch_socket` together to enable the
+[WebSocket adapter](../examples/sockets/README.md). Requests with
+`Upgrade: websocket` go directly to the upgrade hook. Apply authentication
+and routing there too; the regular Fetch handler does not run first.
+The hook returns `worker.Upgrade.Pair(attachment)` to accept,
+`Forward(stub)` to pass the original handshake to a local object, or
+`Reject(status)` to refuse. Inside the object the hook receives its
+serialized ID and cannot forward again.
+
+The synchronous socket callback gets a message or terminal event, the
+object ID (empty for ordinary sockets), and a mutable UTF-8 attachment
+of up to 4 KiB. It can send one text or binary reply, close, fail or
+return `None`. Close and error callbacks are terminal; their output is
+ignored. Durable Objects restore the connection attachment on each event.
+No Wasm memory or invocation handles persist between calls.
+
+Messages are limited to 64 KiB in each direction. Send buffering is
+bounded at 1 MiB, charging 16 bytes per message in addition to the payload.
+On hosts without `bufferedAmount` that budget applies to the connection's
+lifetime. Exceeding the inbound or buffering limit closes with 1009.
+Adapter or handler failure closes with 1011.
+
+### Binding aliases
+
 For punctuation, keywords or collisions, map the original name to a
 stable method in `bindings.aliases.jsonc` beside the Wrangler config,
 for example `{"my-cache":"CACHE"}`. This leaves the runtime name unchanged.
