@@ -95,6 +95,15 @@ priv fn check_types(m: Manifest, app: str, write: bool) -> u8
 
 pub fn build(input: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    // A standalone builder can resolve a different compiler than its caller.
+    // Check it before writing bindings, inspecting hooks or staging a build.
+    let version = std.sys.command(std.sys.Env.var("BLOOD_BIN") ?? "blood")
+    version.args = ["--version"]
+    let tool = std.sys.Process.run_status(version)?
+    if !(tool.status is .Code { code: 0 }) || !tool.stdout.starts_with("blood 0.0.30 ") {
+        std.sys.Stdio.eprintln("worker_build requires Blood 0.0.30; check BLOOD_BIN and PATH")
+        return 1
+    }
     let args: Vec<str> = []
     let config = ""
     let target = ""
@@ -355,7 +364,7 @@ priv fn build_locked(app: str, fetch: str, streaming: bool, explicit_pull: str, 
     // Keep @export permissions and generated wrappers out of the application.
     std.sys.write_text("$stage/workspace.blood", """
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     members: ["worker", "web_api", "router", "consumer", "entry"]
 }
 """)?

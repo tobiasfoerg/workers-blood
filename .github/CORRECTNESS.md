@@ -26,6 +26,7 @@ set -eo pipefail
 pnpm install --frozen-lockfile
 blood check --offline
 blood lint
+node --test pkg/web_sys/tests/compiler.mjs
 for package in pkg/web_sys pkg/router; do
   blood test "$package" --engine native
   blood test "$package" --engine native --release

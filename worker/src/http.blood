@@ -16,7 +16,8 @@ pub fn Request.try_clone(req: Request) -> Request fails { web_api.BodyError } {
     Request { inner: req.inner.try_clone()?, cf: req.cf.clone(), stream_response: req.stream_response }
 }
 
-priv trait RequestInfo {
+@sealed
+pub trait RequestInfo {
     fn request(input: Self, move init: web_api.RequestInit) -> Request fails { web_api.RequestError }
 }
 

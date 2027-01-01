@@ -75,7 +75,7 @@ priv fn parse_json_bytes(move bytes: Vec<u8>) -> Option<std.json.Value> {
 }
 
 priv fn stream_reply(move body: worker.KvBody) -> worker.Response {
-    let worker.KvBody { metadata, stream } = move body
+    let worker.KvBody { metadata, stream, .. } = move body
     let init = web_api.ResponseInit {}
     let .Ok(_) = try init.headers.set("Content-Type", "application/octet-stream") else {
         return plain(500, "Response error")

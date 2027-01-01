@@ -19,6 +19,9 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       BENCH_BASE: ${{ github.event.pull_request.base.sha }}
       BENCH_HEAD: ${{ github.event.pull_request.head.sha }}
+      CI_BLOOD_VERSION: '0.0.30'
+      CI_BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+      BLOOD_TOOLCHAIN: local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,16 +36,39 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Install base toolchain
+      - name: Install the pinned benchmark compiler
         if: steps.plan.outputs.cases
+        working-directory: ${{ runner.temp }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y clang lld
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
-          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
-          install -d "$HOME/.blood/toolchains/v0.0.28"
-          tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$HOME/.blood/toolchains/v0.0.28"
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v${CI_BLOOD_VERSION}/blood-${CI_BLOOD_VERSION}-linux-x86_64.tar.gz" -o blood.tar.gz
+          echo "$CI_BLOOD_SHA256  blood.tar.gz" | sha256sum -c -
+          toolchain="$HOME/.blood/toolchains/v$CI_BLOOD_VERSION"
+          install -d "$toolchain"
+          tar xzf blood.tar.gz -C "$toolchain"
+          test -x "$toolchain/blood"
+          test -s "$toolchain/std-store/sysroot.k2"
+          echo "$toolchain" >> "$GITHUB_PATH"
           npm install -g pnpm@10.34.7
+      - name: Select the same compiler for both revisions
+        if: steps.plan.outputs.cases
+        run: |
+          # The trusted base driver reads its working copy to choose a compiler.
+          # Keep both Git archives intact so versions.json retains original pins.
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs"
+          for (const file of ["workspace.blood", "worker_build/src/bundle.blood"]) {
+            const source = readFileSync(file, "utf8")
+            const pin = /^([ \t]*toolchain:\s*")(\d+\.\d+\.\d+)"/gm
+            const matches = [...source.matchAll(pin)]
+            if (matches.length !== 1) throw Error(`Expected one toolchain pin in ${file}`)
+            const version = process.env.CI_BLOOD_VERSION
+            console.log(`${file}: base driver ${matches[0][2]} → ${version}`)
+            writeFileSync(file, source.replace(pin, (_, prefix) => `${prefix}${version}"`))
+          }
+          JS
+          test "$(blood --version | awk '{print $2}')" = "$CI_BLOOD_VERSION"
           pnpm install --frozen-lockfile
       - name: Compare SDK revisions
         if: steps.plan.outputs.cases

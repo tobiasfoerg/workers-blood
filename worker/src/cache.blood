@@ -25,7 +25,8 @@ pub struct CacheKey {
 
 // A cache lookup projects metadata only. Request.new transfers the body and
 // would wrongly reject an already-read request.
-priv trait CacheKeyInput {
+@sealed
+pub trait CacheKeyInput {
     fn cache_key(value: Self) -> CacheKey
 }
 
