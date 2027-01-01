@@ -1,5 +1,7 @@
 # Local Deltick suite
 
+Create fresh baselines for [Deltick v0.1.1](https://github.com/tobiasfoerg/deltick/releases/tag/v0.1.1). Keep older reports separate.
+
 Use the [benchmark prerequisites](../README.md#setup). From the workers-blood root:
 
 ```sh
