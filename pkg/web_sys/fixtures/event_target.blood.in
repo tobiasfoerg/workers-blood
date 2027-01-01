@@ -1,0 +1,47 @@
+namespace app
+
+@derive(worker.Start)
+pub fn start() {}
+
+priv fn outer(mut target: web_api.EventTarget<Vec<str>>, mut event: web_api.Event, mut calls: Vec<str>) -> Option<str> {
+    calls.push("outer")
+    if (try target.dispatch_event(mut event, mut calls)) is .Err(.AlreadyDispatching) { calls.push("busy") }
+    let inner = web_api.Event.new("x")
+    if (try target.dispatch_event(mut inner, mut calls)) is .Ok(result) && result.accepted { calls.push("accepted") }
+    .Some("raised")
+}
+
+priv fn stop(mut _target: web_api.EventTarget<Vec<str>>, mut event: web_api.Event, mut calls: Vec<str>) -> Option<str> {
+    calls.push("stop")
+    event.stop_propagation()
+    event.prevent_default()
+    .None
+}
+
+priv fn immediate(mut _target: web_api.EventTarget<Vec<str>>, mut event: web_api.Event, mut calls: Vec<str>) -> Option<str> {
+    calls.push("immediate")
+    event.stop_immediate_propagation()
+    .None
+}
+
+priv fn last(mut _target: web_api.EventTarget<Vec<str>>, mut _event: web_api.Event, mut calls: Vec<str>) -> Option<str> {
+    calls.push("last")
+    .None
+}
+
+@derive(worker.Fetch)
+pub fn fetch(_req: worker.Request) -> worker.Response {
+    let target = web_api.EventTarget.new<Vec<str>>()
+    let event = web_api.Event.new("x", true)
+    let calls: Vec<str> = []
+    target.add_event_listener("x", web_api.EventListener.new<Vec<str>>(outer), web_api.ListenerOptions { once: true })
+    let listener = web_api.EventListener.new<Vec<str>>(stop)
+    target.add_event_listener("x", listener)
+    target.add_event_listener("x", listener)
+    target.add_event_listener("x", web_api.EventListener.new<Vec<str>>(immediate))
+    target.add_event_listener("x", web_api.EventListener.new<Vec<str>>(last))
+    let .Ok(result) = try target.dispatch_event(mut event, mut calls) else { return worker.Response.error() }
+    if !result.accepted && event.default_prevented() { calls.push("canceled") }
+    for error in result.errors { calls.push(error.clone()) }
+    worker.Response.json(calls) ?? worker.Response.error()
+}
