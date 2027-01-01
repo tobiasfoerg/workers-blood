@@ -44,8 +44,8 @@ CI checks for a nonempty Wasm module and adapter in all eight examples.
 Update the example lists in the workflow when adding a package or typed
 bindings. The event fixtures also test the worker and builder in disposable
 workspaces. `events-workerd` drives a local producer and Tail consumer
-without opening sockets. The seven benchmark reporter tests cover scope,
-artifact handling, comment updates and compiler alignment without posting
+without opening sockets. The benchmark tests cover case selection, paired
+measurements, artifact handling, comment updates and compiler alignment without posting
 to GitHub. The other suites exercise generated adapters with
 controlled inputs. Run the [Wrangler examples](../README.md) separately
 for binding delivery, as well as network diagnostics and the

@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { affected } from "./scope.mjs"
+import { affected, smoke, smokePairs } from "./scope.mjs"
+import { summarize } from "../paired.mjs"
 
 const marker = "<!-- workers-blood:pr-benchmarks -->"
 const limit = 64 * 1024
@@ -14,25 +15,20 @@ export function table(data, identity, selected) {
   for (const [key, value] of Object.entries(identity)) assert.equal(data[key], value)
   if (data.status === "unsupported") return "Unsupported source tree (symlink or submodule)."
   assert.equal(data.status, "ok")
+  assert.equal(data.engine, "node")
   assert.equal(typeof data.aligned, "boolean")
-  assert.equal(data.rows.length, selected.length)
+  assert(Array.isArray(data.rows) && data.rows.length === selected.length)
   const lines = [
-    "Correct responses/s (higher is better). Strobe paired relative changes and intervals.",
+    "Median correct responses/s. The range is the smallest to largest observed paired change. This small sample gives no confidence interval or verdict.",
     ...(data.aligned ? ["Blood pins were aligned so both disposable builds used the same compiler."] : []),
     "",
-    "Case | Main | Head | Δ | Interval | Kept pairs | Signal",
-    "---|---:|---:|---:|---|---:|---",
+    "Case | Main | Head | Median paired Δ | Observed range | Pairs",
+    "---|---:|---:|---:|---|---:",
   ]
   for (const [i, id] of selected.entries()) {
-    const r = data.rows[i]
-    assert.equal(r.id, id)
-    for (const x of [r.base, r.head]) assert(Number.isFinite(x) && x > 0 && x < 1e10)
-    for (const x of [r.estimate, r.lo, r.hi]) assert(Number.isFinite(x) && x >= -1 && x < 1e6)
-    assert(r.lo <= r.hi && Number.isInteger(r.n) && r.n > 0 && r.n <= 8)
-    assert.equal(typeof r.decided, "boolean")
-    const signal = !r.decided ? "Inconclusive" : r.lo > 0 ? "Higher" : r.hi < 0 ? "Lower" : "No clear change"
+    const r = summarize(data.rows[i], id, smokePairs)
     lines.push([id, r.base.toFixed(1), r.head.toFixed(1), percent(r.estimate),
-      `${percent(r.lo)} … ${percent(r.hi)}`, r.n, signal].join(" | "))
+      `${percent(r.lo)} … ${percent(r.hi)}`, r.n].join(" | "))
   }
   return lines.join("\n")
 }
@@ -72,7 +68,8 @@ export async function report({ repository, workflow_run: event }, api, download)
   const files = []
   for await (const file of pages(api, `pulls/${pr}/files`)) files.push(file)
   const complete = files.length === pull.changed_files
-  const selected = affected(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)))
+  const scope = affected(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)))
+  const selected = smoke(scope)
   let result
   if (pull.base.sha !== base) result = "Main advanced since this run. No current comparison."
   else if (!complete) result = "Unsupported: incomplete GitHub file list."
@@ -90,7 +87,7 @@ export async function report({ repository, workflow_run: event }, api, download)
   const body = [
     marker, `<!-- run: ${run.run_number}.${run.run_attempt} -->`, "### Worker benchmarks",
     `Main \`${pull.base.sha}\` → PR \`${head}\` · [Run](https://github.com/${repository.full_name}/actions/runs/${run.id}/attempts/${run.run_attempt})`,
-    `Scope: ${complete ? selected.length + " cases" : "unknown"}. Advisory only: PR-supplied results on noisy hosted CI, local Wrangler.`,
+    `Smoke scope: ${complete ? `${selected.length} of ${scope.length} affected cases` : "unknown"}. Advisory only: PR-supplied results on noisy hosted CI, local Wrangler.`,
     "", result,
   ].join("\n")
   const live = await api(`pulls/${pr}`)
