@@ -22,6 +22,7 @@ pub struct Manifest {
     priv bindings: Vec<Binding>,
     priv stamp: u64 = 0,
     priv type_error: str = "",
+    priv durable_local_class: str = "",
 }
 
 priv struct ParseState {
@@ -30,6 +31,7 @@ priv struct ParseState {
     priv aliases: Vec<Alias>,
     priv error: str,
     priv type_error: str = "",
+    priv durable_class: str = "",
 }
 
 priv fn invalid_manifest(message: str) -> Manifest {
@@ -90,9 +92,23 @@ priv fn reserved_word(name: str) -> bool {
     false
 }
 
+// A local Durable Object class is exported by name from generated JavaScript,
+// so keep it a conservative identifier instead of trusting configuration text.
+priv fn valid_class_name(name: str) -> bool {
+    if !valid_identifier(name) || reserved_word(name) { return false }
+    for word in ["await", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+        "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if",
+        "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private",
+        "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try",
+        "typeof", "var", "void", "while", "with", "yield"] {
+        if name == word { return false }
+    }
+    true
+}
+
 priv fn usable_name(name: str) -> bool {
     for member in ["vars", "secrets", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets",
-        "secret_store", "queue", "env"] {
+        "secret_store", "queue", "durable_object", "env"] {
         if name == member { return false }
     }
     valid_identifier(name) && !reserved_word(name)
@@ -546,6 +562,111 @@ priv fn parse_assets(node: std.json.DocNode, mut state: ParseState) {
     add_binding(mut state, name, "assets")
 }
 
+// Local Durable Object bindings only. Wrangler stores these entries under
+// durable_objects.bindings with `name` and `class_name`; external scripts,
+// remote namespaces and multiple local classes are rejected explicitly.
+priv fn parse_durable_bindings(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_array() {
+        if state.error.is_empty() { state.error = "durable_objects.bindings must be an array" }
+        return
+    }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if !state.error.is_empty() { return }
+        if !elem.is_object() {
+            state.error = "durable_objects.bindings entries must be objects"
+            return
+        }
+        let name: Option<str> = .None
+        let class_name: Option<str> = .None
+        let seen_name = false
+        let seen_class = false
+        let fields = elem.fields()
+        while fields.next(elem) is .Some(f) {
+            if !state.error.is_empty() { return }
+            let key = f.key_str()
+            if key == "name" {
+                if seen_name {
+                    state.error = "durable_objects.bindings entry has duplicate name fields"
+                    return
+                }
+                seen_name = true
+                let value = f.value.as_str()
+                let .Some(binding_name) = value else {
+                    state.error = "durable_objects.bindings name must be a string"
+                    return
+                }
+                name = .Some(move binding_name)
+            } else if key == "class_name" {
+                if seen_class {
+                    state.error = "durable_objects.bindings entry has duplicate class_name fields"
+                    return
+                }
+                seen_class = true
+                let value = f.value.as_str()
+                let .Some(local_class) = value else {
+                    state.error = "durable_objects.bindings class_name must be a string"
+                    return
+                }
+                class_name = .Some(move local_class)
+            } else if key == "script_name" {
+                state.error = "durable_objects.bindings does not support script_name"
+                return
+            } else if key == "remote" {
+                state.error = "durable_objects.bindings does not support remote"
+                return
+            } else if key == "environment" {
+                state.error = "durable_objects.bindings does not support environment"
+                return
+            } else {
+                state.error = "unsupported durable_objects.bindings field ${safe_label(key)}"
+                return
+            }
+        }
+        let .Some(binding_name) = name else {
+            state.error = "durable_objects.bindings entry requires a string name"
+            return
+        }
+        let .Some(local_class) = class_name else {
+            state.error = "durable_objects.bindings entry requires a string class_name"
+            return
+        }
+        if !valid_class_name(local_class) {
+            state.error = "durable_objects.bindings class_name ${safe_label(local_class)} must be a valid identifier"
+            return
+        }
+        if state.durable_class.is_empty() {
+            state.durable_class = local_class.clone()
+        } else if state.durable_class != local_class {
+            state.error = "durable_objects supports a single local class_name; found multiple (${safe_label(state.durable_class)} and ${safe_label(local_class)})"
+            return
+        }
+        add_binding(mut state, binding_name, "durable")
+    }
+}
+
+priv fn parse_durable_objects(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "durable_objects must be an object" }
+        return
+    }
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        let key = f.key_str()
+        if duplicate_key(node, key) {
+            state.error = "duplicate durable_objects.${safe_label(key)}"
+            return
+        }
+        if key == "bindings" {
+            parse_durable_bindings(f.value, mut state)
+        } else if key != "code_update_strategy" {
+            state.error = "unsupported durable_objects field ${safe_label(key)}"
+            return
+        }
+    }
+}
+
 priv fn warn_family(mut state: ParseState, kind: str, name: Option<str>) {
     if name is .Some(value) {
         state.warnings.push("unsupported binding family $kind (${safe_label(value)})")
@@ -592,9 +713,7 @@ priv fn warn_nested_array(mut state: ParseState, kind: str, node: std.json.DocNo
 }
 
 priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseState) {
-    if key == "durable_objects" {
-        warn_nested_array(mut state, key, node, "bindings", "name")
-    } else if key == "unsafe" {
+    if key == "unsafe" {
         warn_nested_array(mut state, key, node, "bindings", "name")
     } else if key == "logfwdr" {
         warn_nested_array(mut state, key, node, "bindings", "name")
@@ -628,7 +747,7 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
 }
 
 priv fn is_unsupported_key(key: str) -> bool {
-    for name in ["durable_objects", "ai", "vectorize", "hyperdrive", "browser",
+    for name in ["ai", "vectorize", "hyperdrive", "browser",
         "mtls_certificates", "send_email", "analytics_engine_datasets", "dispatch_namespaces", "workflows",
         "pipelines", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
         "ratelimits", "logfwdr", "worker_loaders", "agent_memory", "images", "ai_search",
@@ -710,7 +829,8 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
         let key = f.key_str()
         let binding_key = key == "vars" || key == "secrets" || key == "secrets_store_secrets" ||
             key == "kv_namespaces" || key == "r2_buckets" || key == "d1_databases" ||
-            key == "queues" || key == "services" || key == "assets" || is_unsupported_key(key)
+            key == "queues" || key == "services" || key == "assets" || key == "durable_objects" ||
+            is_unsupported_key(key)
         if binding_key {
             if seen.contains(key) {
                 state.error = "duplicate configuration key ${safe_label(key)}"
@@ -736,6 +856,8 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
             parse_binding_array(f.value, "service", key, mut state)
         } else if key == "assets" {
             parse_assets(f.value, mut state)
+        } else if key == "durable_objects" {
+            parse_durable_objects(f.value, mut state)
         } else if is_unsupported_key(key) {
             report_unsupported(key, f.value, mut state)
         }
@@ -753,12 +875,23 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
     }
     state.bindings.sort_by { a, b => name_order(a, b) }
     state.warnings.sort_by { a, b => text_order(a, b) }
-    Manifest { valid: true, error: "", warnings: state.warnings, bindings: state.bindings, type_error: state.type_error }
+    Manifest { valid: true, error: "", warnings: state.warnings, bindings: state.bindings,
+        type_error: state.type_error, durable_local_class: state.durable_class.clone() }
+}
+
+/// The single validated local Durable Object class for this target, or empty.
+priv fn durable_class(m: Manifest) -> str {
+    if !m.valid { return "" }
+    if m.durable_local_class.is_empty() { return "" }
+    if !valid_class_name(m.durable_local_class) { return "" }
+    m.durable_local_class.clone()
 }
 
 // Drift marker only. Do not include variables, resource IDs, or file paths.
+// Existing targets keep the original field list; a local Durable Object class
+// is appended only when present so unrelated generated sources do not churn.
 @overflow(wrap)
-priv fn target_stamp(root: std.json.DocNode, selected: std.json.DocNode, target: str) -> u64 {
+priv fn target_stamp(root: std.json.DocNode, selected: std.json.DocNode, target: str, local_class: str) -> u64 {
     let flags: Vec<str> = []
     let date = ""
     for node in [root, selected] {
@@ -771,6 +904,7 @@ priv fn target_stamp(root: std.json.DocNode, selected: std.json.DocNode, target:
     }
     flags.sort_by { a, b => text_order(a, b) }
     let fields: Vec<str> = [target.clone(), date, std.json.encode(flags)]
+    if !local_class.is_empty() { fields.push(local_class.clone()) }
     let encoded = std.json.encode(fields)
     let hash: u64 = 5381
     for i in 0..encoded.len { hash = hash * 33 + encoded.byte(i).to_u64() }
@@ -855,7 +989,8 @@ pub fn manifest(cwd: str, config: str, target: str) -> Manifest needs { std.sys.
         if !selected_compat.error.is_empty() { return invalid_manifest(selected_compat.error) }
     }
     let m = parse_selected(selected, root, target, move aliases)
-    m.stamp = target_stamp(root, selected, target)
+    let local_class = durable_class(m)
+    m.stamp = target_stamp(root, selected, target, local_class)
     m
 }
 
@@ -867,6 +1002,7 @@ pub fn selectors(m: Manifest, family: str) -> str {
     else if family == "d1" || family == "d1_databases" { want = "d1" }
     else if family == "queue" || family == "queues" || family == "queues.producers" { want = "queue" }
     else if family == "service" || family == "services" { want = "service" }
+    else if family == "durable" || family == "durable_objects" { want = "durable" }
     else if family == "assets" { want = "assets" }
     else if family == "secret" || family == "secrets_store_secrets" || family == "secret_store" { want = "secret" }
     else { return "" }
@@ -878,6 +1014,7 @@ pub fn selectors(m: Manifest, family: str) -> str {
             else if want == "r2" { "head" }
             else if want == "d1" { "prepare" }
             else if want == "queue" { "send" }
+            else if want == "durable" { "idFromName" }
             else if want == "secret" { "get" }
             else { "fetch" }
         cases.push("case \"$want:\" + $name: return typeof env[$name]?.$member === \"function\" ? env[$name] : undefined;\n")
@@ -906,6 +1043,7 @@ priv fn family_type(family: str) -> str {
     if family == "d1" { return "worker.D1" }
     if family == "queue" { return "worker.Queue" }
     if family == "service" { return "worker.Service" }
+    if family == "durable" { return "worker.DurableObjectNamespace" }
     if family == "assets" { return "worker.Assets" }
     if family == "secret" { return "worker.SecretStoreSecret" }
     ""
@@ -917,6 +1055,7 @@ priv fn family_call(family: str) -> str {
     if family == "d1" { return "d1" }
     if family == "queue" { return "queue" }
     if family == "service" { return "service" }
+    if family == "durable" { return "durable_object" }
     if family == "assets" { return "assets" }
     if family == "secret" { return "secret_store" }
     ""

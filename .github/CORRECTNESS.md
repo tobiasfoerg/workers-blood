@@ -46,16 +46,18 @@ for package in pkg/web_sys pkg/router; do
   blood test "$package" --engine native
   blood test "$package" --engine native --release
 done
-for app in d1 environment events fetchers kv r2; do
+for app in d1 environment events fetchers kv objects r2; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement environment background-cache fetchers events email tail events-workerd; do
+for suite in benchmark-report adapter-retirement environment background-cache fetchers objects events email tail events-workerd; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
 
-CI checks for a nonempty Wasm module and adapter in all eight examples.
+CI checks for a nonempty Wasm module and adapter in all nine examples.
+`objects` starts the built counter in local Wrangler, checks namespace identity
+and isolation, then restarts the runtime to verify the in-memory state resets.
 Update the example lists in the workflow when adding a package or typed
 bindings. The event fixtures also test the worker and builder in disposable
 workspaces. `events-workerd` drives a local producer and Tail consumer
