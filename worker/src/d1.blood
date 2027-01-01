@@ -583,10 +583,7 @@ pub fn D1Raw.column_index(raw: D1Raw, name: str) -> Option<u64> {
 
 /// A text column; `.None` for a missing, SQL NULL or wrong-type cell.
 pub fn D1Row.text(row: D1Row, name: str) -> Option<str> {
-    match row.columns.lookup(name) {
-        .Some(.Text(value)) => .Some(move value),
-        _ => .None,
-    }
+    row.try_text(name).ok()
 }
 
 /// An integer column, when the cell is a safe integer; `.None` for a missing,
@@ -621,10 +618,7 @@ pub fn D1Row.is_null(row: D1Row, name: str) -> bool {
 /// A blob column as raw bytes; `.None` for a missing, SQL NULL or wrong-type
 /// cell.
 pub fn D1Row.blob(row: D1Row, name: str) -> Option<Vec<u8>> {
-    match row.columns.lookup(name) {
-        .Some(.Blob(value)) => .Some(move value),
-        _ => .None,
-    }
+    row.try_blob(name).ok()
 }
 
 /// The typed value of one named column, if present.
@@ -639,12 +633,12 @@ pub fn D1Row.has(row: D1Row, name: str) -> bool {
 
 /// A text column, distinguishing missing, NULL and wrong-type cells.
 pub fn D1Row.try_text(row: D1Row, name: str) -> Result<str, D1ColumnError> {
-    match row.columns.lookup(name) {
-        .Some(.Text(value)) => .Ok(move value),
-        .Some(.Null) => .Err(.Null),
-        .Some(_) => .Err(.Mismatch),
-        .None => .Err(.Missing),
-    }
+    let .Some(cell) = row.columns.get_view_str(name) else { return .Err(.Missing) }
+    if cell is .Null { return .Err(.Null) }
+    // Test the tag while borrowed, then copy the matching cell once.
+    if !(cell is .Text(_)) { return .Err(.Mismatch) }
+    let .Text(value) = cell.to_owned() else { return .Err(.Mismatch) }
+    .Ok(move value)
 }
 
 /// An integer column, distinguishing missing, NULL and wrong-type cells.
@@ -671,12 +665,11 @@ pub fn D1Row.try_real(row: D1Row, name: str) -> Result<f64, D1ColumnError> {
 
 /// A blob column, distinguishing missing, NULL and wrong-type cells.
 pub fn D1Row.try_blob(row: D1Row, name: str) -> Result<Vec<u8>, D1ColumnError> {
-    match row.columns.lookup(name) {
-        .Some(.Blob(value)) => .Ok(move value),
-        .Some(.Null) => .Err(.Null),
-        .Some(_) => .Err(.Mismatch),
-        .None => .Err(.Missing),
-    }
+    let .Some(cell) = row.columns.get_view_str(name) else { return .Err(.Missing) }
+    if cell is .Null { return .Err(.Null) }
+    if !(cell is .Blob(_)) { return .Err(.Mismatch) }
+    let .Blob(value) = cell.to_owned() else { return .Err(.Mismatch) }
+    .Ok(move value)
 }
 
 priv fn json_bad_value(at: u64, expected: str, found: std.json.Token) -> std.json.Bad {

@@ -6,6 +6,25 @@ priv const ROWS_META: str = "{\"duration\":0,\"size_after\":4096,\"rows_read\":1
 priv const ROWS_ALL_INFO: str = "{\"tag\":\"all\",\"binding\":\"DB\",\"bookmark\":\"bookmark\"}"
 priv const ROWS_BATCH_INFO: str = "{\"tag\":\"batch\",\"binding\":\"DB\",\"bookmark\":\"bookmark\"}"
 
+@budget(max_heap_allocs: 0)
+priv fn check_cell_mismatches(row: D1Row) {
+    assert row.try_text("bin") is .Err(.Mismatch)
+    assert row.try_blob("t") is .Err(.Mismatch)
+    assert row.text("bin").is_none() && row.blob("t").is_none()
+    assert row.try_blob("maybe") is .Err(.Null)
+    assert row.try_text("maybe") is .Err(.Null)
+    assert row.try_blob("missing") is .Err(.Missing)
+    assert row.try_text("missing") is .Err(.Missing)
+}
+
+test "D1 named row getters only copy matching text and blob cells" {
+    let text = std.text.repeat("snow雪", 128)
+    let row = std.json.decode<D1Row>("{\"bin\":[0,255],\"t\":\"$text\",\"maybe\":null}")?
+    check_cell_mismatches(row)
+    assert row.text("t") == .Some(text.clone())
+    assert row.blob("bin") == .Some([0, 255])
+}
+
 test "D1 named rows keep order and distinguish absent, NULL, type, and duplicate names" {
     let result = "{\"meta\":$ROWS_META,\"results\":[{\"n\":1,\"maybe\":null,\"\\u006e\":2,\"t\":\"snow雪\",\"bin\":[0,255]},{}]}"
     let .Success(response) = native_d1(0, std.bytes.of_str(ROWS_ALL_INFO), std.bytes.of_str(result)) else { assert false; return }
