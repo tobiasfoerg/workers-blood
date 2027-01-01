@@ -62,7 +62,13 @@ pub fn object_fetch(head: [u8], bytes: [u8], cf: [u8], previous: [u8], raw_id: [
     let input = provide { TimerHost, RuntimeTimer } { web_api.incoming(head, bytes, 0) }
     let .Some(request) = move input else { return 0 }
     let req = worker.Request { inner: move request, cf: worker.Cf.from_json(cf) }
-    provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer } {
+    provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer OBJECT_STORAGE_PROVIDER
+// @end
+// @alarm
+    , ObjectAlarmHost, RuntimeObjectAlarms
+// @end
+// @durable
+    } {
         let state = if previous.len == 0 { OBJECT_CALLBACK_init(id) } else {
             let .Ok(decoded) = try std.json.decode_bytes<APP.ObjectState>(previous) else { return 0 }
             move decoded
@@ -73,6 +79,48 @@ pub fn object_fetch(head: [u8], bytes: [u8], cf: [u8], previous: [u8], raw_id: [
         let snapshot = std.json.encode(state)
         if snapshot.len > 65536 || !ObjectHost.save(invocation, snapshot) { return 0 }
         finish_response(move response, invocation, req.inner.method == "HEAD", mut length, mut init_length, mut flags)
+    }
+}
+// @end
+// @alarm
+priv extern service ObjectAlarmHost {
+    fn stage(invocation: u64, action: u32, at_ms: i64) -> i32 = "blood_object_alarm"
+}
+
+priv layer RuntimeObjectAlarms: worker.ObjectAlarms needs { ObjectAlarmHost } {
+    fn set(ctx: worker.Context, at_ms: i64) fails { worker.ObjectAlarmError } {
+        match ObjectAlarmHost.stage(worker.invocation_id(ctx), 0, at_ms) {
+            0 => (),
+            1 => fail .AlreadyStaged,
+            2 => fail .InvalidTime,
+            _ => fail .Unavailable,
+        }
+    }
+    fn cancel(ctx: worker.Context) fails { worker.ObjectAlarmError } {
+        match ObjectAlarmHost.stage(worker.invocation_id(ctx), 1, 0) {
+            0 => (),
+            1 => fail .AlreadyStaged,
+            _ => fail .Unavailable,
+        }
+    }
+}
+
+@export("worker_alarm")
+pub fn object_alarm(previous: [u8], raw_id: [u8], invocation: u64) -> u32 {
+    let .Ok(id) = try std.text.from_utf8_slice(raw_id) else { return 0 }
+    provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, ObjectHost, RuntimeObjects, TimerHost, RuntimeTimer,
+        ObjectAlarmHost, RuntimeObjectAlarms OBJECT_STORAGE_PROVIDER } {
+        let state = if previous.len == 0 { OBJECT_CALLBACK_init(id) } else {
+            let .Ok(decoded) = try std.json.decode_bytes<APP.ObjectState>(previous) else { return 0 }
+            move decoded
+        }
+        let accepted = worker.with_invocation<bool>(invocation, b"{}", .None) { env, ctx =>
+            OBJECT_CALLBACK_alarm(env, ctx, id, mut state)
+        }
+        if !accepted { return 0 }
+        let snapshot = std.json.encode(state)
+        if snapshot.len > 65536 || !ObjectHost.save(invocation, snapshot) { return 0 }
+        1
     }
 }
 // @end

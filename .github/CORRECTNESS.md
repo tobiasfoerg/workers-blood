@@ -53,7 +53,8 @@ done
 
 CI checks for a nonempty Wasm module and adapter in all nine examples.
 `objects` starts the built counter in local Wrangler, checks namespace identity
-and isolation, then restarts the runtime to verify the in-memory state resets.
+and isolation, exercises SQLite rollback and real alarm delivery, then restarts
+the runtime to verify that storage survives while the in-memory state resets.
 Update the example lists in the workflow when adding a package or typed
 bindings. The event fixtures also test the worker and builder in disposable
 workspaces. `events-workerd` drives a local producer and Tail consumer

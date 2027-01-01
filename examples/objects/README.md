@@ -6,16 +6,17 @@ through `worker.DurableObjectStub.fetch` to the `Counter` class. The stub call
 returns `worker.Step<State>` and resumes as `.Fetched` or `.Failed` through
 `worker.Event`.
 
-The class exposes two hooks in the same module:
+The class exposes three hooks in the same module:
 
 - `fetch_object_init(id: str) -> ObjectState` initializes one running instance
   and receives its serialized ID.
 - `fetch_object(req, env, ctx, id, mut state: ObjectState) -> worker.Response`
-  handles each stub request, receives the same ID, increments `state.count` in
-  memory and returns `{ id, state_id, count }`.
+  receives the same ID. Counter requests increment `state.count` in
+  memory and return `{ id, state_id, count }`.
+- `fetch_object_alarm(env, ctx, id, mut state)` persists the ID on delivery.
+  See [persistent state and alarms](STORAGE.md) for the SQLite and alarm routes.
 
-`Counter` keeps no storage. `ctx.storage` is not used. The count belongs to the
-running Durable Object instance: repeated calls to one ID increment it, but
+The count belongs to the running instance: repeated calls to one ID increment it, but
 eviction, an isolate recycle or a Wrangler restart calls
 `fetch_object_init(id)` again with the same ID and resets the count to zero
 (the next request returns `1`). Different IDs have independent instances and
@@ -36,8 +37,7 @@ concurrent requests get distinct counts. Arrival order is not guaranteed.
 ```
 
 The `v1` migration registers `Counter` with the local SQLite-backed Durable
-Object namespace. Wrangler requires the migration even though this example
-does not use SQLite or Durable Object storage. Keep the tag stable once local
+Object namespace. Keep the tag stable once local
 state exists, and use a new tag for later class changes. Everything is local:
 no Cloudflare account or remote resource is used.
 
