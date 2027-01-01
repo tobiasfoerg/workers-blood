@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { bloodToolchain } from "../../../bench/build.mjs"
 import { client, compile, extractRelease, normalize } from "../../../bench/deltick.mjs"
+import { tool } from "../../../bench/deltick-pin.mjs"
 import { cases, inputs, sampleCount } from "../../../bench/workload.mjs"
 import { reportOptions } from "../../../bench/report-options.mjs"
 
@@ -22,7 +23,7 @@ test("missing Deltick stops both local and hosted runs before compilation", t =>
   for (const hosted of [false, true]) {
     const child = spawnSync(process.execPath, ["--input-type=module", "-e",
       'import { compile } from "./bench/deltick.mjs"; compile(process.argv[1])', join(root, String(hosted))], {
-      env: { PATH: root, BENCH_ENGINE: "node", ...(hosted ? { GITHUB_ACTIONS: "true", DELTICK_DIR: root } : {}) },
+      env: { PATH: root, ...(hosted ? { GITHUB_ACTIONS: "true", DELTICK_DIR: root } : {}) },
       encoding: "utf8",
     })
     assert.equal(child.status, 1)
@@ -156,7 +157,7 @@ test("typed suite verifies every lane and rejects wrong bytes, MIME and status",
       const run = (...args) => suite.report(reportOptions(args, selected), selected, null, server.address(), 12)
       const data = () => JSON.parse(readFileSync(join(root, "report.json")))
       await run("--save-baseline", path)
-      assert.equal(data().tool, "deltick/0.1.0")
+      assert.equal(data().tool, tool)
       assert.equal(JSON.parse(readFileSync(path)).schema, "deltick.baseline.v1")
       assert.equal(data().ok, true)
       delay = 12

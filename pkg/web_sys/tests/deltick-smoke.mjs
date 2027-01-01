@@ -15,8 +15,8 @@ const env = {
   ...process.env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1", PR: "1",
   BENCH_BASE: sha, BENCH_HEAD: sha, BENCH_CASES: selected.join(","), BENCH_PAIRS: String(smokePairs),
   BENCH_CASE_TIMEOUT_MS: "90000", BENCH_PORT: "19700",
-  // Neither a stale engine setting nor an untrusted source may affect CI.
-  BENCH_ENGINE: "node", DELTICK_DIR: "/no-local-deltick",
+  // Actions must ignore local source overrides.
+  DELTICK_DIR: "/no-local-deltick",
 }
 const run = (file, args) => execFileSync(file, args, { env, stdio: "inherit" })
 run("pnpm", ["exec", "vp", "run", "bench:pr"])
