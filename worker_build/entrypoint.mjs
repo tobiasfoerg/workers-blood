@@ -712,6 +712,13 @@ async function cacheOperation(op, body, scope, request) {
   }
 }
 
+function fetchBinding(env, op) {
+  if (!op.binding || !Object.hasOwn(env, op.binding)) return;
+  switch (op.family + ":" + op.binding) {
+    /* FETCHERS */
+  }
+}
+
 async function outbound(op, body, scope, original) {
   const incoming = original.signal;
   if (op.kind === "unsupportedCf" || op.cache === "invalid") {
@@ -758,6 +765,12 @@ async function outbound(op, body, scope, original) {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new TypeError("Expected an HTTP(S) URL without credentials");
     }
+    // Resolve only after admission and before claiming a live upload.
+    // A denied binding must never fall back to the public network.
+    const target = op.family === "" ? null : fetchBinding(scope.env, op);
+    if (op.family !== "" && !target) {
+      return { code: cacheCode.invalid, info: encoder.encode("Unavailable fetch binding") };
+    }
     const headers = new Headers(op.headers);
     // Error mode is enforced here even on compatibility dates where the
     // native Request constructor supports only manual and follow.
@@ -767,7 +780,7 @@ async function outbound(op, body, scope, original) {
       cache: op.cache || undefined, signal: controller.signal, duplex: op.mode ? "half" : undefined,
     });
     sending = true;
-    const response = await fetch(request);
+    const response = target ? await target.fetch(request) : await fetch(request);
     if (op.redirect === "error" && [301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
       throw new TypeError("Redirect rejected");
@@ -778,7 +791,7 @@ async function outbound(op, body, scope, original) {
       transferred = true;
       return await hostResponse(response, scope, true, tracked);
     }
-    return await hostResponse(response, scope, op.stream_response, response.body, true);
+    return await hostResponse(response, scope, op.stream_response, response.body, !target);
   } catch (error) {
     if (controller.signal.aborted) return { code: expired ? cacheCode.timeout : cacheCode.aborted };
     return { code: sending ? cacheCode.host : cacheCode.invalid,

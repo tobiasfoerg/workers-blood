@@ -360,6 +360,8 @@ Workspace {
     let kv = if resources { selectors(selected, "kv_namespaces") } else { "" }
     let buckets = if r2 { selectors(selected, "r2_buckets") } else { "" }
     let databases = if d1 { selectors(selected, "d1_databases") } else { "" }
+    let fetchers = if has_resume { selectors(selected, "service") } else { "" }
+    if has_resume { fetchers.push(selectors(selected, "assets")) }
     let ports: Vec<str> = []
     let imports = ""
     let handoff = ""
@@ -411,6 +413,15 @@ namespace worker
 
 pub fn invocation_id(ctx: Context) -> u64 { ctx.env.invocation }
 pub fn env_id(env: Env) -> u64 { env.invocation }
+
+pub fn bound_request(move op: BoundFetch, current: u64) -> (Request, str, str) {
+    let BoundFetch { family, target, request } = move op
+    let kind = match family { .Service => "service", .Assets => "assets" }
+    if target.invocation != current || target.name.is_empty() || target.name.len > 256 {
+        return (move request, kind, "")
+    }
+    (move request, kind, move target.name)
+}
 
 pub fn with_invocation<T>(invocation: u64, props: [u8], version: Option<[u8]>, call: |Env, Context| -> T from { call }) -> T {
     let env = Env { invocation }
@@ -624,6 +635,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(), has_cache || has_resume, has_body)
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
+        .replace("/* FETCHERS */", fetchers)
         .replace("/* BINDINGS */", "$kv$buckets$databases"))?
     std.sys.Fs.rename("$stage/worker.wasm", "$output/worker.wasm")?
     std.sys.Fs.rename("$stage/entrypoint.mjs", "$output/entrypoint.mjs")?

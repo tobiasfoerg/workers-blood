@@ -91,7 +91,7 @@ priv fn reserved_word(name: str) -> bool {
 }
 
 priv fn usable_name(name: str) -> bool {
-    for member in ["vars", "text", "json", "with_secret", "kv", "r2", "d1", "env"] {
+    for member in ["vars", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets", "env"] {
         if name == member { return false }
     }
     valid_identifier(name) && !reserved_word(name)
@@ -424,6 +424,34 @@ priv fn parse_binding_array(node: std.json.DocNode, family: str, key: str, mut s
     }
 }
 
+priv fn parse_assets(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "assets must be an object" }
+        return
+    }
+    let binding: Option<str> = .None
+    let seen_binding = false
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        if f.key_eq("binding") {
+            if seen_binding {
+                state.error = "assets has duplicate binding fields"
+                return
+            }
+            seen_binding = true
+            let value = f.value.as_str()
+            let .Some(name) = value else {
+                state.error = "assets binding must be a string"
+                return
+            }
+            binding = .Some(move name)
+        }
+    }
+    let .Some(name) = binding else { return }
+    add_binding(mut state, name, "assets")
+}
+
 priv fn warn_family(mut state: ParseState, kind: str, name: Option<str>) {
     if name is .Some(value) {
         state.warnings.push("unsupported binding family $kind (${safe_label(value)})")
@@ -496,9 +524,6 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
                 warn_family(mut state, key, name)
             }
         }
-    } else if key == "assets" {
-        let name = first_field_string(node, "binding")
-        if name is .Some(value) { warn_family(mut state, key, .Some(value)) }
     } else if key == "send_email" {
         warn_named_array(mut state, key, node, "name")
     } else if key == "unsafe_bindings" {
@@ -511,10 +536,10 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
 }
 
 priv fn is_unsupported_key(key: str) -> bool {
-    for name in ["durable_objects", "queues", "services", "ai", "vectorize", "hyperdrive", "browser",
+    for name in ["durable_objects", "queues", "ai", "vectorize", "hyperdrive", "browser",
         "mtls_certificates", "send_email", "analytics_engine_datasets", "dispatch_namespaces", "workflows",
         "pipelines", "secrets_store_secrets", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
-        "ratelimits", "logfwdr", "assets", "worker_loaders", "agent_memory", "images", "ai_search",
+        "ratelimits", "logfwdr", "worker_loaders", "agent_memory", "images", "ai_search",
         "k2", "artifacts", "vpc_services", "vpc_networks", "realtimekit", "otlp"] {
         if key == name { return true }
     }
@@ -580,7 +605,10 @@ priv fn validate_compatibility(node: std.json.DocNode, mut state: ParseState) {
     }
 }
 
-priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> Manifest {
+// Wrangler 4.177.0 treats `assets` as inheritable and `services` as not
+// inheritable. A named environment that omits `assets` uses the top-level
+// value; an explicit value (including a directory-only object) replaces it.
+priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, target: str, move aliases: Vec<Alias>) -> Manifest {
     let state = ParseState { bindings: [], warnings: [], aliases: move aliases, error: "" }
     validate_compatibility(selected, mut state)
     let seen: Vec<str> = []
@@ -589,7 +617,7 @@ priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> 
         if !state.error.is_empty() { break }
         let key = f.key_str()
         let binding_key = key == "vars" || key == "kv_namespaces" || key == "r2_buckets" ||
-            key == "d1_databases" || is_unsupported_key(key)
+            key == "d1_databases" || key == "services" || key == "assets" || is_unsupported_key(key)
         if binding_key {
             if seen.contains(key) {
                 state.error = "duplicate configuration key ${safe_label(key)}"
@@ -605,8 +633,19 @@ priv fn parse_selected(selected: std.json.DocNode, move aliases: Vec<Alias>) -> 
             parse_binding_array(f.value, "r2", key, mut state)
         } else if key == "d1_databases" {
             parse_binding_array(f.value, "d1", key, mut state)
+        } else if key == "services" {
+            parse_binding_array(f.value, "service", key, mut state)
+        } else if key == "assets" {
+            parse_assets(f.value, mut state)
         } else if is_unsupported_key(key) {
             report_unsupported(key, f.value, mut state)
+        }
+    }
+    if state.error.is_empty() && !target.is_empty() && !seen.contains("assets") {
+        if duplicate_key(root, "assets") {
+            state.error = "duplicate configuration key assets"
+        } else if root.get("assets") is .Some(assets) {
+            parse_assets(assets, mut state)
         }
     }
     if !state.error.is_empty() {
@@ -716,7 +755,7 @@ pub fn manifest(cwd: str, config: str, target: str) -> Manifest needs { std.sys.
         validate_compatibility(selected, mut selected_compat)
         if !selected_compat.error.is_empty() { return invalid_manifest(selected_compat.error) }
     }
-    let m = parse_selected(selected, move aliases)
+    let m = parse_selected(selected, root, target, move aliases)
     m.stamp = target_stamp(root, selected, target)
     m
 }
@@ -727,12 +766,17 @@ pub fn selectors(m: Manifest, family: str) -> str {
     if family == "kv" || family == "kv_namespaces" { want = "kv" }
     else if family == "r2" || family == "r2_buckets" { want = "r2" }
     else if family == "d1" || family == "d1_databases" { want = "d1" }
+    else if family == "service" || family == "services" { want = "service" }
+    else if family == "assets" { want = "assets" }
     else { return "" }
     let cases = ""
     for binding in m.bindings {
         if binding.family != want { continue }
         let name = std.json.encode(binding.name).replace("/", "\\/")
-        let member = if want == "kv" { "getWithMetadata" } else if want == "r2" { "head" } else { "prepare" }
+        let member = if want == "kv" { "getWithMetadata" }
+            else if want == "r2" { "head" }
+            else if want == "d1" { "prepare" }
+            else { "fetch" }
         cases.push("case \"$want:\" + $name: return typeof env[$name]?.$member === \"function\" ? env[$name] : undefined;\n")
     }
     cases
@@ -742,6 +786,8 @@ priv fn family_type(family: str) -> str {
     if family == "kv" { return "worker.Kv" }
     if family == "r2" { return "worker.R2" }
     if family == "d1" { return "worker.D1" }
+    if family == "service" { return "worker.Service" }
+    if family == "assets" { return "worker.Assets" }
     ""
 }
 
@@ -749,6 +795,8 @@ priv fn family_call(family: str) -> str {
     if family == "kv" { return "kv" }
     if family == "r2" { return "r2" }
     if family == "d1" { return "d1" }
+    if family == "service" { return "service" }
+    if family == "assets" { return "assets" }
     ""
 }
 
