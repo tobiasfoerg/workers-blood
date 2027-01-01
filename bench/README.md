@@ -32,6 +32,9 @@ Before binding generation, the runner aligns both `workspace.blood` and the buil
 
 ## Workloads
 
+For native measurements of JSON validation and rendering in isolation, see
+the [JSON response benchmarks](../pkg/web_sys/fixtures/response_render.md).
+
 Append `-c1` or `-c8` for one or eight concurrent request lanes. For KV replace `N` with `64`, `131072` or `2097152` bytes.
 
 | ID prefix | GET response |
