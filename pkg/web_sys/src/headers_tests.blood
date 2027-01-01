@@ -60,6 +60,39 @@ test "no-cors append counts inherited multipart types by code point and removes 
     }
 }
 
+test "no-cors validates oversized appends before applying the guard" {
+    let h = Headers.new([("range", "bytes=0-9"), ("accept", "text/html")])?
+    h.guard = .RequestNoCors
+    let long = std.text.repeat("A", 4096)
+    assert (try h.append("bad name", "\u{0}$long")) is .Err(.InvalidName)
+    assert (try h.append("accept", "\u{100}$long")) is .Err(.InvalidValue)
+    assert (try h.append("x-ignored", "$long\u{0}")) is .Err(.InvalidValue)
+    h.append("accept", "$long\r\n")?
+    h.append("range", "bytes=10-19")?
+    assert h.raw_entries() == [("range", "bytes=0-9"), ("accept", "text/html")]
+
+    let pad = std.text.repeat(" \t\r\n", 1024)
+    h.append("Accept", "$pad*/*$pad")?
+    assert h.raw_entries() == [("accept", "text/html"), ("accept", "*/*")]
+}
+
+test "no-cors append checks inherited values and the combined MIME essence" {
+    let source = Headers.new([
+        ("range", "bytes=0-9"), ("accept", std.text.repeat("x", 4096)), ("content-type", "text/plain; q=1"),
+    ])?
+    let original = Request.new("https://example.org/", RequestInit { headers: .Some(source.clone()) })?
+    original.mode = .NoCors
+    let inherited = Request.new(original)?
+    inherited.headers.append("accept", "text/html")?
+    assert inherited.headers.raw_entries() == source.raw_entries()
+
+    let limited = Request.new(original, RequestInit { mode: .Some(.NoCors) })?
+    assert limited.headers.raw_entries() == [("content-type", "text/plain; q=1")]
+    limited.headers.append("Content-Type", "application/json")?
+    limited.headers.append("Content-Type", "x:y")?
+    assert limited.headers.get("content-type")? == .Some("text/plain; q=1, application/json")
+}
+
 test "Headers.set compacts duplicates without moving interleaved long values" {
     let value = std.text.repeat("v", 64)
     let headers = Headers.new([("a", "prefix"), ("x-target", "old")])?
