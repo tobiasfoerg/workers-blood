@@ -161,3 +161,30 @@ test "a large timeout handoff keeps independent deadlines until host cleanup" {
         assert settled.timed_out()
     }
 }
+
+test "a stale link overrides an earlier timer but leaves a captured timeout intact" {
+    provide { TestAbortTimer } {
+        let timer = AbortSignal.timeout(0)
+        let id = timer.timer_ids()[0]
+        defer release_timeout(id)
+        let scope = AbortScope.new()
+        let controller = scope.controller()
+        let signal = AbortSignal.any([timer.clone(), controller.signal.clone()])
+        fire_timeout(id)
+        controller.abort("local")
+        controller.close()
+        assert signal.timed_out()
+        let captured = signal.for_host()
+        scope.close()
+
+        let next_scope = AbortScope.new()
+        defer next_scope.close()
+        let replacement = next_scope.controller()
+        defer replacement.close()
+        replacement.abort("unrelated")
+        assert !signal.timed_out()
+        assert signal.reason() == .Some("AbortError")
+        assert captured.timed_out()
+        assert captured.reason() == .Some("TimeoutError")
+    }
+}
