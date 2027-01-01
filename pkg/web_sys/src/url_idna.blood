@@ -42,6 +42,14 @@ fn url_idna_parse_long_http(input: str) -> Option<std.url.Url> requires input.le
 fn url_idna_validate_authority(input: str, parsed: std.url.Url, base_scheme: str) fails { std.Malformed } {
     if !url_special(parsed.scheme) || !parsed.host.contains("xn--") { return }
 
+    // Escapes and Unicode in a long path cannot affect a plain ASCII host.
+    if input.len() >= 1024 && parsed.host.len() <= 256 && url_has_plain_absolute_authority(input) { return }
+
+    // Trimming and removing tabs cannot turn ASCII into Unicode. Without
+    // percent escapes there is no need to locate the original authority.
+    let raw: [u8] = input
+    if std.bytes.find_byte(raw, 0, raw.len(), '%') == raw.len() && std.bytes.is_ascii(raw) { return }
+
     // Locate the original authority: std.url serializes both ASCII input and
     // Unicode input as ASCII, so the parsed host cannot distinguish them.
     let start: u64 = 0

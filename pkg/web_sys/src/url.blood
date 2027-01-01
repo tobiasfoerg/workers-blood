@@ -40,7 +40,7 @@ priv fn url_parse_with_base(input: str, base: Option<str>) -> std.url.Url fails 
 // base. Use std.url.parse's fast path for plain domains followed by a path;
 // leave credentials, ports, IP literals and non-ASCII authorities to resolve.
 // Requiring a leading letter in every label also excludes numeric final labels.
-priv fn url_has_plain_absolute_authority(input: str) -> bool {
+fn url_has_plain_absolute_authority(input: str) -> bool {
     let start: u64 = if input.starts_with("https://") { 8 }
         else if input.starts_with("http://") { 7 }
         else { return false }
