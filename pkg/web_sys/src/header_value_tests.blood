@@ -51,6 +51,44 @@ test "header value C2/C3 lane splits and bad bytes at prefix boundaries" {
     }
 }
 
+test "header values reject every non-Latin-1 UTF-8 lead across scan boundaries" {
+    for lead in 0xC4..=0xF4 {
+        // Pick a valid scalar for each lead, avoiding overlong encodings.
+        let cp = if lead < 0xE0 {
+            (lead - 0xC0) * 64
+        } else if lead < 0xF0 {
+            std.num.max(0x800, (lead - 0xE0) * 4096)
+        } else {
+            std.num.max(0x10000, (lead - 0xF0) * 262144)
+        }
+        let scalar = ""
+        std.text.push_scalar(mut scalar, cp.to_u32())
+        assert scalar.byte(0) == lead.to_u8()
+        for size in [31u64, 32, 33, 63, 64, 65] {
+            let padding = std.text.repeat("a", size)
+            for at in 0..=size {
+                let before = padding[..at]
+                let after = padding[at..size]
+                check_header_value("${before}${scalar}${after}", false)
+            }
+        }
+    }
+}
+
+test "header values distinguish edge whitespace from interior ASCII across scan boundaries" {
+    let padding = std.text.repeat("a", 64)
+    for at in [0u64, 1, 30, 31, 32, 33, 62, 63, 64] {
+        let before = padding[..at]
+        let after = padding[at..64]
+        for byte in 0..=127 {
+            let scalar = ""
+            std.text.push_scalar(mut scalar, byte.to_u32())
+            let edge_space = (at == 0 || at == 64) && (byte == 9 || byte == 32)
+            check_header_value("${before}${scalar}${after}", byte != 0 && byte != 10 && byte != 13 && !edge_space)
+        }
+    }
+}
+
 test "header value trim, guard and immutable precedence" {
     let h = Headers.new([("X-Test", " \tvalue\r\n")])?
     assert h.get("x-test")? == .Some("value")

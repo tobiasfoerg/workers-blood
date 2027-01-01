@@ -32,6 +32,53 @@ test "no-cors checks a single MIME essence and counts combined ByteString octets
     assert req.headers.get("accept")? == .Some("$prefix, x")
 }
 
+test "no-cors append counts inherited multipart types by code point and removes Range only on success" {
+    // The inferred file type reaches the request without Headers.set's
+    // ByteString validation. Include the comma and space in the 128 limit.
+    for symbol in ["a", "é", "一", "😀"] {
+        for count in [111u64, 112, 256] {
+            let mime = "text/plain; p=${std.text.repeat(symbol, count)}"
+            let multipart = Response.new(.Text(
+                "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f.txt\"\r\nContent-Type: $mime\r\n\r\nbody\r\n--b--\r\n"
+            ), ResponseInit { headers: Headers.new([("Content-Type", "multipart/form-data; boundary=b")])? })?
+            let form = provide { TestFileClock } { multipart.form_data()? }
+            let .Some(.File(file)) = form.get("f") else { assert false; return }
+            let response = Response.new(.File(move file))?
+            response.headers.append("Range", "bytes=0-9")?
+            let original = Request {
+                url: "https://example.org/", mode: .NoCors, headers: response.headers.clone(),
+            }
+            let request = Request.new(original)?
+            request.headers.append("Content-Type", "x")?
+            if count == 111 {
+                assert request.headers.raw_entries() == [("content-type", mime.clone()), ("content-type", "x")]
+                assert request.headers.get("content-type")? == .Some("$mime, x")
+            } else {
+                assert request.headers.raw_entries() == [("content-type", mime.clone()), ("range", "bytes=0-9")]
+            }
+        }
+    }
+}
+
+test "Headers.set compacts duplicates without moving interleaved long values" {
+    let value = std.text.repeat("v", 64)
+    let headers = Headers.new([("a", "prefix"), ("x-target", "old")])?
+    let expected: Vec<(str, str)> = [("a", "prefix"), ("x-target", "new")]
+    for i in 0..128 {
+        headers.append("x-$i", value)?
+        expected.push(("x-$i", value.clone()))
+    }
+    for name in ["x-target", "x-target", "x-a", "x-target", "x-b", "x-c", "x-target"] {
+        headers.append(name, value)?
+        if name != "x-target" { expected.push((name.clone(), value.clone())) }
+    }
+    headers.set("X-Target", "new")?
+    assert headers.raw_entries() == expected
+    headers.append("X-Target", "last")?
+    headers.set("x-target", "new")?
+    assert headers.raw_entries() == expected
+}
+
 test "deleting an absent safelisted name leaves a privileged range untouched" {
     let h = Headers.new([("Range", "bytes=0-9")])?
     h.guard = .RequestNoCors
