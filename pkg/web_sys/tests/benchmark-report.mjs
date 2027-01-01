@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
-import { execFileSync } from "node:child_process"
+import { execFileSync as exec } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -11,6 +11,11 @@ import { libraryRevision } from "../../../bench/deltick-pin.mjs"
 
 const json = "pkg/web_sys/src/json_response.blood"
 const selected = ["json-c1", "json-c8"]
+function execFileSync(file, args, options) {
+  return exec(file, args, {
+    ...options, timeout: 15000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+  })
+}
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), "benchmark-test-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -121,7 +126,7 @@ test("collect accepts only the planned, complete comparison and verifies the sum
   const collect = rows => {
     writeFileSync(join(dir, "summary.jsonl"), rows.map(r => JSON.stringify(r)).join("\n"))
     execFileSync(process.execPath, [resolve("bench/ci/measure.mjs"), "collect"], {
-      cwd, stdio: "pipe", env: { PATH: process.env.PATH, BENCH_BASE: base, BENCH_HEAD: head, BENCH_CASES: selected.join(","),
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, BENCH_BASE: base, BENCH_HEAD: head, BENCH_CASES: selected.join(","),
         GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, PR: pr },
     })
   }
@@ -131,13 +136,14 @@ test("collect accepts only the planned, complete comparison and verifies the sum
   versions("deltick", libraryRevision)
   collect(rows)
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, "benchmark.json"))), { ...data, base })
-  assert.throws(() => collect(rows.slice(1)))
-  assert.throws(() => collect(rows.slice(0, 1)))
-  assert.throws(() => collect([{ ...rows[0], summary: {} }, rows[1]]))
+  const reject = input => assert.throws(() => collect(input), { status: 1, signal: null, stderr: /ERR_ASSERTION/ })
+  reject(rows.slice(1))
+  reject(rows.slice(0, 1))
+  reject([{ ...rows[0], summary: {} }, rows[1]])
   versions("node", libraryRevision)
-  assert.throws(() => collect(rows))
+  reject(rows)
   versions("deltick", "0".repeat(40))
-  assert.throws(() => collect(rows))
+  reject(rows)
 })
 const bot = { id: 23, user: { id: 41898282, login: "github-actions[bot]" }, body: "<!-- workers-blood:pr-benchmarks -->" }
 

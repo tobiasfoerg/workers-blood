@@ -94,7 +94,15 @@ jobs:
         run: |
           for suite in benchmark-report adapter-retirement environment background-cache fetchers events email tail events-workerd; do
             echo "Running $suite"
-            node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
+            args=(--unhandled-rejections=strict)
+            if [[ "$suite" == benchmark-report ]]; then
+              args+=(--test --test-reporter=spec)
+            fi
+            timeout --verbose --kill-after=10s 120s node "${args[@]}" "pkg/web_sys/tests/$suite.mjs" </dev/null || {
+              status=$?
+              echo "::error::$suite exited $status (124 = 120s timeout, 137 = killed)"
+              exit "$status"
+            }
           done
 
   required:
