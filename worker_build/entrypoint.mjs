@@ -1401,10 +1401,10 @@ function createRuntime() {
     if (op.kind === "unsupportedIntegrity") {
       return { code: cacheCode.invalid, info: encoder.encode("Unsupported request integrity") }
     }
-    const incoming = original.signal
-    if (op.cache === "invalid") {
+    if (op.kind === "unsupportedCache" || op.cache === "invalid") {
       return { code: cacheCode.invalid, info: encoder.encode("Unsupported request cache mode") }
     }
+    const incoming = original.signal
     if (op.kind === "timeout") return { code: cacheCode.timeout }
     const signal = op.follows_request ? incoming : undefined
     if (op.kind === "aborted" || signal?.aborted) return { code: cacheCode.aborted }

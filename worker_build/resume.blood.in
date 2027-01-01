@@ -18,18 +18,20 @@ priv struct Outbound {
 
 priv fn outbound(move request: worker.Request, move family: str, move binding: str, move object_id: str, state: [u8], invocation: u64,
     mut length: u32, mut init_length: u32) -> u64 {
-    // All Fetch targets share this path. Reject before transferring the body.
+    // All Fetch targets share this path. Reject before transferring the body
+    // or looking up a binding. Integrity stays rejected until the host can
+    // verify responses; unsupported cache modes have no host representation.
     if !request.inner.integrity.is_empty() {
         return pack_operation(state, "{\"kind\":\"unsupportedIntegrity\"}", .None, mut length, mut init_length)
     }
-    let used = request.inner.body_used()
-    let worker.Request { inner, stream_response, .. } = move request
-    let cache = match inner.cache {
+    let cache = match request.inner.cache {
         .Default => "",
         .NoStore => "no-store",
         .NoCache => "no-cache",
-        _ => "invalid",
+        _ => return pack_operation(state, "{\"kind\":\"unsupportedCache\"}", .None, mut length, mut init_length),
     }
+    let used = request.inner.body_used()
+    let worker.Request { inner, stream_response, .. } = move request
     let (url, method, headers, body, signal, redirect) = worker.outbound_parts(move inner)
     let exact_length = body.stream_length()
     let (bytes, mode) = worker.outgoing(move body, invocation)

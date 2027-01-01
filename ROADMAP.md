@@ -34,10 +34,13 @@ failed RPC calls. Record any cases the local runtime cannot reproduce.
 3. [Fetch option enforcement](https://github.com/tobiasfoerg/workers-blood/issues/103) at the host boundary.
 4. [Additional Web Platform Tests and differential checks against native JavaScript APIs](https://github.com/tobiasfoerg/workers-blood/issues/104).
 
-**Exit:** Test slow consumers, cancellation and errors in both directions.
-Each Fetch option has a documented outcome and a dispatch test. Run the
-selected standards cases reproducibly and document intentional differences
-in the [coverage table](pkg/web_sys/STANDARDS.md).
+**Verification:** The [SDK replay](pkg/web_sys/STANDARDS.md#phase-3-replay)
+checks event dispatch, stalled sinks, cancellation, errors and live stream
+transfers. The [Fetch matrix](pkg/web_sys/OUTBOUND.md) records each option's
+outcome for global Fetch, Service and Assets. See the pinned Bloods
+[portable coverage](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/SUPPORT.md),
+[stream limits](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/pkg/web_sys/STREAMS.md)
+and [selected WPT results and exclusions](https://github.com/tobiasfoerg/bloods/blob/e771ef73be1bd21f41006431857fc04dca7814f5/wpt/README.md).
 
 ## Phase 4 — Remaining Cloudflare services
 

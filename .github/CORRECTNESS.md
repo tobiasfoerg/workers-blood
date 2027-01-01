@@ -50,7 +50,7 @@ for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets; 
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
@@ -59,7 +59,10 @@ CI checks for a nonempty Wasm module and adapter in all twelve examples.
 The native suites run on unmodified copies from Blood's verified cache.
 `web-host` checks routing, actual Web API calls, denied grants and a corrupt
 URL result in Wrangler. `event-target-wrangler` compares two Wasm requests
-against Node's ordered listener trace.
+against Node's ordered listener trace and checks bounded pipes and live
+streaming on POST. `outbound` runs local Wrangler Service, Assets and global
+Fetch against loopback origins on ports 26340–26345. `fetchers` checks
+constructor inputs and controlled disconnects for all three targets.
 `rpc` runs a client and server in local Wrangler. `rpc-contract` injects
 malformed replies and checks disposal on the generated client adapter.
 `sockets` exercises ordinary and Durable Object WebSockets in local Wrangler.

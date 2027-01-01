@@ -143,7 +143,7 @@ jobs:
           done
       - name: Exercise generated adapters and local workerd
         run: |
-          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
+          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
             echo "Running $suite"
             args=(--unhandled-rejections=strict)
             if [[ "$suite" == benchmark-report ]]; then
