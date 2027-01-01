@@ -5,7 +5,7 @@ export function affected(paths) {
   for (const path of paths) {
     // Match bloodBuild's archive roots. CI always takes its harness, example
     // binding seed and JS dependency graph from main.
-    if (path !== "workspace.blood" && !/^(worker|worker_build|pkg\/(router|tracing|web_sys))\//.test(path)) continue
+    if (path !== "workspace.blood" && !/^(worker|worker_build|pkg\/(router|web_sys))\//.test(path)) continue
     if (path.endsWith(".md") || /^pkg\/web_sys\/(bench|fixtures|tests)\//.test(path)
       || /^pkg\/web_sys\/src\/\w+_tests\.blood$/.test(path)) continue
     if (/^(worker\/src\/kv\.blood|worker_build\/kv\.blood\.in)$/.test(path)) {
