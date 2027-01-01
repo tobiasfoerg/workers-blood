@@ -312,7 +312,7 @@ cases, multipart byte replay, header/MIME rules, abort and stream lifecycle,
 file metadata and byte readers. Fatal streaming decoder errors reset BOM
 handling as in WPT, even where an installed runtime differs.
 
-Run the package checks from the repository root with Blood 0.0.28:
+Run the package checks from the repository root with Blood 0.0.30:
 
 ```sh
 blood check --offline

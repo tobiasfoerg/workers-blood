@@ -7,8 +7,10 @@ that connects it to the Workers runtime.
 
 ## Run locally
 
-Use Blood **0.0.28**, a Wasm linker (`wasm-ld`), pnpm **10.34.7** and
-Vite+ (`vp`). From the repository root:
+Use [Blood **0.0.30**](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
+Clang, a Wasm linker (`wasm-ld`), pnpm **10.34.7** and Vite+ (`vp`).
+Check the [compiler requirements](COMPATIBILITY.md#blood-0030) before
+building. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

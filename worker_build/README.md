@@ -17,6 +17,9 @@ generated accessors before compiling.
 temporary Blood workspace with the `.blood.in` adapters. It checks Wasm
 imports and fills in the host calls in [`entrypoint.mjs`](entrypoint.mjs).
 Wrangler loads `build/entrypoint.mjs` alongside `build/worker.wasm`.
+Use Blood 0.0.30 for both the builder and its compiler subprocesses.
+`BLOOD_BIN` can select an absolute compiler path. A version mismatch stops
+the command before generation or staging. See the [upgrade notes](../COMPATIBILITY.md#blood-0030).
 Set `BLOOD_WASM_LD` to the linker path if `wasm-ld` isn't on `PATH`.
 
 ## Binding boundary

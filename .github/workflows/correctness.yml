@@ -19,8 +19,9 @@ jobs:
     permissions:
       contents: read
     env:
-      CI_BLOOD_VERSION: '0.0.28'
-      CI_BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+      CI_BLOOD_VERSION: '0.0.30'
+      CI_BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+      BLOOD_TOOLCHAIN: local
     defaults:
       run:
         shell: bash
@@ -64,6 +65,8 @@ jobs:
             blood test "$package" --engine native
             blood test "$package" --engine native --release
           done
+      - name: Reject a mismatched compiler before generation or measurement
+        run: node --test pkg/web_sys/tests/compiler.mjs
       - name: Check generated bindings
         run: |
           for app in d1 environment events fetchers kv r2; do

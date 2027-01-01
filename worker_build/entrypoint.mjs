@@ -238,7 +238,7 @@ const wasm = new WebAssembly.Instance(module, {
     },
   },
 }).exports;
-// Since Blood 0.0.27 even blood_free can re-trap after an abandoned frame.
+// Even blood_free can re-trap after an abandoned frame.
 // Mark the instance before any finally runs, including for thrown host imports.
 function callWasm(fn, ...args) {
   if (retired) throw new Error("Worker instance retired");

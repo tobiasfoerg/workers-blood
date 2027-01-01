@@ -6,7 +6,7 @@
 
 ## Verification
 
-- From the root: `pnpm install --frozen-lockfile`, `blood check --offline`, `blood lint`. Blood is pinned to `0.0.28` in both `workspace.blood` and the builder's staged workspace.
+- From the root: `pnpm install --frozen-lockfile`, `blood check --offline`, `blood lint`. Blood is pinned to `0.0.30` in both `workspace.blood` and the builder's staged workspace.
 - Use only the active checkout's Blood pin for tests, verification and benchmarks, including older PRs and main. Align both pins in disposable inputs before running Blood. Report pin-only adjustments explicitly. `pnpm bench:pr` handles this for both sides.
 - Keep tests and fixtures in `pkg/web_sys` (Blood package `web_api`). Run `blood test pkg/web_sys --engine native` and repeat with `--release`. The [IDNA supplement](pkg/web_sys/README.md) runs separately in a disposable copy.
 - Run `vp run build` for all examples or `vp run r2#build` for one. `blood check` alone misses generated adapters. Each example's script selects its own handler, streaming, tracing and typed-binding flags.

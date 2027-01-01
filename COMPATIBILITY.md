@@ -13,7 +13,7 @@ the previous pin. Use the version in the checkout for builds and tests.
 
 | Layer | Current baseline | What it controls |
 |---|---|---|
-| Blood | **0.0.28** in [the workspace](workspace.blood) and [the builder](worker_build/src/bundle.blood) | The compiler and standard library used for the app and the temporary Wasm workspace. Keep both pins identical. |
+| Blood | **0.0.30** in [the workspace](workspace.blood) and [the builder](worker_build/src/bundle.blood) | The compiler and standard library used for the app and the temporary Wasm workspace. Keep both pins identical. |
 | Local tools | [pnpm 10.34.7 and Vite+ 1.12.0](package.json), [Wrangler 4.177.0](examples/basic/package.json), [workerd 1.20261217.1](pnpm-lock.yaml) | The example build and local runtime. Use `pnpm install --frozen-lockfile` and the workspace tools. |
 | Workers behavior | The [examples](examples/basic/wrangler.jsonc) request `2026-12-29` with no explicit compatibility flags. | Each application selects its own `compatibility_date` and `compatibility_flags`. Review them for the target environment. |
 
@@ -22,6 +22,24 @@ uses that date. The examples request a later date. A local pass cannot
 establish behavior introduced after the local runtime was built. Record
 any fallback warning and the effective date when reporting a result.
 Changing Wrangler alone leaves the application's requested date unchanged.
+
+## Blood 0.0.30
+
+Install the [official release](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
+and verify the archive against `SHA256SUMS.txt`. Keep the binary and its
+`std-store` together. Non-Windows ARM64 requires Clang 18+ or Apple Clang
+17+. Other targets retain the Clang 16+ minimum.
+
+This checkout supports only Blood 0.0.30. Update the consuming workspace
+pin and rebuild the builder, generated bindings and Wasm together. Check
+`blood --version` in the workspace. If you set `BLOOD_BIN`, use the absolute
+path to that same compiler. The builder checks it before generating bindings
+or compiling a Worker.
+
+Blood now hides implementations involving private traits across packages.
+`worker.RequestInfo` and `worker.CacheKeyInput` are public, sealed input
+traits so existing calls with strings, URLs and requests continue to work.
+Applications do not need to implement them.
 
 ## What the tests cover
 

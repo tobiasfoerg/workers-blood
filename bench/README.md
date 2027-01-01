@@ -45,8 +45,13 @@ Runs without a single verified PR association get no report. A push to `main`
 alone does not refresh comments. Each comment identifies the revisions it covers.
 
 The read-only job checks out the event's base and sets `BENCH_HEAD` so `vp run bench:pr`
-archives both exact SDK commits. Driver, fixture, dependencies and compiler come from
-the base, including when a PR edits the benchmark. The full merge-base diff counts both
+archives both exact SDK commits. The driver, fixture and dependencies come
+from the base. The workflow pins the compiler to Blood 0.0.30.
+During a compiler upgrade the workflow aligns both pins in the runner's
+disposable base checkout before invoking the trusted driver. The driver
+still archives the original Git commits and records each revision's original
+and effective pins. If either SDK cannot build with the selected compiler,
+the comparison fails. The full merge-base diff counts both
 sides of renames and deleted paths. A later docs commit keeps earlier SDK edits in scope.
 [Selection](ci/scope.mjs) covers both concurrency levels: JSON response changes select
 JSON, KV implementation changes select get/use/chain at all sizes, and shared or unknown
@@ -58,7 +63,7 @@ both builds would use identical SDK inputs. Symlinks and submodules are unsuppor
 
 Enable GitHub Actions with GitHub-hosted Ubuntu runners and allow the pinned checkout,
 setup-node and upload-artifact actions. The job downloads checksum-verified Linux x86-64
-Blood 0.0.28, installs Clang/LLD and uses Node 24, pnpm 10.34.7 and the frozen lockfile.
+Blood 0.0.30, installs Clang/LLD and uses Node 24, pnpm 10.34.7 and the frozen lockfile.
 Update the archive and checksum with the workspace pin. No Cloudflare credentials,
 repository secrets, shared caches or self-hosted runners are needed.
 

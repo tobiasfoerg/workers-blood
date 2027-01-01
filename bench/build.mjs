@@ -37,8 +37,11 @@ function pin(file, alignTo) {
 
 export function bloodToolchain() {
   const version = pin("workspace.blood")
+  if (version !== "0.0.30" || pin("worker_build/src/bundle.blood") !== version) {
+    throw new Error("Both active SDK pins must select Blood 0.0.30")
+  }
   const installed = join(homedir(), ".blood/toolchains", `v${version}`, "blood")
-  const compiler = existsSync(installed) ? installed : "blood"
+  const compiler = process.env.BLOOD_BIN || (existsSync(installed) ? installed : "blood")
   const env = { ...runtimeEnv, BLOOD_BIN: compiler }
   delete env.BLOOD_DB
   const tool = command(compiler, ["--version"], { env })
