@@ -1,25 +1,44 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { seed } from "./workload.mjs"
+import { resolveBloods, webNamespace } from "./bloods.mjs"
 
 export const wrangler = resolve("examples/kv/node_modules/.bin/wrangler")
 export const runtimeEnv = {
-  ...process.env, WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false",
-  WRANGLER_CHECK_FOR_UPDATES: "false", WRANGLER_HIDE_BANNER: "true",
+  ...process.env,
+  WRANGLER_SEND_METRICS: "false",
+  WRANGLER_WRITE_LOGS: "false",
+  WRANGLER_CHECK_FOR_UPDATES: "false",
+  WRANGLER_HIDE_BANNER: "true",
 }
 export const command = (file, args, options = {}) =>
   execFileSync(file, args, { encoding: "utf8", env: runtimeEnv, ...options }).trim()
-export const hash = file => createHash("sha256").update(readFileSync(file)).digest("hex")
+export const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
 
 function config(dir, main) {
-  writeFileSync(join(dir, "bench.json"), JSON.stringify({
-    name: "workers-blood-bench", main, compatibility_date: "2026-12-29",
-    compatibility_flags: ["nodejs_compat"],
-    kv_namespaces: [{ binding: "STORE", id: "local-only-not-a-cloudflare-namespace-id", remote: false }],
-  }))
+  writeFileSync(
+    join(dir, "bench.json"),
+    JSON.stringify({
+      name: "workers-blood-bench",
+      main,
+      compatibility_date: "2026-12-29",
+      compatibility_flags: ["nodejs_compat"],
+      kv_namespaces: [
+        { binding: "STORE", id: "local-only-not-a-cloudflare-namespace-id", remote: false },
+      ],
+    }),
+  )
 }
 
 const pinPattern = /^([ \t]*toolchain:\s*")(\d+\.\d+\.\d+)"/gm
@@ -30,7 +49,10 @@ function pin(file, alignTo) {
   if (matches.length !== 1) throw new Error(`Expected one Blood toolchain pin in ${file}`)
   const original = matches[0][2]
   if (alignTo && original !== alignTo) {
-    writeFileSync(file, source.replace(pinPattern, (_, prefix) => `${prefix}${alignTo}"`))
+    writeFileSync(
+      file,
+      source.replace(pinPattern, (_, prefix) => `${prefix}${alignTo}"`),
+    )
   }
   return original
 }
@@ -53,13 +75,23 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
   // Archive the revision's own packages, including dependencies retired since then.
   const paths = ["workspace.blood", "worker", "worker_build", "pkg"]
   if (base) {
+    if (command("git", ["ls-tree", "--name-only", base, "--", "package.lock"]))
+      paths.push("package.lock")
     const archive = execFileSync("git", ["archive", base, "--", ...paths], { maxBuffer: 64 << 20 })
     execFileSync("tar", ["-xf", "-"], { cwd: dir, input: archive })
   } else {
     // Include local changes, additions and deletions without staging or touching the index.
-    const files = command("git", ["ls-files", "-z", "-co", "--exclude-standard", "--", ...paths])
+    const files = command("git", [
+      "ls-files",
+      "-z",
+      "-co",
+      "--exclude-standard",
+      "--",
+      ...paths,
+      "package.lock",
+    ])
     for (const file of files.split("\0")) {
-      if (!file || !existsSync(file) || !/\.(blood|in|mjs)$/.test(file)) continue
+      if (!file || !existsSync(file) || !/\.(blood|in|mjs|lock)$/.test(file)) continue
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       copyFileSync(file, join(dir, file))
     }
@@ -69,29 +101,59 @@ function bloodBuild(dir, base, { version, compiler, env, tool } = bloodToolchain
   const builder = pin(join(dir, "worker_build/src/bundle.blood"), version)
   const aligned = workspace !== version || builder !== version
   const pins = { workspace, builder, effective: version, aligned }
-  console.log(`${base ?? "working tree"}: ${tool}; source pins ${workspace}/${builder}` +
-    (aligned ? ` aligned to ${version} in disposable copy` : " unchanged"))
+  console.log(
+    `${base ?? "working tree"}: ${tool}; source pins ${workspace}/${builder}` +
+      (aligned ? ` aligned to ${version} in disposable copy` : " unchanged"),
+  )
   const app = join(dir, "examples/kv")
   mkdirSync(join(app, "src/ext"), { recursive: true })
-  // The initializer moved to web_api. Adapt only its type name in the shared
-  // fixture so both builders still validate exactly the same response inputs.
-  const legacy = /^pub struct ResponseInit \{/m.test(readFileSync(join(dir, "worker/src/http.blood"), "utf8"))
+  // Use only fixed names. Older revisions predate the package rename and
+  // some also predate the move of ResponseInit out of worker.
+  const manifest = readFileSync(join(dir, "worker/package.blood"), "utf8")
+  const web = webNamespace(manifest, existsSync(join(dir, "package.lock")))
+  const gitWeb = web === "web_sys"
+  if (gitWeb && env.BLOOD_OFFLINE !== "1") {
+    env = { ...env, BLOOD_PKG_CACHE: mkdtempSync(join(dirname(dir), "packages-")) }
+  }
+  const dependency =
+    web === "web_sys" ? resolveBloods(dir, compiler, env) : `Dep { name: "web_api", caps: [] }`
+  const legacy = /^pub struct ResponseInit \{/m.test(
+    readFileSync(join(dir, "worker/src/http.blood"), "utf8"),
+  )
   const fixture = readFileSync("pkg/web_sys/bench/main.blood", "utf8")
-  writeFileSync(join(app, "src/main.blood"),
-    fixture.replaceAll(/\b(?:worker|web_api)\.ResponseInit\b/g, legacy ? "worker.ResponseInit" : "web_api.ResponseInit"))
+  writeFileSync(
+    join(app, "src/main.blood"),
+    fixture
+      .replaceAll(/\b(?:web_api|web_sys)\./g, `${web}.`)
+      .replaceAll(
+        /\b(?:worker|web_api|web_sys)\.ResponseInit\b/g,
+        legacy ? "worker.ResponseInit" : `${web}.ResponseInit`,
+      ),
+  )
   copyFileSync("examples/kv/src/ext/bindings.blood", join(app, "src/ext/bindings.blood"))
-  writeFileSync(join(app, "package.blood"), `Package {
+  writeFileSync(
+    join(app, "package.blood"),
+    `Package {
     name: "kv_demo"
-    deps: [Dep { name: "worker", caps: [] }, Dep { name: "web_api", caps: [] }]
+    deps: [Dep { name: "worker", caps: [] }, ${dependency}]
     caps: []
     src: "src"
-}\n`)
+}\n`,
+  )
   config(app, "build/entrypoint.mjs")
   const args = ["run", "worker_build", "--"]
-  const opts = { cwd: app, env, stdio: "inherit" }
-  command(compiler, [...args, "types", "--config", "bench.json"], { cwd: app, env })
+  const offline = { ...env, BLOOD_OFFLINE: "1", GIT_ALLOW_PROTOCOL: "none" }
+  if (gitWeb) command(compiler, ["check", "--frozen"], { cwd: dir, env: offline })
+  const opts = { cwd: app, env: offline, stdio: "inherit" }
+  command(compiler, [...args, "types", "--config", "bench.json"], { cwd: app, env: offline })
   execFileSync(compiler, [...args, "kv_demo.fetch", "--typed", "--config", "bench.json"], opts)
-  return { dir: app, tool, pins, wasm: hash(join(app, "build/worker.wasm")), host: hash(join(app, "build/entrypoint.mjs")) }
+  return {
+    dir: app,
+    tool,
+    pins,
+    wasm: hash(join(app, "build/worker.wasm")),
+    host: hash(join(app, "build/entrypoint.mjs")),
+  }
 }
 
 export function build(root, name, base, toolchain) {
@@ -102,12 +164,21 @@ export function build(root, name, base, toolchain) {
       cpSync(join("bench/rust", file), join(dir, file), { recursive: true })
     }
     execFileSync("bash", ["build.sh"], {
-      cwd: dir, stdio: "inherit",
-      env: { ...runtimeEnv, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || join(root, "target") },
+      cwd: dir,
+      stdio: "inherit",
+      env: {
+        ...runtimeEnv,
+        CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR || join(root, "target"),
+      },
     })
     config(dir, "build/index.js")
-    return { dir, tool: command("rustc", ["--version"]), lock: hash(join(dir, "Cargo.lock")),
-      wasm: hash(join(dir, "build/index_bg.wasm")), host: hash(join(dir, "build/index.js")) }
+    return {
+      dir,
+      tool: command("rustc", ["--version"]),
+      lock: hash(join(dir, "Cargo.lock")),
+      wasm: hash(join(dir, "build/index_bg.wasm")),
+      host: hash(join(dir, "build/index.js")),
+    }
   }
   if (name === "ts") {
     copyFileSync("bench/typescript/worker.ts", join(dir, "worker.ts"))
@@ -120,7 +191,22 @@ export function build(root, name, base, toolchain) {
 export function populate(root, dir) {
   const entries = join(root, "values.json")
   writeFileSync(entries, JSON.stringify(seed()))
-  command(wrangler, ["kv", "bulk", "put", entries, "--local", "--binding", "STORE",
-    "--config", "bench.json", "--persist-to", join(root, "seed")], { cwd: dir })
+  command(
+    wrangler,
+    [
+      "kv",
+      "bulk",
+      "put",
+      entries,
+      "--local",
+      "--binding",
+      "STORE",
+      "--config",
+      "bench.json",
+      "--persist-to",
+      join(root, "seed"),
+    ],
+    { cwd: dir },
+  )
   return hash(entries)
 }
