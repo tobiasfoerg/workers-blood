@@ -14,9 +14,6 @@ importers:
       '@commitlint/config-conventional':
         specifier: 21.3.0
         version: 21.3.0
-      '@hona/strobe':
-        specifier: 0.44.1
-        version: 0.44.1
       vite-plus:
         specifier: 1.12.0
         version: 1.12.0(@types/node@26.6.12)(@vitest/ui@5.1.2(vitest@5.1.2))(esbuild@0.28.2)(jiti@2.7.0)
@@ -388,40 +385,6 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
-
-  '@hona/strobe-darwin-arm64@0.44.1':
-    resolution: {integrity: sha512-WsTn+iyJMy0/UTSCv5ZaS8JQ984ZSA724OcyYP+znncSEVFDkJbtWSKMQOCYJ6Z7TDP9PPSXIs/YhwdfPXvPow==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@hona/strobe-darwin-x64@0.44.1':
-    resolution: {integrity: sha512-lYnOotxHyBLJKrUZ+OPoMzDHqbv8MNU6rw4hy9LxIlbjJQ6szfl1WmQWDJVjGNlTH7xgd8nfQQDCSSdDNGJ1YA==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@hona/strobe-linux-arm64@0.44.1':
-    resolution: {integrity: sha512-lHtb1VIYCK64OpannKujYtmUUr58inwZYyI+D6m/FcqSYnHadMdXSIhDoVWDFQwH0kDJ1uB5Jbu+sYMQDXMujw==}
-    cpu: [arm64]
-    os: [linux]
-
-  '@hona/strobe-linux-x64@0.44.1':
-    resolution: {integrity: sha512-a0uTF+Er8qBEzcusczs4r+DTBmEWHEvvMGkEE4hRzNIWw/b3o4x9khGh0vaoyXFp3H7S0x4mI4LcFItyc2kamA==}
-    cpu: [x64]
-    os: [linux]
-
-  '@hona/strobe-win32-arm64@0.44.1':
-    resolution: {integrity: sha512-CpOrG4ruzC7pq01WQR01HisipFgBd3ZTLl4QHirMk9khCmOE/E32lEqaEaIZ24q9hub3ozDfbVdzHRWXkHKAXw==}
-    cpu: [arm64]
-    os: [win32]
-
-  '@hona/strobe-win32-x64@0.44.1':
-    resolution: {integrity: sha512-eH1/RvKy2en7DAUFinyq1ITw9FR/S0IJVrgXcHigxSyjUQIBsvII0UenbVeBoE4/ljd/BOw4aLx/GBsznrn1Zg==}
-    cpu: [x64]
-    os: [win32]
-
-  '@hona/strobe@0.44.1':
-    resolution: {integrity: sha512-9HKNumRLqJm9OlAPCSNcB8HykhF5F7I4wcTwRf+CJ78xzDcMUSIekjRWz8MjpsTL5t4GdIckmMtyY7duiwo46A==}
-    hasBin: true
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2169,33 +2132,6 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
-
-  '@hona/strobe-darwin-arm64@0.44.1':
-    optional: true
-
-  '@hona/strobe-darwin-x64@0.44.1':
-    optional: true
-
-  '@hona/strobe-linux-arm64@0.44.1':
-    optional: true
-
-  '@hona/strobe-linux-x64@0.44.1':
-    optional: true
-
-  '@hona/strobe-win32-arm64@0.44.1':
-    optional: true
-
-  '@hona/strobe-win32-x64@0.44.1':
-    optional: true
-
-  '@hona/strobe@0.44.1':
-    optionalDependencies:
-      '@hona/strobe-darwin-arm64': 0.44.1
-      '@hona/strobe-darwin-x64': 0.44.1
-      '@hona/strobe-linux-arm64': 0.44.1
-      '@hona/strobe-linux-x64': 0.44.1
-      '@hona/strobe-win32-arm64': 0.44.1
-      '@hona/strobe-win32-x64': 0.44.1
 
   '@img/colour@1.1.0': {}
 
