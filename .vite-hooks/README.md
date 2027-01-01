@@ -16,3 +16,6 @@ the workspace root. Use the compiler version in `workspace.blood`. CI runs
 the native debug and release suites as well.
 
 Use Conventional Commits, for example `fix(router): preserve path parameters`.
+PR correctness checks the title (including edits) and the base-to-head commit
+range using the base branch's `package.json` commitlint configuration. The
+synthetic GitHub merge commit is outside that range.
