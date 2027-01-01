@@ -8,6 +8,10 @@ The adapter skips further Wasm calls, including buffer and reply cleanup,
 so a second trap cannot mask the first. Subsequent requests start fresh.
 The host doesn't replay interrupted work.
 
+After `vp run kv#build`, run `node pkg/web_sys/tests/adapter-retirement.mjs`
+from the repository root to check timer expiry, cleanup and recovery after
+injected failures in the generated adapter.
+
 ## Typed steps
 
 For asynchronous I/O, return `worker.Step<State>` and define a public
