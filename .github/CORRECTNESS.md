@@ -46,16 +46,18 @@ for package in pkg/web_sys pkg/router; do
   blood test "$package" --engine native
   blood test "$package" --engine native --release
 done
-for app in d1 environment events fetchers kv objects r2 sockets; do
+for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement environment background-cache fetchers objects sockets socket-wake events email tail events-workerd; do
+for suite in benchmark-report adapter-retirement environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
 
-CI checks for a nonempty Wasm module and adapter in all ten examples.
+CI checks for a nonempty Wasm module and adapter in all twelve examples.
+`rpc` runs a client and server in local Wrangler. `rpc-contract` injects
+malformed replies and checks disposal on the generated client adapter.
 `sockets` exercises ordinary and Durable Object WebSockets in local Wrangler.
 `socket-wake` recreates the generated class and Wasm between callbacks using
 a simulated socket. It does not force platform eviction.

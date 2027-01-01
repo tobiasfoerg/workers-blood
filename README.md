@@ -40,7 +40,8 @@ the [compatibility policy](COMPATIBILITY.md) and the [roadmap](ROADMAP.md).
 | [Observability](worker/README.md#observability)                         | Supported    | Log with `std.Log` and enable structured logs and Workers spans with `--tracing`.                                                                                                          |
 | [Durable Objects](examples/objects/README.md)                           | Partial      | Typed namespaces, IDs, stub Fetch, one local class, [SQLite, transactions and alarms](examples/objects/STORAGE.md).                                                                        |
 | [WebSockets](examples/sockets/README.md)                                | Partial      | Server upgrades, text and binary messages, close, errors and Durable Object hibernation callbacks.                                                                                         |
-| [Other entrypoints](worker/EVENTS.md#other-entrypoints)                 | Missing      | Inbound `connect`, RPC and Workflows.                                                                                                                                                      |
+| [Service Binding RPC](examples/rpc/README.md)                           | Partial      | Declared unary calls, scalar results and invocation-scoped remote targets.                                                                                                                 |
+| [Other entrypoints](worker/EVENTS.md#other-entrypoints)                 | Missing      | Inbound `connect` and Workflows.                                                                                                                                                           |
 
 ## Verify
 

@@ -1,4 +1,7 @@
 import module from "./worker.wasm"
+// @rpc_server
+import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers"
+// @end
 // @durable
 import { DurableObject } from "cloudflare:workers"
 // @end
@@ -16,6 +19,24 @@ const initialRead = 4 * 1024
 const maxRelayRead = 256 * 1024
 let relayAvailable = 8 * 1024 * 1024
 const invocations = new Map()
+// @rpc
+function rpcShape(type, value) {
+  switch (type) {
+    case "str":
+      return (
+        typeof value === "string" &&
+        value.length <= 65536 &&
+        encoder.encode(JSON.stringify(value)).length <= 65536
+      )
+    case "i32":
+      return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647
+    case "bool":
+      return typeof value === "boolean"
+    default:
+      return false
+  }
+}
+// @end
 let nextInvocation = 1n
 
 // enterSpan calls back synchronously and returns the callback's promise. Keep
@@ -1133,6 +1154,7 @@ function createRuntime() {
   const bodyLimit = 4 * 1024 * 1024
   const metadataLimit = 128 * 1024
   const stepFlag = {
+    rpc: 250,
     cache: 32,
     fetch: 64,
     store: 96,
@@ -2277,9 +2299,75 @@ function createRuntime() {
       return { code: 9 }
     }
   }
+  // @rpc_client
+  function disposeRpc(target) {
+    try {
+      target?.[Symbol.dispose]?.()
+    } catch {
+      /* Cleanup must visit all targets. */
+    }
+  }
+
+  async function rpcOperation(scope, op) {
+    const env = scope.env
+    const targets = (scope.rpcTargets ??= new Map())
+    async function invoke(service, input, output, call) {
+      if (!service) return { code: 12 }
+      let argument
+      try {
+        argument = JSON.parse(op.argument)
+      } catch {
+        return { code: 8 }
+      }
+      if (!rpcShape(input, argument)) return { code: 8 }
+      const value = await call(service, argument)
+      if (
+        output === "capability" &&
+        typeof value?.call === "function" &&
+        typeof value[Symbol.dispose] === "function"
+      ) {
+        const token = crypto.randomUUID()
+        targets.set(token, value)
+        return { code: 4, info: encoder.encode(token) }
+      }
+      if (!rpcShape(output, value)) {
+        disposeRpc(value)
+        return { code: 8 }
+      }
+      return {
+        code: output === "str" ? 1 : output === "i32" ? 2 : 3,
+        info: encoder.encode(String(value)),
+      }
+    }
+    try {
+      if (op.kind === "limit") return { code: 7 }
+      if (op.kind === "expired") return { code: 15 }
+      if (op.kind === "call" || op.kind === "dispose") {
+        const target = targets.get(op.token)
+        if (!target) return { code: 15 }
+        if (op.kind === "call")
+          return await invoke(target, "str", "str", (stub, arg) => stub.call(arg))
+        targets.delete(op.token)
+        target[Symbol.dispose]()
+        return { code: 5 }
+      }
+      if (op.kind !== "invoke" || !Object.hasOwn(env, op.binding)) return { code: 12 }
+      switch (JSON.stringify([op.binding, op.method])) {
+        /* RPC_CLIENT */
+        default:
+          return { code: 8 }
+      }
+    } catch {
+      // Do not expose exceptions from the remote Worker to the HTTP caller.
+      return { code: 9 }
+    }
+  }
   // @steps
   async function operation(scope, op, bytes, request, family) {
     switch (family) {
+      // @rpc_client
+      case stepFlag.rpc:
+        return rpcOperation(scope, op)
       // @forward
       case stepFlag.email:
         return forwardEmail(scope, op)
@@ -2983,6 +3071,17 @@ function createRuntime() {
     get retired() {
       return retired
     },
+    // @rpc_server
+    rpc(method, value) {
+      const name = encoder.encode(method)
+      const payload = encoder.encode(JSON.stringify(value))
+      const reply = exchange(name, payload, empty, (a, b, _, out) =>
+        wasm.worker_rpc(a, name.length, b, payload.length, out, out + 4, out + 8),
+      )
+      if (!reply?.body || reply.flags || reply.body.length > 65536) throw new Error("RPC failed")
+      return JSON.parse(exactDecoder.decode(reply.body))
+    },
+    // @end
     // @sockets
     socketEvent,
     // @end
@@ -3036,6 +3135,12 @@ function createRuntime() {
   }
 
   function closeResources(scope) {
+    // @rpc_client
+    if (scope.rpcTargets) {
+      for (const target of scope.rpcTargets.values()) disposeRpc(target)
+      scope.rpcTargets.clear()
+    }
+    // @end
     // @readers
     closeStreams(scope)
     // @end
@@ -3220,6 +3325,41 @@ function createRuntime() {
 }
 
 let runtime = createRuntime()
+// @rpc_server
+function rpcServe(method, input, output, arg) {
+  if (!rpcShape(input, arg)) throw new TypeError("Invalid RPC argument")
+  if (runtime.retired) runtime = createRuntime()
+  const result = runtime.rpc(method, arg)
+  if (!rpcShape(output === "capability" ? "str" : output, result))
+    throw new TypeError("Invalid RPC result")
+  return output === "capability" ? new BloodTarget(method, result) : result
+}
+
+class BloodTarget extends RpcTarget {
+  #method
+  #saved
+  constructor(method, saved) {
+    super()
+    this.#method = method
+    this.#saved = saved
+  }
+  call(arg) {
+    if (this.#saved === undefined || !rpcShape("str", arg))
+      throw new TypeError("Invalid RPC target call")
+    if (runtime.retired) runtime = createRuntime()
+    const result = runtime.rpc(this.#method + ".call", [this.#saved, arg])
+    if (!rpcShape("str", result)) throw new TypeError("Invalid RPC result")
+    return result
+  }
+  [Symbol.dispose]() {
+    this.#saved = undefined
+  }
+}
+
+export class BloodRpc extends WorkerEntrypoint {
+  /* RPC_SERVER */
+}
+// @end
 // @durable
 // Only owned bytes live across requests. Eviction releases them with the
 // host instance; there is no isolate-wide object registry or finalizer.
