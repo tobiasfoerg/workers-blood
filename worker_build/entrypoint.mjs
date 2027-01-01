@@ -2694,6 +2694,9 @@ function createRuntime() {
   }
 
   async function objectTurn(request, env, ctx, instance) {
+    // @hibernation
+    if (isUpgrade(request)) return upgrade(request, env, ctx, instance.id)
+    // @durable
     const invocation = nextInvocation++
     const scope = invocationScope(invocation, env, ctx, request)
     scope.objectTurn = true
@@ -2800,10 +2803,189 @@ function createRuntime() {
     }
   }
   // @end
+  // @sockets
+  function isUpgrade(request) {
+    return request.headers.get("Upgrade")?.toLowerCase() === "websocket"
+  }
+
+  function socketCall(start, input, payload, id, env, ctx, request) {
+    const invocation = nextInvocation++
+    const scope = invocationScope(invocation, env, ctx, request)
+    try {
+      const reply = inScope(invocation, scope, () =>
+        exchange(input, payload, id, (a, b, c, out) =>
+          start(
+            a,
+            input.length,
+            b,
+            payload.length,
+            c,
+            id.length,
+            invocation,
+            out,
+            out + 4,
+            out + 8,
+          ),
+        ),
+      )
+      if (!reply || reply.flags || reply.body?.length > 65536 || reply.extra.length > 32768)
+        throw new TypeError("Invalid WebSocket reply")
+      return { ...JSON.parse(decoder.decode(reply.extra)), bytes: reply.body ?? empty }
+    } finally {
+      try {
+        releaseSources(scope)
+      } finally {
+        closeResources(scope)
+      }
+    }
+  }
+
+  function socketClose(ws, code, reason = "") {
+    try {
+      ws.close(code, reason)
+    } catch {
+      try {
+        ws.close()
+      } catch {
+        /* Already disconnected. */
+      }
+    }
+  }
+
+  function socketEvent(ws, state, id, kind, message, code = 0, reason = "", clean = false) {
+    const terminal = kind === "close" || kind === "error"
+    try {
+      if (id.length) state = ws.deserializeAttachment()
+      if (!state && terminal) state = { attachment: "", sent: 0 }
+      if (
+        typeof state?.attachment !== "string" ||
+        !Number.isSafeInteger(state.sent) ||
+        state.sent < 0
+      )
+        throw new TypeError("Invalid WebSocket attachment")
+      let payload = empty
+      if (!terminal) {
+        const text = typeof message === "string"
+        if ((text ? message.length : message.byteLength) > 65536) {
+          socketClose(ws, 1009)
+          return false
+        }
+        payload = text ? encoder.encode(message) : new Uint8Array(message)
+        if (payload.length > 65536) {
+          socketClose(ws, 1009)
+          return false
+        }
+        kind = text ? "text" : "binary"
+      }
+      const input = encoder.encode(
+        JSON.stringify({ kind, attachment: state.attachment, code, reason, clean }),
+      )
+      const action = socketCall(wasm.worker_socket, input, payload, id)
+      if (terminal) {
+        socketClose(ws, kind === "error" ? 1011 : 1000)
+        return false
+      }
+      if (action.kind === "close") {
+        socketClose(ws, action.code, action.reason)
+        return false
+      }
+      if (!["none", "text", "binary"].includes(action.kind))
+        throw new TypeError("Socket handler failed")
+      // Some runtimes omit bufferedAmount. Cap lifetime output there so
+      // lack of a drain signal cannot create an unbounded send queue.
+      const size = action.kind === "none" ? 0 : action.bytes.length + 16
+      const pending = typeof ws.bufferedAmount === "number" ? ws.bufferedAmount : state.sent
+      if (pending + size > 1024 * 1024) {
+        socketClose(ws, 1009)
+        return false
+      }
+      state.sent = pending + size
+      state.attachment = action.attachment
+      if (id.length) ws.serializeAttachment(state)
+      if (action.kind === "text") ws.send(exactDecoder.decode(action.bytes))
+      if (action.kind === "binary") ws.send(action.bytes)
+      return true
+    } catch {
+      socketClose(ws, 1011)
+      return false
+    }
+  }
+
+  function listen(ws, state) {
+    const handlers = {
+      message: (event) => dispatch("message", event),
+      close: (event) => dispatch("close", event),
+      error: (event) => dispatch("error", event),
+    }
+    function detach() {
+      for (const [type, fn] of Object.entries(handlers)) ws.removeEventListener(type, fn)
+    }
+    function dispatch(kind, event) {
+      if (runtime.retired) runtime = createRuntime()
+      if (
+        !runtime.socketEvent(
+          ws,
+          state,
+          empty,
+          kind,
+          event.data,
+          event.code,
+          event.reason,
+          event.wasClean,
+        )
+      )
+        detach()
+    }
+    try {
+      ws.accept()
+      for (const [type, fn] of Object.entries(handlers)) ws.addEventListener(type, fn)
+      return detach
+    } catch (error) {
+      detach()
+      throw error
+    }
+  }
+
+  async function upgrade(request, env, ctx, id = empty) {
+    if (request.method !== "GET" || request.body) return new Response(null, { status: 400 })
+    const head = requestHead(request)
+    if (head.length > metadataLimit) return new Response(null, { status: 431 })
+    let server, detach
+    try {
+      const action = socketCall(wasm.worker_upgrade, head, empty, id, env, ctx, request)
+      if (action.kind === "reject") return new Response(null, { status: action.code })
+      // @hibernation
+      if (action.kind === "forward" && !id.length) {
+        const ns = fetchBinding(env, { family: "durable", binding: action.binding })
+        if (!ns) throw new TypeError("Missing WebSocket namespace")
+        return await ns.get(ns.idFromString(action.object_id)).fetch(request)
+      }
+      // @sockets
+      if (action.kind !== "pair") throw new TypeError("Invalid upgrade")
+      const pair = new WebSocketPair()
+      server = pair[1]
+      server.binaryType = "arraybuffer"
+      const response = new Response(null, { status: 101, webSocket: pair[0] })
+      const state = { attachment: action.attachment, sent: 0 }
+      if (id.length) {
+        ctx.acceptWebSocket(server)
+        server.serializeAttachment(state)
+      } else detach = listen(server, state)
+      return response
+    } catch {
+      detach?.()
+      if (server) socketClose(server, 1011)
+      return new Response(null, { status: 502 })
+    }
+  }
+  // @end
   return {
     get retired() {
       return retired
     },
+    // @sockets
+    socketEvent,
+    // @end
     // @durable
     object(request, env, ctx, instance) {
       return queueObject(instance, () => objectTurn(request, env, ctx, instance))
@@ -2877,6 +3059,9 @@ function createRuntime() {
   }
 
   async function handle(request, env, ctx) {
+    // @sockets
+    if (isUpgrade(request)) return upgrade(request, env, ctx)
+    // @end
     const head = requestHead(request)
     const cf = encoder.encode(request.cf == null ? "" : JSON.stringify(request.cf))
     if ((wasm.worker_resume || wasm.worker_body) && head.length + cf.length > metadataLimit) {
@@ -3047,6 +3232,21 @@ class BloodObject extends DurableObject {
   fetch(request) {
     if (runtime.retired) runtime = createRuntime()
     return runtime.object(request, this.env, this.ctx, this.#instance)
+  }
+  // @end
+  // @hibernation
+  #socket(ws, kind, message, code, reason, clean) {
+    if (runtime.retired) runtime = createRuntime()
+    runtime.socketEvent(ws, null, this.#instance.id, kind, message, code, reason, clean)
+  }
+  webSocketMessage(ws, message) {
+    this.#socket(ws, "message", message)
+  }
+  webSocketClose(ws, code, reason, clean) {
+    this.#socket(ws, "close", undefined, code, reason, clean)
+  }
+  webSocketError(ws) {
+    this.#socket(ws, "error")
   }
   // @end
   // @alarm

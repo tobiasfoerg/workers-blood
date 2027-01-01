@@ -344,6 +344,8 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @http" { emit = http }
         else if line == "// @durable" { emit = enabled.contains("durable") }
         else if line == "// @alarm" { emit = enabled.contains("alarm") }
+        else if line == "// @sockets" { emit = enabled.contains("sockets") }
+        else if line == "// @hibernation" { emit = enabled.contains("sockets") && enabled.contains("durable") }
         else if line == "// @events" { emit = events }
         else if line == "// @producers" { emit = producers }
         else if line == "// @consumer" { emit = enabled.contains("queue") }
@@ -444,6 +446,12 @@ Workspace {
     let class_name = durable_class(selected)
     let durable = !class_name.is_empty()
     let alarm = hooks.contains("$app.${fetch}_object_alarm")
+    let sockets = hooks.contains("$app.${fetch}_upgrade")
+    if sockets != hooks.contains("$app.${fetch}_socket") || (sockets && !http) {
+        std.sys.Stdio.eprintln("WebSockets require $fetch, ${fetch}_upgrade and ${fetch}_socket")
+        return 1
+    }
+    if sockets { enabled.push("sockets") }
     if durable {
         if !http || !has_resume || !hooks.contains("$app.${fetch}_object") || !hooks.contains("$app.${fetch}_object_init") {
             std.sys.Stdio.eprintln("A local Durable Object requires $fetch, ${fetch}_resume, ${fetch}_object_init and ${fetch}_object")
@@ -507,6 +515,7 @@ Workspace {
     for port in ports { symbols.push(", \"$port\"") }
     if durable { symbols.push(", \"blood_object_id\", \"blood_object_save\", \"worker_object\", \"blood_object_storage\"") }
     if alarm { symbols.push(", \"blood_object_alarm\", \"worker_alarm\"") }
+    if sockets { symbols.push(", \"worker_upgrade\", \"worker_socket\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
     if !http && (has_body || streaming || select_body || auto_pull) {
         std.sys.Stdio.eprintln("HTTP body and stream callbacks require a Fetch handler")
@@ -528,6 +537,12 @@ pub fn env_id(env: Env) -> u64 { env.invocation }
 
 pub fn object_target(ns: DurableObjectNamespace) -> (u64, str) {
     (ns.target.invocation, ns.target.name.clone())
+}
+
+pub fn socket_target(stub: DurableObjectStub, current: u64) -> (str, str) {
+    let target = stub.id.target
+    if target.invocation != current || target.name.is_empty() || target.name.len > 256 { return ("", "") }
+    (target.name.clone(), stub.id.value.clone())
 }
 
 pub fn bound_request(move op: BoundFetch, current: u64) -> (Request, str, str, str) {
@@ -733,6 +748,14 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
 """ }
     let terminal = if has_resume { "finish_step(move step, invocation, false, mut length, mut init_length, mut flags)" }
         else { "if step is .Done { delivery_done(mut length, mut init_length, mut flags) } else { 0 }" }
+    if sockets {
+        let socket = std.sys.Fs.read_text("$tools/socket.blood.in") catch {
+            std.Malformed { .. } => fail std.sys.io(.Invalid, "socket.blood.in"),
+            _ => ?,
+        }
+        template.push("\n")
+        template.push(socket.replace("HANDLER_", "${fetch}_"))
+    }
     let entry = select_sections(template, false, false, false, false, false, false, http, events, producers, enabled)
         .replace("EVENT_HANDLERS", handlers.replace("FINISH_DELIVERY", terminal))
         .replace("PULL_BODY", step).replace("BODY_SELECTOR", selector).replace("BACKGROUND_HANDLER", background)
