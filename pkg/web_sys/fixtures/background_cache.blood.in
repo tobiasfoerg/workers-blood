@@ -1,0 +1,93 @@
+namespace background_cache
+
+@derive(worker.Start)
+pub fn start() {}
+
+@derive(std.Json)
+pub struct State {
+    before: Option<Identity> = .None,
+}
+
+@derive(std.Json)
+pub struct Identity {
+    props: str,
+    version: Option<str>,
+}
+
+priv fn identity(ctx: worker.Context) -> Identity fails { std.json.Bad } {
+    Identity { props: ctx.props<str>()?, version: ctx.version<str>()? }
+}
+
+priv fn reply(status: u16) -> worker.Step<State> {
+    let response = worker.Response.ok("done")
+    response.inner.status = status
+    .Reply(move response)
+}
+
+@derive(worker.Fetch)
+pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State>
+    needs { worker.ExecutionContext } {
+    let .Ok(url) = try std.url.parse(req.inner.url) else { return reply(400) }
+    let cache = worker.caches.open("background-test")
+    let key = "https://example.org/shared"
+    match url.path {
+        "/identity" => {
+            let .Ok(before) = try identity(ctx) else { return reply(500) }
+            .Cache(cache.get(key), State { before: .Some(move before) })
+        },
+        "/first" | "/second" => {
+            // JSON string quotes occupy the last two bytes of the 64 KiB budget.
+            let large = std.text.repeat(if url.path == "/first" { "x" } else { "y" }, 65534)
+            let .Err(.LimitExceeded) = try ctx.wait_until("${large}x") else { return reply(500) }
+            let .Err(.LimitExceeded) = try ctx.wait_until("late", 30001) else { return reply(500) }
+            let .Ok(_) = try ctx.wait_until(large) else { return reply(500) }
+            for i in 1..16 {
+                let .Ok(_) = try ctx.wait_until("${url.path}:$i") else { return reply(500) }
+            }
+            let .Err(.LimitExceeded) = try ctx.wait_until(16u64) else { return reply(500) }
+            reply(200)
+        },
+        "/store" => {
+            let init = worker.ResponseInit {}
+            let .Ok(_) = try init.headers.set("Cache-Control", "public, max-age=3600") else { return reply(500) }
+            let bytes = Vec.filled<u8>(1048576, 120)
+            let .Ok(response) = try worker.Response.new(.Bytes(move bytes), move init) else { return reply(500) }
+            .Store(cache, key, move response)
+        },
+        "/buffered" | "/stream" => {
+            let options = worker.CacheQueryOptions { stream_response: url.path == "/stream" }
+            .Cache(cache.get(key, options), State {})
+        },
+        _ => reply(404),
+    }
+}
+
+pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context) -> worker.Step<State> {
+    match move event {
+        .Cache(result) => match move result {
+            .Hit(response) => .Reply(move response),
+            .Miss => {
+                let .Some(before) = state.before else { return reply(404) }
+                let .Ok(after) = try identity(ctx) else { return reply(500) }
+                if before.props != after.props || before.version != after.version { return reply(500) }
+                .Reply(worker.Response.ok(std.json.encode(after)))
+            },
+            _ => reply(502),
+        },
+        _ => reply(502),
+    }
+}
+
+pub fn fetch_wait_until(payload: str) needs { std.Log } {
+    if payload.len == 65536 {
+        for letter in ["x", "y"] {
+            if payload == std.json.encode(std.text.repeat(letter, 65534)) {
+                std.Log.info(letter)
+                return
+            }
+        }
+        std.Log.info("corrupt")
+        return
+    }
+    std.Log.info(payload)
+}

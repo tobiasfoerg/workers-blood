@@ -55,6 +55,12 @@ Platform quotas apply separately. For independent background work, declare
 exception. Only an untouched upload can be forwarded. A normal HTTP error
 response does not trigger fallback.
 
+Run `node pkg/web_sys/tests/background-cache.mjs` from the repository root
+to test the generated adapter with a controlled scheduler and cache. The test
+holds two requests' callbacks until both replies finish, checks the task and
+payload limits, and verifies metadata across cache resumes and the bytes of
+buffered and streamed hits.
+
 ## HTTP
 
 `worker.Request` and `worker.Response` wrap [portable Web values](../pkg/web_sys/README.md)
