@@ -92,6 +92,14 @@ test "native endings preserve Unicode across short and long unchanged spans" {
     assert Blob.from_parts([.Text(split_pair)], "", .Native).bytes() == std.bytes.of_str(expected)
 }
 
+test "native CRLF normalization releases unused input capacity" {
+    if std.os.windows() { return }
+    let text = std.text.repeat("\r\n", 32768)
+    let blob = Blob.from_parts([.Text(move text)], "", .Native)
+    assert blob.data == Vec.filled(32768, '\n')
+    assert blob.data.cap() == blob.size()
+}
+
 test "native LF-only and mixed-endings batches avoid per-part allocations" {
     if std.os.windows() { return }
     let part = std.text.repeat("x", 63)

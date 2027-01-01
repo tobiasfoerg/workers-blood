@@ -94,6 +94,7 @@ priv fn push_lf_text(mut bytes: std.bytes.Bytes, text: str, first: u64) {
 
 priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
     let bytes = std.bytes.Bytes.new()
+    let shortened = false
     for part in parts {
         match part {
             .Text(text) => {
@@ -112,7 +113,9 @@ priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
                         bytes.push_str_range(text, 0, cr)
                         bytes.push_byte('\n')
                     } else {
+                        let before = bytes.len()
                         push_lf_text(mut bytes, text, cr)
+                        if bytes.len() - before < n { shortened = true }
                     }
                 }
             },
@@ -121,6 +124,9 @@ priv fn process_parts(parts: [BlobPart], endings: Endings) -> Vec<u8> {
             .File(file) => bytes.push_bytes(file.data),
         }
     }
+    // The writer reserves the unnormalized length. Don't retain that extra
+    // capacity in a long-lived Blob or File after collapsing CRLF pairs.
+    if shortened && bytes.cap() > bytes.len() { return bytes.view_of().to_vec() }
     bytes.into_vec()
 }
 
