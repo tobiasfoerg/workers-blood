@@ -7,6 +7,10 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions: {}
+env:
+  CI_BLOOD_VERSION: "0.0.30"
+  CI_BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+  BLOOD_TOOLCHAIN: local
 concurrency:
   group: correctness-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -46,16 +50,57 @@ jobs:
       - name: Check PR commits
         run: pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
 
+  deltick:
+    name: Check Deltick integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: plan
+        name: Check benchmark inputs on the merge ref
+        run: |
+          if git diff --quiet --no-renames HEAD^1 HEAD -- \
+            bench pkg/web_sys/bench examples/kv/src/ext/bindings.blood \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml vite.config.ts \
+            'pkg/web_sys/tests/benchmark-*.mjs' pkg/web_sys/tests/deltick-smoke.mjs \
+            '.github/workflows/benchmark*.yml' .github/workflows/correctness.yml .github/setup-sdk; then
+            echo "smoke=no" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" != 1 ]; then exit "$status"; fi
+            echo "smoke=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/setup-sdk
+        if: steps.plan.outputs.smoke == 'yes'
+      - id: smoke
+        name: Verify Deltick changes against local Wrangler
+        if: steps.plan.outputs.smoke == 'yes'
+        timeout-minutes: 10
+        run: |
+          node --test pkg/web_sys/tests/benchmark-deltick.mjs
+          node pkg/web_sys/tests/deltick-smoke.mjs
+      - name: Require the planned outcome
+        env:
+          PLAN: ${{ steps.plan.outputs.smoke }}
+          OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          echo "Deltick smoke: planned=$PLAN outcome=$OUTCOME"
+          case "$PLAN:$OUTCOME" in
+            yes:success|no:skipped) ;;
+            *) exit 1 ;;
+          esac
+
   verify:
     name: Build and test SDK
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
-    env:
-      CI_BLOOD_VERSION: "0.0.30"
-      CI_BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
-      BLOOD_TOOLCHAIN: local
     defaults:
       run:
         shell: bash
@@ -64,34 +109,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
-        with:
-          version: "1.12.0"
-          node-version: "24.24.0"
-          run-install: false
-          cache: false
-          cache-toolchain: false
-      - name: Install Linux toolchain
-        working-directory: ${{ runner.temp }}
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y clang lld zip unzip
-          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v${CI_BLOOD_VERSION}/blood-${CI_BLOOD_VERSION}-linux-x86_64.tar.gz" -o blood.tar.gz
-          echo "$CI_BLOOD_SHA256  blood.tar.gz" | sha256sum -c -
-          toolchain="$HOME/.blood/toolchains/v$CI_BLOOD_VERSION"
-          install -d "$toolchain"
-          tar xzf blood.tar.gz -C "$toolchain"
-          test -x "$toolchain/blood"
-          test -s "$toolchain/std-store/sysroot.k2"
-          echo "$toolchain" >> "$GITHUB_PATH"
-      - name: Check pins and install locked dependencies
-        run: |
-          for file in workspace.blood worker_build/src/bundle.blood; do
-            test "$(awk '/^[[:space:]]*toolchain:/ {print $2}' "$file")" = "\"$CI_BLOOD_VERSION\""
-          done
-          test "$(blood --version | awk '{print $2}')" = "$CI_BLOOD_VERSION"
-          test "$(pnpm --version)" = 10.34.7
-          pnpm install --frozen-lockfile
+      - uses: ./.github/setup-sdk
       - name: Check tooling and changed files
         run: |
           pnpm fmt
@@ -108,16 +126,6 @@ jobs:
           done
       - name: Reject a mismatched compiler before generation or measurement
         run: node --test pkg/web_sys/tests/compiler.mjs
-      - name: Verify Deltick changes against local Wrangler
-        timeout-minutes: 10
-        run: |
-          # The reporting workflow uses the trusted base. Exercise a changed
-          # driver separately here, without uploading or posting its results.
-          if git diff --quiet HEAD^1 HEAD -- bench package.json pnpm-lock.yaml 'pkg/web_sys/tests/benchmark-*.mjs' pkg/web_sys/tests/deltick-smoke.mjs '.github/workflows/benchmark*.yml'; then
-            exit 0
-          fi
-          node --test pkg/web_sys/tests/benchmark-deltick.mjs
-          node pkg/web_sys/tests/deltick-smoke.mjs
       - name: Check generated bindings
         run: |
           for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets; do
@@ -147,7 +155,7 @@ jobs:
 
   required:
     name: Workers Blood correctness
-    needs: [verify, commitlint]
+    needs: [verify, commitlint, deltick]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -156,8 +164,11 @@ jobs:
         env:
           RESULT: ${{ needs.verify.result }}
           MESSAGES: ${{ needs.commitlint.result }}
+          DELTICK: ${{ needs.deltick.result }}
         run: |
           echo "Build and test SDK: $RESULT"
           echo "Check PR title and commits: $MESSAGES"
+          echo "Check Deltick integration: $DELTICK"
           test "$RESULT" = success
           test "$MESSAGES" = success
+          test "$DELTICK" = success
