@@ -39,7 +39,8 @@ the [compatibility policy](COMPATIBILITY.md) and the [roadmap](ROADMAP.md).
 | [Streaming Tail](examples/events/tail.md#streaming)                     | Experimental | Receive selected metadata per frame.                                                                                                                                                       |
 | [Observability](worker/README.md#observability)                         | Supported    | Log with `std.Log` and enable structured logs and Workers spans with `--tracing`.                                                                                                          |
 | [Durable Objects](examples/objects/README.md)                           | Partial      | Typed namespaces, IDs, stub Fetch, one local class, [SQLite, transactions and alarms](examples/objects/STORAGE.md).                                                                        |
-| [Other entrypoints](worker/EVENTS.md#other-entrypoints)                 | Missing      | WebSockets, inbound `connect`, RPC and Workflows.                                                                                                                                          |
+| [WebSockets](examples/sockets/README.md)                                | Partial      | Server upgrades, text and binary messages, close, errors and Durable Object hibernation callbacks.                                                                                         |
+| [Other entrypoints](worker/EVENTS.md#other-entrypoints)                 | Missing      | Inbound `connect`, RPC and Workflows.                                                                                                                                                      |
 
 ## Verify
 
