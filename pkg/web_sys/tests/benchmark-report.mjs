@@ -1,15 +1,21 @@
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
-import { execFileSync } from "node:child_process"
+import { execFileSync as exec } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { affected, smoke, smokePairs } from "../../../bench/ci/scope.mjs"
-import { paired, summarize } from "../../../bench/paired.mjs"
+import { summarize } from "../../../bench/paired.mjs"
 import { decode, report, table } from "../../../bench/ci/report.mjs"
+import { libraryRevision } from "../../../bench/deltick-pin.mjs"
 
 const json = "pkg/web_sys/src/json_response.blood"
 const selected = ["json-c1", "json-c8"]
+function execFileSync(file, args, options) {
+  return exec(file, args, {
+    ...options, timeout: 15000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+  })
+}
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), "benchmark-test-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -74,7 +80,7 @@ const run = {
 const identity = { base: pull.base.sha, head: pull.head.sha, pr: 7, run: 42, attempt: 1 }
 const metrics = (rps, correct = 72) => ({ rps, correct, errors: 0, p50_ms: 1, p95_ms: 2 })
 const data = {
-  ...identity, status: "ok", engine: "node", aligned: false,
+  ...identity, status: "ok", engine: "deltick", libraryRevision, aligned: false,
   rows: selected.map((id, i) => ({
     id, pairs: Array.from({ length: 8 }, () => ({
       base: metrics(100, i ? 128 : 72), head: metrics(101, i ? 128 : 72),
@@ -93,25 +99,14 @@ test("smoke keeps each affected route and both JSON cases, without widening scop
   ])
 })
 
-test("alternate sides and summarize paired changes, not the ratio of medians", async () => {
-  const base = { name: "base", port: 1 }
-  const head = { name: "blood", port: 2 }
-  const ports = []
-  const rates = [100, 50, 400, 200]
-  const row = await paired(selected[0], base, head, 2, async port => {
-    ports.push(port)
-    return metrics(rates.shift())
-  })
-  assert.deepEqual(ports, [1, 2, 2, 1])
+test("summarize the median of paired changes", () => {
+  const row = { id: selected[0], pairs: [
+    { base: metrics(100), head: metrics(50) },
+    { base: metrics(200), head: metrics(400) },
+  ] }
   assert.deepEqual(summarize(row, selected[0], 2), {
     base: 150, head: 225, estimate: 0.25, lo: -0.5, hi: 1, n: 2,
   })
-  let calls = 0
-  await assert.rejects(paired(selected[0], base, head, smokePairs, async () => {
-    calls++
-    throw new Error("bad response")
-  }), /bad response/)
-  assert.equal(calls, 1)
 })
 
 test("collect accepts only the planned, complete comparison and verifies the summary", t => {
@@ -124,25 +119,31 @@ test("collect accepts only the planned, complete comparison and verifies the sum
     "commit", "-qm", "base", "--allow-empty"], { cwd })
   const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim()
   const pins = { aligned: false }
-  writeFileSync(join(dir, "versions.json"), JSON.stringify({
-    baseCommit: base, head, engine: "node", mode: "pr", pairs: smokePairs, selected,
+  const versions = (engine, revision) => writeFileSync(join(dir, "versions.json"), JSON.stringify({
+    baseCommit: base, head, engine, libraryRevision: revision, mode: "pr", pairs: smokePairs, selected,
     blood: { pins }, base: { pins },
   }))
   const collect = rows => {
     writeFileSync(join(dir, "summary.jsonl"), rows.map(r => JSON.stringify(r)).join("\n"))
     execFileSync(process.execPath, [resolve("bench/ci/measure.mjs"), "collect"], {
-      cwd, stdio: "pipe", env: { PATH: process.env.PATH, BENCH_BASE: base, BENCH_HEAD: head, BENCH_CASES: selected.join(","),
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, BENCH_BASE: base, BENCH_HEAD: head, BENCH_CASES: selected.join(","),
         GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, PR: pr },
     })
   }
   const rows = data.rows.map(row => ({
     ...row, base: "base", head: "blood", summary: summarize(row, row.id, smokePairs),
   }))
+  versions("deltick", libraryRevision)
   collect(rows)
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, "benchmark.json"))), { ...data, base })
-  assert.throws(() => collect(rows.slice(1)))
-  assert.throws(() => collect(rows.slice(0, 1)))
-  assert.throws(() => collect([{ ...rows[0], summary: {} }, rows[1]]))
+  const reject = input => assert.throws(() => collect(input), { status: 1, signal: null, stderr: /ERR_ASSERTION/ })
+  reject(rows.slice(1))
+  reject(rows.slice(0, 1))
+  reject([{ ...rows[0], summary: {} }, rows[1]])
+  versions("node", libraryRevision)
+  reject(rows)
+  versions("deltick", "0".repeat(40))
+  reject(rows)
 })
 const bot = { id: 23, user: { id: 41898282, login: "github-actions[bot]" }, body: "<!-- workers-blood:pr-benchmarks -->" }
 
@@ -199,6 +200,9 @@ test("replace stale successes; stay silent on unrelated new PRs", async () => {
     [{ artifact: { ...data, status: "unsupported" } }, /Unsupported/],
     [{ artifact: { ...data, run: 43 } }, /Unavailable/],
     [{ artifact: { ...data, engine: undefined } }, /Unavailable/],
+    [{ artifact: { ...data, engine: "node" } }, /Unavailable/],
+    [{ artifact: { ...data, libraryRevision: undefined } }, /Unavailable/],
+    [{ artifact: { ...data, libraryRevision: "0".repeat(40) } }, /Unavailable/],
     [{ artifact: { ...data, rows: [...data.rows, ...data.rows] } }, /Unavailable/],
   ]) {
     const [write] = await simulate(options)

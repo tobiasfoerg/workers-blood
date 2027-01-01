@@ -3,6 +3,7 @@ import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:f
 import { strict as assert } from "node:assert"
 import { affected, smoke, smokePairs } from "./scope.mjs"
 import { summarize } from "../paired.mjs"
+import { libraryRevision } from "../deltick-pin.mjs"
 
 const { BENCH_BASE: base, BENCH_HEAD: head, GITHUB_OUTPUT, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, PR } = process.env
 const identity = { base, head, run: Number(GITHUB_RUN_ID), attempt: Number(GITHUB_RUN_ATTEMPT), pr: Number(PR) }
@@ -29,7 +30,8 @@ if (process.argv[2] === "plan") {
   assert.equal(versions.baseCommit, base)
   assert.equal(versions.head, head)
   assert.equal(versions.mode, "pr")
-  assert.equal(versions.engine, "node")
+  assert.equal(versions.engine, "deltick")
+  assert.equal(versions.libraryRevision, libraryRevision)
   assert.equal(versions.pairs, smokePairs)
   assert.deepEqual(versions.selected, process.env.BENCH_CASES.split(","))
   const rows = read("summary.jsonl").split("\n").map((line, i) => {
@@ -40,5 +42,5 @@ if (process.argv[2] === "plan") {
     return { id: row.id, pairs: row.pairs }
   })
   assert.equal(rows.length, versions.selected.length)
-  save({ status: "ok", engine: "node", aligned: versions.blood.pins.aligned || versions.base.pins.aligned, rows })
+  save({ status: "ok", engine: "deltick", libraryRevision, aligned: versions.blood.pins.aligned || versions.base.pins.aligned, rows })
 }

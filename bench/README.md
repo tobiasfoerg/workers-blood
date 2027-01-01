@@ -4,16 +4,19 @@ Run from the repository root on a quiet machine with stable power. Stop other bu
 
 ## Setup
 
-- Follow the [root setup](../README.md#run-locally), including `pnpm install --frozen-lockfile`. Use a Unix host with Bash, Git, tar, Node 24, Clang, `wasm-ld` and the workspace's Blood toolchain. Node runs the comparisons against the KV example's pinned Wrangler. Keep optional platform packages enabled.
+- Follow the [root setup](../README.md#run-locally), including `pnpm install --frozen-lockfile`. Use a Unix host with Bash, Git, curl, tar, Node 24, Clang, `wasm-ld` and the workspace's Blood toolchain. Node builds the fixtures and starts the KV example's pinned Wrangler. Keep optional platform packages enabled.
 - For the three-way and check commands, install stable Rust with Cargo and `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`). Provide `worker-build` **0.10.0** on PATH or set `WORKER_BUILD` to its absolute path. For example, `cargo install worker-build --version 0.10.0 --locked --root "$HOME/.local"` installs into `$HOME/.local/bin`. The [Rust build](rust/build.sh) checks the version and target, then uses the locked release build. Tested with Rust 1.100.1, wasm-bindgen CLI 0.2.131 and Binaryen 134.a. Set `WASM_BINDGEN_BIN` and `WASM_OPT_BIN` to those executables for repeatability. Without overrides, worker-build may download tools. Populate the Cargo cache before using `CARGO_NET_OFFLINE=true`. An absolute `CARGO_TARGET_DIR` enables reuse between runs.
 - Allow six consecutive free loopback ports starting at `BENCH_PORT` (default 19700), disk for disposable builds, and `ps` and `lsof` for optional RSS. No Cloudflare account, deployment or remote namespace is used.
 
 ## Commands
 
+All measurements use the [typed Deltick suite](pilot/README.md). Each run downloads the public [Deltick](https://github.com/tobiasfoerg/deltick) source by commit and checks its SHA-256 before extraction. No separate checkout or GitHub credentials are required. For local offline use, set `DELTICK_DIR` to a trusted Git checkout containing the [pinned commit](deltick-pin.mjs). GitHub Actions ignores that override and requires the verified Deltick archive. If Deltick is missing or invalid the run fails.
+
 ```sh
 pnpm exec vp run bench:check
 pnpm exec vp run bench
 BENCH_BASE=HEAD pnpm exec vp run bench:pr
+BENCH_CASES=json-c8 pnpm exec vp run bench:deltick:report -- --markdown --junit
 
 # Short wiring checks. Two pairs cannot establish a speedup.
 BENCH_CASES=get-2097152-c8,stream-c8 BENCH_PAIRS=2 pnpm exec vp run bench
@@ -46,7 +49,10 @@ alone does not refresh comments. Each comment identifies the revisions it covers
 
 The read-only job checks out the event's base and sets `BENCH_HEAD` so `vp run bench:pr`
 archives both exact SDK commits. The driver, fixture and dependencies come
-from the base. The workflow pins the compiler to Blood 0.0.30.
+from the base. The workflow pins the compiler to Blood 0.0.30. The trusted
+driver selects the Deltick commit and checksum. Download, integrity or build
+failures stop the comparison. The collector and reporter require the expected
+engine and revision; neither accepts an older Node measurement.
 During a compiler upgrade the workflow aligns both pins in the runner's
 disposable base checkout before invoking the trusted driver. The driver
 still archives the original Git commits and records each revision's original
@@ -72,8 +78,9 @@ Update the archive and checksum with the workspace pin. No Cloudflare credential
 repository secrets, shared caches or self-hosted runners are needed.
 
 CI alternates the order of the two revisions over eight pairs per case. It
-logs progress and fails on a bad response or timeout. HTTP requests have a
-15-second inactivity limit and each hosted case has a 90-second limit.
+logs progress and fails on a bad response or timeout. Preflight requests have a
+15-second inactivity limit, each Deltick sample has a 30-second limit and each
+hosted case has a 90-second limit.
 Set `BENCH_CASE_TIMEOUT_MS=90000` to apply the same case limit locally.
 The comparison has 10 minutes plus 15 seconds for forced termination.
 The job limit is 15 minutes.
@@ -103,7 +110,9 @@ no throughput threshold.
    docs-only PR should have no benchmark comment. A closed PR or superseded
    head cannot receive a fresh report.
 
-Run `node --test pkg/web_sys/tests/benchmark-report.mjs` with Git, zip and unzip.
+Run `node --test pkg/web_sys/tests/benchmark-{report,deltick}.mjs` with Git, zip and unzip.
+The separate [correctness smoke](../.github/CORRECTNESS.md) exercises changes
+to the benchmark harness before they become the trusted base.
 The writer uses [GitHub's `queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
 so a stale completion cannot displace a pending report. actionlint 1.7.12 doesn't
 recognize this key yet; check the rest with
@@ -129,7 +138,7 @@ The runner builds the checkout's actual typed Step adapter with tracing off and 
 
 ## Reading results
 
-The [Node client](workload.mjs) warms the selected case with 16 requests (eight for check), then measures one HTTP batch with persistent connections. The timer includes full status, Content-Type and byte checks. It excludes builds, server startup, payload generation, warmup and reporting. A failed request aborts the sample. `rps` is correct responses per second; `p50_ms` and `p95_ms` are nearest-rank latencies within a batch. `correct` and `errors` track validation.
+Deltick warms the selected case with 16 requests, then measures one HTTP batch with persistent connections. `bench:check` runs one batch per side. The timer includes full status, Content-Type and byte checks. It excludes builds, server startup, payload generation, warmup and reporting. A failed request invalidates the run. `rps` is correct responses per second; `p50_ms` and `p95_ms` are nearest-rank latencies within a batch. `correct` and `errors` track validation. See [transport and resource limits](pilot/README.md#reading-results).
 
 For each pair the relative change is `head.rps / base.rps - 1`. The median summarizes those changes. The observed range spans the smallest and largest paired changes. It gives no confidence level or statistical verdict. Repeat measurements on a quiet machine before drawing conclusions.
 
