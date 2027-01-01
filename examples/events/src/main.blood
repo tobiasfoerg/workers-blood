@@ -15,14 +15,14 @@ priv struct Job {
 pub fn start() {}
 
 priv fn reply(status: u16, text: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(text.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(text.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
     if req.inner.method != "POST" { return reply(405, "POST only") }
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return reply(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return reply(400, "Invalid URL") }
     let jobs = env.JOBS()
     let op = match url.pathname() {
         "/send" => jobs.send(worker.QueueSend.json(Job { action: "send" })),

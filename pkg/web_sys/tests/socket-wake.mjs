@@ -13,9 +13,7 @@ try {
     "workspace.blood",
     "worker",
     "worker_build",
-    "pkg/router",
-    "pkg/web_sys/package.blood",
-    "pkg/web_sys/src",
+    "package.lock",
     "examples/basic/package.blood",
     "examples/basic/src",
   ]) {

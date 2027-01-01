@@ -9,15 +9,14 @@ with the workspace-pinned Blood toolchain installed:
   set -eu
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/kv-json-scan.XXXXXX")
   trap 'rm -rf "$scratch"' EXIT
-  mkdir -p "$scratch/pkg"
   cp -R worker "$scratch/worker"
-  cp -R pkg/web_sys "$scratch/pkg/web_sys"
-  sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
+  cp package.lock "$scratch/"
+  sed 's/members: .*/members: ["worker"]/' workspace.blood \
     > "$scratch/workspace.blood"
   sed '/^\/\/ @statements$/,$d' worker_build/native.blood.in \
     > "$scratch/worker/src/kv_native_wire.blood"
   cp worker_build/kv.blood.in "$scratch/worker/src/kv_native_adapter.blood"
-  cp worker_build/transport.blood.in "$scratch/pkg/web_sys/src/transport.blood"
+  cp worker_build/transport.blood.in "$scratch/worker/src/transport.blood"
   cp pkg/web_sys/fixtures/kv_json_scan_tests.blood.in \
     "$scratch/worker/src/kv_json_scan_tests.blood"
   cd "$scratch"

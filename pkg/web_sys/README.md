@@ -1,6 +1,24 @@
 # Portable Web APIs in Blood
 
-`web_api` contains the shared Fetch values. `worker` adds Cloudflare `cf` and
+The SDK uses `pkg/web_sys` and `pkg/router` from **tobiasfoerg/bloods** at
+the same revision. Here `pkg/web_sys` holds SDK tests, fixtures and documentation.
+Run `blood pkg fetch` to populate Blood's cache over HTTPS, then
+`blood check --frozen`. The locked package includes native tests, the license
+and pre-generated host files. Worker builds need no WebIDL generator.
+
+To update, review the upstream commit, replace the full revision in the
+Worker, example and benchmark pilot manifests, then run `blood pkg lock`.
+Review both content hashes in `package.lock` and run `node tools/bloods.mjs test`
+to verify the dependency graph and run both native suites in both profiles.
+
+Run `node pkg/web_sys/tests/web-host.mjs` from the SDK root for the local
+Wrangler correctness checks. The first Worker exercises the generated router
+and host adapter. The second runs the Bloods Wasm example twice per request,
+observes workerd API calls, denies each grant separately and injects a wrong
+URL. Keep `fixtures/web_example.blood.in` identical to the upstream
+`pkg/web_sys/examples/wasm/main.blood.in` when updating the pin.
+
+`web_sys` contains the shared Fetch values. `worker` adds Cloudflare `cf` and
 the handler derives. Both packages use the same
 header lists and body readers. A Worker handler can read `req.inner.method`,
 `req.inner.url`, `req.inner.headers.get("content-type")?` and `req.bytes()?`
@@ -10,14 +28,14 @@ handler. The Fetch derive accepts `(req)` or `(req, env, ctx)`. See the
 
 ## Coverage
 
-| Surface | Blood API and behavior |
-|---|---|
-| [Request](https://fetch.spec.whatwg.org/#request-class) | `Request.new(input, init)` accepts an absolute URL or request. `RequestInit` uses options for overrides, including method, headers, mode, credentials, cache, redirect, integrity, referrer, policy, keepalive, priority, duplex and signal. A replacement body uses `BodyInit`; inheriting a non-null body consumes the original. `try_clone()` instead produces an independent copy. |
-| [Response](https://fetch.spec.whatwg.org/#response-class) | `new`, typed `json`, `redirect` and `error`. `ResponseInit` has `status`, `status_text` and `headers`. `is_ok()` covers 200–299; use `new` with a 4xx/5xx status for HTTP errors. `error()` constructs a network error response. |
-| [Headers](https://fetch.spec.whatwg.org/#headers-class) | `Headers.new()` or an ordered sequence of pairs; `append`, `set`, `delete`, `get`, `has`, `get_set_cookie`, `keys`, `values`, `entries`, `for_each`. Iteration sorts names and combines repeated values except `Set-Cookie`. Incoming requests, redirects and network errors have immutable lists. A clone preserves the guard. Server responses allow `Set-Cookie`; the [Workers](https://developers.cloudflare.com/workers/runtime-apis/headers/) `get_all` extension accepts only that name. |
-| [Body](https://fetch.spec.whatwg.org/#body-mixin) | `bytes`, `array_buffer` (both `Vec<u8>`), `text`, `blob`, `form_data`, `read_json` (JSON value) and `Request.json<T>()` (typed). `body_used()` and `try_clone()` track consumption, including failed decoding. `.Empty` can be read repeatedly; `.Bytes([])` is single-use. Blood reserves `.clone()` for structural copies and `Response.json` for the constructor. |
-| Body inputs | `.Empty`, `.Text`, `.Bytes`, `.Blob`, `.File`, `.FormData`, `.URLSearchParams`, `.Stream`. Binary data stays binary. Text defaults to `text/plain;charset=UTF-8`, JSON to `application/json`; explicit content types win. The HTTP adapter suppresses the payload on HEAD. |
-| Related values | [Blob/File](https://w3c.github.io/FileAPI/) support bytes, text, size and slicing. [FormData](https://xhr.spec.whatwg.org/#interface-formdata) supports ordered repeated text and file fields, multipart encoding and parsing, and URL-encoded input. [URLSearchParams](https://url.spec.whatwg.org/#urlsearchparams) supports query parsing, mutation, stable UTF-16 sorting and form serialization. |
+| Surface                                                   | Blood API and behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Request](https://fetch.spec.whatwg.org/#request-class)   | `Request.new(input, init)` accepts an absolute URL or request. `RequestInit` uses options for overrides, including method, headers, mode, credentials, cache, redirect, integrity, referrer, policy, keepalive, priority, duplex and signal. A replacement body uses `BodyInit`; inheriting a non-null body consumes the original. `try_clone()` instead produces an independent copy.                                                                                                          |
+| [Response](https://fetch.spec.whatwg.org/#response-class) | `new`, typed `json`, `redirect` and `error`. `ResponseInit` has `status`, `status_text` and `headers`. `is_ok()` covers 200–299; use `new` with a 4xx/5xx status for HTTP errors. `error()` constructs a network error response.                                                                                                                                                                                                                                                                |
+| [Headers](https://fetch.spec.whatwg.org/#headers-class)   | `Headers.new()` or an ordered sequence of pairs; `append`, `set`, `delete`, `get`, `has`, `get_set_cookie`, `keys`, `values`, `entries`, `for_each`. Iteration sorts names and combines repeated values except `Set-Cookie`. Incoming requests, redirects and network errors have immutable lists. A clone preserves the guard. Server responses allow `Set-Cookie`; the [Workers](https://developers.cloudflare.com/workers/runtime-apis/headers/) `get_all` extension accepts only that name. |
+| [Body](https://fetch.spec.whatwg.org/#body-mixin)         | `bytes`, `array_buffer` (both `Vec<u8>`), `text`, `blob`, `form_data`, `read_json` (JSON value) and `Request.json<T>()` (typed). `body_used()` and `try_clone()` track consumption, including failed decoding. `.Empty` can be read repeatedly; `.Bytes([])` is single-use. Blood reserves `.clone()` for structural copies and `Response.json` for the constructor.                                                                                                                            |
+| Body inputs                                               | `.Empty`, `.Text`, `.Bytes`, `.Blob`, `.File`, `.FormData`, `.URLSearchParams`, `.Stream`. Binary data stays binary. Text defaults to `text/plain;charset=UTF-8`, JSON to `application/json`; explicit content types win. The HTTP adapter suppresses the payload on HEAD.                                                                                                                                                                                                                      |
+| Related values                                            | [Blob/File](https://w3c.github.io/FileAPI/) support bytes, text, size and slicing. [FormData](https://xhr.spec.whatwg.org/#interface-formdata) supports ordered repeated text and file fields, multipart encoding and parsing, and URL-encoded input. [URLSearchParams](https://url.spec.whatwg.org/#urlsearchparams) supports query parsing, mutation, stable UTF-16 sorting and form serialization.                                                                                           |
 
 ## URLs
 
@@ -28,7 +46,7 @@ take an optional base URL string. Internationalized host handling adds UTS #46
 joiner and bidirectional checks to the pinned Blood `std.url` parser.
 
 ```blood
-let url = web_api.URL.new("../search?q=one+two", .Some("https://example.org/a/"))?
+let url = web_sys.URL.new("../search?q=one+two", .Some("https://example.org/a/"))?
 url.params.append("tag", "a")
 url.params.append("tag", "b")
 url.params.set("q", "hello world")
@@ -36,7 +54,7 @@ url.params.set("q", "hello world")
 url.set_search("?page=2")
 let page = url.search_params().get("page") // .Some("2")
 url.set_pathname("/results")
-let request = web_api.Request.new(url)?
+let request = web_sys.Request.new(url)?
 ```
 
 `href()` and `to_string()` return the canonical URL. Read components with
@@ -68,7 +86,7 @@ caller-owned buffer; it writes only complete scalars and leaves the rest of
 the buffer untouched.
 
 ```blood
-let encoder = web_api.TextEncoder.new()
+let encoder = web_sys.TextEncoder.new()
 let buffer: [u8; 5] = [0; 5]
 let progress = encoder.encode_into("A🌍!", mut buffer)
 // progress.read == 3 UTF-16 code units; progress.written == 5 bytes
@@ -83,7 +101,7 @@ accepts WHATWG labels including UTF-8, UTF-16LE/BE and Windows-1252
 `decode()` to finish. The decoder owns any pending bytes.
 
 ```blood
-let decoder = web_api.TextDecoder.new()?
+let decoder = web_sys.TextDecoder.new()?
 let text = decoder.decode([65, 0xe2], true)?
 text.push(decoder.decode([0x82, 0xac], true)?)
 text.push(decoder.decode()?)
@@ -91,7 +109,7 @@ text.push(decoder.decode()?)
 ```
 
 By default the decoder removes one leading BOM and replaces malformed
-sequences with U+FFFD. Passing `web_api.TextDecoderOptions { fatal: true,
+sequences with U+FFFD. Passing `web_sys.TextDecoderOptions { fatal: true,
 ignore_bom: true }` after the label preserves the BOM and fails with
 `TextDecoderError.InvalidData` on malformed input, including a truncated
 scalar at flush. Flushing or failing resets the decoder, including BOM
@@ -109,9 +127,9 @@ Invalid characters, lengths or padding fail with
 `Base64Error.InvalidCharacter`.
 
 ```blood
-assert web_api.btoa("é")? == "6Q=="
-assert web_api.atob("6Q")? == "é"
-assert web_api.atob("w6k=")? == "\u{C3}\u{A9}"
+assert web_sys.btoa("é")? == "6Q=="
+assert web_sys.atob("6Q")? == "é"
+assert web_sys.atob("w6k=")? == "\u{C3}\u{A9}"
 ```
 
 For Base64 of UTF-8 bytes use `std.enc.base64_str` with the standard alphabet
@@ -126,7 +144,7 @@ directly. `btoa("é")` encodes one byte (E9), while UTF-8 uses two bytes (C3 A9)
 when the bytes are already in memory.
 
 ```blood
-let blob = web_api.Blob.new([65, 66, 67])
+let blob = web_sys.Blob.new([65, 66, 67])
 let stream = blob.stream()
 let reader = stream.get_reader()?
 defer reader.release_lock()
@@ -160,7 +178,7 @@ sources return `LiveBody`; use the streaming paths below.
 
 ## Constructing Fetch values
 
-- **JSON numbers:** portable `web_api.Response.json` follows
+- **JSON numbers:** portable `web_sys.Response.json` follows
   `JSON.stringify`. An `i64` of `9007199254740993` becomes `9007199254740992`
   and `1.0` becomes `1`. Both JSON constructors reject invalid UTF-8 or a
   writer that emits anything other than one JSON document. The Worker wrapper
@@ -174,11 +192,11 @@ sources return `LiveBody`; use the streaming paths below.
   in map order, so case variants combine. `Headers.new(h.raw_entries())?`
   makes an editable copy preserving stored field lines; `h.clone()` keeps the
   guard. Portable `Response.new` and `Response.json` filter `Set-Cookie` and
-  `Set-Cookie2`; the Worker wrappers use `Response.new_worker` and
-  `Response.json_worker` for mutable server headers.
+  `Set-Cookie2`; the Worker wrappers use `Response.new_server` and
+  `Response.json_server` for mutable server headers.
 - `Request.new(input, init)` starts a fresh request with an empty destination.
   Browser-style requests apply Fetch mode and header guards even when the input
-  came from a Worker. `worker.Request.new` uses `Request.new_worker` to allow `Cookie` edits and ignore
+  came from a Worker. `worker.Request.new` uses `Request.new_server` to allow `Cookie` edits and ignore
   browser mode restrictions. Worker outbound policy omits inherited credentials:
   replace a credential with `set` or supply fresh headers to opt in; appending
   keeps it inherited. Rejected construction leaves the original body untouched.
@@ -224,14 +242,14 @@ upstream URL or redirect history.
 
 Use a linear [AbortController](https://dom.spec.whatwg.org/#interface-abortcontroller)
 for each independent source of cancellation. For example, inside a fallible
-scope with an incoming `web_api.Request` named `req`:
+scope with an incoming `web_sys.Request` named `req`:
 
 ```blood
-let scope = web_api.AbortScope.new()
+let scope = web_sys.AbortScope.new()
 defer scope.close()
 let local = scope.controller()
 defer local.close()
-let signal = web_api.AbortSignal.any([req.signal.clone(), local.signal.clone()])
+let signal = web_sys.AbortSignal.any([req.signal.clone(), local.signal.clone()])
 signal.throw_if_aborted()?
 local.abort("no longer needed")
 ```
@@ -289,7 +307,7 @@ only identifies unmodified sources eligible for direct handoff.
 
 ## Runtime limits
 
-- `web_api` constructs values; the Worker adapter handles outbound I/O and
+- `web_sys` constructs values; the Worker adapter handles outbound I/O and
   cache operations. The portable package has no browser environment, window,
   navigation or CORS engine. Incoming method, URL, headers, body, redirect and
   `cf` come from the host; browser-only properties use defaults. Blood fields
@@ -315,10 +333,10 @@ handling as in WPT, even where an installed runtime differs.
 Run the package checks from the repository root with Blood 0.0.30:
 
 ```sh
-blood check --offline
+blood pkg fetch
+blood check --frozen
 blood lint
-blood test pkg/web_sys --engine native
-blood test pkg/web_sys --engine native --release
+node tools/bloods.mjs test
 ```
 
 The [KV JSON adapter tests](fixtures/kv_json_scan.md) run separately in a
@@ -332,10 +350,9 @@ accessors in a disposable copy. From the repository root:
 
 ```sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/invocation.XXXXXX")
-mkdir -p "$scratch/pkg"
 cp -R worker "$scratch/worker"
-cp -R pkg/web_sys "$scratch/pkg/web_sys"
-sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
+cp package.lock "$scratch/"
+sed 's/members: .*/members: ["worker"]/' workspace.blood \
   > "$scratch/workspace.blood"
 {
   printf 'namespace worker\n\n'
@@ -361,7 +378,7 @@ repository root:
 
 ```sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/web-idna.XXXXXX")
-cp -R pkg/web_sys "$scratch/web_sys"
+cp -R "$(node tools/bloods.mjs path)" "$scratch/web_sys"
 curl -fsSL https://raw.githubusercontent.com/web-platform-tests/wpt/268d47fe0e5c674060fc32e088cf956d754715b0/url/resources/IdnaTestV2.json -o "$scratch/idna.json"
 base64 < "$scratch/idna.json" | awk 'NR==FNR{data=data $0;next} {sub(/FIXTURE_BASE64/,data);print}' - pkg/web_sys/fixtures/idna_tests.blood.in > "$scratch/web_sys/src/raw_idna_tests.blood"
 cd "$scratch/web_sys"
@@ -381,14 +398,13 @@ fixture SHA-256 is
 
 The fixture runs the real `native_d1` adapter in a disposable native workspace.
 Like the IDNA differential it is staged only for the test. The regular
-`web_api` package has no Worker dependency. From the repository root:
+`web_sys` package has no Worker dependency. From the repository root:
 
 ```sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/d1-first-column.XXXXXX")
-mkdir -p "$scratch/pkg"
 cp -R worker "$scratch/worker"
-cp -R pkg/web_sys "$scratch/pkg/web_sys"
-sed 's/members: .*/members: ["worker", "pkg\/web_sys"]/' workspace.blood \
+cp package.lock "$scratch/"
+sed 's/members: .*/members: ["worker"]/' workspace.blood \
   > "$scratch/workspace.blood"
 {
   head -n 1 worker_build/d1.blood.in

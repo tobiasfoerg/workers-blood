@@ -9,12 +9,12 @@ pub struct State {
 pub fn start() {}
 
 @derive(worker.Fetch)
-pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> needs { web_api.AbortTimer } {
+pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> needs { web_sys.AbortTimer } {
     let url = req.inner.url
-    let signal = if url.ends_with("/abort") { web_api.AbortSignal.abort() }
-        else if url.ends_with("/timeout") { web_api.AbortSignal.timeout(10) }
+    let signal = if url.ends_with("/abort") { web_sys.AbortSignal.abort() }
+        else if url.ends_with("/timeout") { web_sys.AbortSignal.timeout(10) }
         else { req.inner.signal.clone() }
-    let .Ok(request) = try worker.Request.new(req, web_api.RequestInit {
+    let .Ok(request) = try worker.Request.new(req, web_sys.RequestInit {
         signal: .Some(move signal), redirect: .Some(.Manual),
         integrity: if url.contains("/integrity/") { .Some("sha256-fixture") }
             else if url.contains("/empty/") { .Some("") }

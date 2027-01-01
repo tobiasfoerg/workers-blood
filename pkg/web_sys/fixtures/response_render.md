@@ -1,19 +1,19 @@
 # Native JSON response benchmarks
 
 Use this fixture to separate JSON encoding, Worker validation and portable
-rendering costs. Stage it alongside `web_api` so it can exercise the same
+rendering costs. Stage it alongside `web_sys` so it can exercise the same
 internal document checks as the public constructors. From the repository root:
 
 ```sh
 (
   set -eu
   stage=$(mktemp -d)
-  mkdir -p "$stage/pkg/web_sys"
-  cp -R pkg/web_sys/package.blood pkg/web_sys/src "$stage/pkg/web_sys/"
-  sed 's|members: .*|members: ["pkg/web_sys"]|' workspace.blood > "$stage/workspace.blood"
-  cp pkg/web_sys/fixtures/response_render_bench.blood.in "$stage/pkg/web_sys/src/response_render_bench.blood"
+  mkdir -p "$stage/web_sys"
+  cp -R "$(node tools/bloods.mjs path)/." "$stage/web_sys/"
+  sed 's|members: .*|members: ["web_sys"]|' workspace.blood > "$stage/workspace.blood"
+  cp pkg/web_sys/fixtures/response_render_bench.blood.in "$stage/web_sys/src/response_render_bench.blood"
   cd "$stage"
-  blood bench pkg/web_sys/src/response_render_bench.blood --save "$stage/baseline.json"
+  blood bench web_sys/src/response_render_bench.blood --save "$stage/baseline.json"
 )
 ```
 

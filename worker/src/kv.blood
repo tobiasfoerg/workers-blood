@@ -30,7 +30,7 @@ priv struct NamespaceRequest {
     priv key: str,
     priv options: str,
     priv bytes: Option<Vec<u8>> = .None,
-    priv stream: Option<web_api.ReadableStream> = .None,
+    priv stream: Option<web_sys.ReadableStream> = .None,
 }
 
 /// How a single KV read decodes the stored value. Bulk reads use native text.
@@ -72,7 +72,7 @@ pub enum KvWrite {
     Text(str),
     Json(str),
     Bytes(Vec<u8>),
-    Stream(web_api.ReadableStream),
+    Stream(web_sys.ReadableStream),
 }
 
 /// List options. `prefix` is at most 512 bytes; `limit` is validated by the
@@ -122,7 +122,7 @@ pub struct KvValue {
 pub struct KvBody {
     pub metadata: Option<str> = .None,
     pub cache_status: Option<str> = .None,
-    pub stream: web_api.ReadableStream,
+    pub stream: web_sys.ReadableStream,
 }
 
 /// One key entry from a list page. `expiration` is optional Unix seconds;
@@ -320,7 +320,7 @@ pub fn Kv.get_many_with_metadata(kv: Kv, keys: Vec<str>, options: KvRead = KvRea
 pub fn Kv.put(kv: Kv, key: str, move value: KvWrite, options: KvPut = KvPut {}) -> KvOperation {
     let kind = "put"
     let payload: Option<Vec<u8>> = .None
-    let stream: Option<web_api.ReadableStream> = .None
+    let stream: Option<web_sys.ReadableStream> = .None
     match move value {
         .Text(text) => { payload = .Some(std.bytes.of_str(text)) },
         .Json(text) => {
@@ -363,7 +363,7 @@ pub fn Kv.put_bytes(kv: Kv, key: str, move value: Vec<u8>, options: KvPut = KvPu
 pub fn Kv.put_stream(
     kv: Kv,
     key: str,
-    move source: web_api.ReadableStream,
+    move source: web_sys.ReadableStream,
     options: KvPut = KvPut {},
 ) -> KvOperation {
     Kv.put(kv, key, .Stream(move source), options)

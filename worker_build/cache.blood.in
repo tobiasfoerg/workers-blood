@@ -55,12 +55,12 @@ priv fn command(action: str, cache: worker.Cache, key: worker.CacheKey, options:
         match move response {
             .None => (),
             .Some(value) => {
-                let allowed = web_api.host_cache_put_allowed(key.url, web_api.normalize_method(key.method), value.inner)
+                let allowed = web_sys.cache_put_allowed(key.url, web_sys.normalize_method(key.method), value.inner)
                 let used = value.inner.body_used()
                 let worker.Response { inner, cf, manual_encoding } = move value
-                let web_api.Response { status, status_text, body, headers, .. } = move inner
+                let web_sys.Response { status, status_text, body, headers, .. } = move inner
                 let exact_length = body.stream_length()
-                let (bytes, mode) = web_api.outgoing(move body, invocation)
+                let (bytes, mode) = worker.outgoing(move body, invocation)
                 if !allowed && action != "store" {
                     kind = "invalid"
                 } else if used {
@@ -155,7 +155,7 @@ priv fn cache_result(code: u32, info: [u8], bytes: [u8], invocation: u64) -> wor
 
 priv fn host_response(info: [u8], bytes: [u8], invocation: u64) -> Option<worker.Response> {
     let .Ok(hit) = try std.json.decode_bytes<HostResponse>(info) else { return .None }
-    let .Some(inner) = web_api.host_response(hit.status, hit.status_text, hit.url, hit.headers, bytes, hit.present, invocation, hit.source)
+    let .Some(inner) = worker.host_response(hit.status, hit.status_text, hit.url, hit.headers, bytes, hit.present, invocation, hit.source)
         else { return .None }
     inner.redirected = hit.redirected
     inner.type_ = match hit.type_ {

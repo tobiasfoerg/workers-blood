@@ -165,7 +165,7 @@ priv fn r2_packet(move op: R2Operation, current: u64) -> (NativePlan, Option<Vec
         }
     } else if move stream is .Some(source) {
         exact_length = source.length()
-        let (data, flags) = web_api.reader_source(move source, current)
+        let (data, flags) = reader_source(move source, current)
         payload = move data
         mode = flags
         if payload is .Some(data) && data.len() > R2_NATIVE_LIMIT {
@@ -453,7 +453,7 @@ priv fn r2_success(facts: NativeFacts, bytes: [u8], env: Env, invocation: u64) -
             let requested = range.length ?? (range.suffix ?? available)
             length = if requested < available { requested } else { available }
         }
-        let stream = web_api.object_source(invocation, facts.source).with_length(length)
+        let stream = object_source(invocation, facts.source).with_length(length)
         return .Body(R2Body { object: move object, stream: move stream })
     }
     if tag == "put" {

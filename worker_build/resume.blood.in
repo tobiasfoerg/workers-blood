@@ -30,9 +30,9 @@ priv fn outbound(move request: worker.Request, move family: str, move binding: s
         .NoCache => "no-cache",
         _ => "invalid",
     }
-    let (url, method, headers, body, signal, redirect) = web_api.outbound_parts(move inner)
+    let (url, method, headers, body, signal, redirect) = worker.outbound_parts(move inner)
     let exact_length = body.stream_length()
-    let (bytes, mode) = web_api.outgoing(move body, invocation)
+    let (bytes, mode) = worker.outgoing(move body, invocation)
     let timed_out = signal.timed_out()
     let timer_ids: Vec<str> = []
     for timer in signal.timer_ids() { timer_ids.push("${timer}") }
@@ -71,7 +71,7 @@ priv fn stream_packet(move op: worker.StreamOperation, state: [u8], invocation: 
     let cmd = match move op {
         .Open(source) => {
             let exact_length = source.length()
-            let (data, mode) = web_api.reader_source(move source, invocation)
+            let (data, mode) = worker.reader_source(move source, invocation)
             payload = move data
             StreamCommand { kind: "open", mode, exact_length }
         },
@@ -79,7 +79,7 @@ priv fn stream_packet(move op: worker.StreamOperation, state: [u8], invocation: 
             let (left, right) = move pair
             let exact_length = left.length()
             let second_length = right.length()
-            let (data, mode, second) = web_api.reader_pair(move left, move right, invocation)
+            let (data, mode, second) = worker.reader_pair(move left, move right, invocation)
             payload = move data
             StreamCommand { kind: "pair", mode, second, exact_length, second_length }
         },
@@ -149,7 +149,7 @@ priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_onl
             let worker.Pending { operation: op, state } = move task
             let json = std.json.encode(state)
             if json.len() > 65536 {
-                let error = worker.Response.new(.Text("Continuation state exceeds 64 KiB"), web_api.ResponseInit { status: 500 }) ?? worker.Response.error()
+                let error = worker.Response.new(.Text("Continuation state exceeds 64 KiB"), web_sys.ResponseInit { status: 500 }) ?? worker.Response.error()
                 return finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
             }
             match move op {

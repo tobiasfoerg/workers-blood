@@ -19,7 +19,7 @@ pub struct CacheQueryOptions {
 pub struct CacheKey {
     pub url: str,
     pub method: str = "GET",
-    pub headers: web_api.Headers = empty_headers(),
+    pub headers: web_sys.Headers = empty_headers(),
     pub cf: Option<std.json.Value> = .None,
 }
 
@@ -44,13 +44,13 @@ impl CacheKeyInput for Request {
     }
 }
 
-impl CacheKeyInput for web_api.Request {
+impl CacheKeyInput for web_sys.Request {
     fn cache_key(value: Self) -> CacheKey {
         CacheKey { url: value.url.clone(), method: value.method.clone(), headers: value.headers.clone() }
     }
 }
 
-impl CacheKeyInput for web_api.URL {
+impl CacheKeyInput for web_sys.URL {
     fn cache_key(value: Self) -> CacheKey {
         CacheKey { url: value.href() }
     }

@@ -108,6 +108,21 @@ use a SQLite-backed class. The optional `fetch_object_alarm(env, ctx, id, mut st
 hook returns `true` to acknowledge or `false` to request retry. Its presence
 enables the alarm service and the generated class's `alarm()` method.
 
+### Typed host Web APIs
+
+Declare `needs { web_sys.WebHost }` on a Fetch handler and build with
+`blood run worker_build -- app.fetch --web-host`. This enables access to
+the runtime's URL, URLSearchParams, Headers and TextEncoder through typed
+Wasm imports. See the [consumer](../pkg/web_sys/fixtures/web_host.blood.in)
+and [local Wrangler test](../pkg/web_sys/tests/web-host.mjs).
+
+The builder copies the pre-generated host modules into `build/web_sys/`
+and supplies the upstream `WasmWeb` layer in the generated entry. Handles
+expire when the synchronous Wasm call returns. Copy values into owned state
+before returning a `Step`. Ordinary builds omit the imports and host module
+references. The SDK keeps Fetch dispatch and Cloudflare binding policy in
+its own adapter. The staged `web_sys` package is unchanged.
+
 ### Declared Service Binding RPC
 
 Place `rpc.json` beside the Wrangler config. Use the original service

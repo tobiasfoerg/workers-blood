@@ -24,26 +24,26 @@ pub fn start() {}
 priv enum InputError { Invalid }
 
 priv fn reply(status: u16, text: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(text.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(text.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
 priv fn empty(status: u16) -> worker.Step<State> {
-    .Reply(worker.Response.new(.Empty, web_api.ResponseInit { status }) ?? worker.Response.error())
+    .Reply(worker.Response.new(.Empty, web_sys.ResponseInit { status }) ?? worker.Response.error())
 }
 
 priv fn json<T: std.Json>(value: T) -> worker.Step<State> {
     .Reply(worker.Response.json(value) ?? worker.Response.error())
 }
 
-priv fn key_for(params: web_api.URLSearchParams) -> str fails { InputError } {
+priv fn key_for(params: web_sys.URLSearchParams) -> str fails { InputError } {
     let raw: str = params.get("slot") ?? "1"
     let slot = std.num.parse_u64(raw) catch { _ => fail .Invalid }
     if slot < 1 || slot > 8 { fail .Invalid }
     "${DEMO_PREFIX}slot-$slot"
 }
 
-priv fn list_options(params: web_api.URLSearchParams) -> worker.R2ListOptions fails { InputError } {
+priv fn list_options(params: web_sys.URLSearchParams) -> worker.R2ListOptions fails { InputError } {
     let prefix: str = params.get("prefix") ?? DEMO_PREFIX.clone()
     if !prefix.starts_with(DEMO_PREFIX) { fail .Invalid }
     let raw: str = params.get("limit") ?? "1000"
@@ -52,14 +52,14 @@ priv fn list_options(params: web_api.URLSearchParams) -> worker.R2ListOptions fa
     worker.R2ListOptions { prefix: .Some(move prefix), limit: .Some(limit.to_u32()), cursor: params.get("cursor") }
 }
 
-priv fn condition(params: web_api.URLSearchParams) -> Option<worker.R2Conditional> {
+priv fn condition(params: web_sys.URLSearchParams) -> Option<worker.R2Conditional> {
     let etag_matches = params.get("etag_matches")
     let etag_does_not_match = params.get("etag_does_not_match")
     if etag_matches.is_none() && etag_does_not_match.is_none() { return .None }
     .Some(worker.R2Conditional { etag_matches: move etag_matches, etag_does_not_match: move etag_does_not_match })
 }
 
-priv fn range_options(params: web_api.URLSearchParams) -> (worker.R2GetOptions, u64) fails { InputError } {
+priv fn range_options(params: web_sys.URLSearchParams) -> (worker.R2GetOptions, u64) fails { InputError } {
     let raw_offset: str = params.get("offset") ?? "0"
     let raw_length: str = params.get("length") ?? "5"
     let offset = std.num.parse_u64(raw_offset) catch { _ => fail .Invalid }
@@ -77,7 +77,7 @@ priv fn payload(req: worker.Request) -> Option<worker.R2Data> {
     .Some(.Stream(move stream))
 }
 
-priv fn put_options(params: web_api.URLSearchParams, conditional: bool, checksum: bool) -> worker.R2PutOptions fails { InputError } {
+priv fn put_options(params: web_sys.URLSearchParams, conditional: bool, checksum: bool) -> worker.R2PutOptions fails { InputError } {
     let options = worker.R2PutOptions {
         http_metadata: .Some(worker.R2HttpMetadata { content_type: .Some(CONTENT_TYPE.clone()) }),
     }
@@ -93,7 +93,7 @@ priv fn put_options(params: web_api.URLSearchParams, conditional: bool, checksum
     options
 }
 
-priv fn multipart(req: worker.Request, files: worker.R2, key: str, path: str, params: web_api.URLSearchParams) -> worker.Step<State> {
+priv fn multipart(req: worker.Request, files: worker.R2, key: str, path: str, params: web_sys.URLSearchParams) -> worker.Step<State> {
     let method = req.inner.method
     if path == "/r2/multipart/create" {
         if method != "POST" { return reply(405, "Method not allowed") }
@@ -136,7 +136,7 @@ priv fn multipart(req: worker.Request, files: worker.R2, key: str, path: str, pa
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return reply(400, "Invalid URL") }
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return reply(400, "Invalid URL") }
     let files = env.FILES()
     let method = req.inner.method
     let path = url.pathname()
@@ -181,8 +181,8 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
     }
 }
 
-priv fn object_init(object: worker.R2Object) -> Option<web_api.ResponseInit> {
-    let init = web_api.ResponseInit {}
+priv fn object_init(object: worker.R2Object) -> Option<web_sys.ResponseInit> {
+    let init = web_sys.ResponseInit {}
     let written: Option<()> = try object.write_http_metadata(mut init.headers)
     if written.is_none() { return .None }
     if object.http_metadata.content_type.is_none() {
@@ -233,7 +233,7 @@ priv fn r2_error(error: worker.R2Error) -> worker.Step<State> {
 }
 
 priv fn range_not_satisfiable(size: u64) -> worker.Step<State> {
-    let init = web_api.ResponseInit { status: 416 }
+    let init = web_sys.ResponseInit { status: 416 }
     let .Ok(_) = try init.headers.set("Content-Range", "bytes */${size}") else {
         return reply(500, "Invalid range headers")
     }

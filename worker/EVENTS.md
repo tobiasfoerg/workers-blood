@@ -19,7 +19,7 @@ and one `fetch_resume` across HTTP and scheduled sends.
 
 Non-HTTP callbacks borrow `env: worker.Env` and `ctx: worker.Context`
 and return `worker.Step<State>`. Borrow the input except for Email, which
-takes `move message: worker.EmailEvent` to own its `web_api.ReadableStream`.
+takes `move message: worker.EmailEvent` to own its `web_sys.ReadableStream`.
 `.Fail`, a trap, invalid input, an HTTP reply
 or an unhandled operation rejects the event. An async operation needs a
 `fetch_resume` callback. Use `worker.QueueEvent` as its first parameter for

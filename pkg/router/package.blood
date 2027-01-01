@@ -1,6 +1,0 @@
-Package {
-    name: "router"
-    deps: [Dep { name: "web_api", caps: [] }]
-    caps: []
-    src: "src"
-}

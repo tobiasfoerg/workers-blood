@@ -22,7 +22,7 @@
       "src",
       "rpc.json",
       "../../worker/src",
-      "../../pkg/web_sys/src",
+      "../../package.lock",
       "../../worker_build",
     ],
   },

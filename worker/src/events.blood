@@ -35,13 +35,13 @@ priv fn named(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool {
 priv fn handler(s: std.meta.Schema, fetch: bool, expected: str) -> std.meta.DerivePlan {
     let error = std.meta.DerivePlan.Refuse {
         field: s.defs[s.target.id].name.clone(),
-        reason: "expected $expected; use read parameters, optional std.Log, web_api.FileClock, Fetch web_api.AbortTimer (also worker.ExecutionContext, worker.Environment and worker.DurableObjects for three-argument Fetch) and no fails",
+        reason: "expected $expected; use read parameters, optional std.Log, web_sys.FileClock, Fetch web_sys.AbortTimer or web_sys.WebHost (also worker.ExecutionContext, worker.Environment and worker.DurableObjects for three-argument Fetch) and no fails",
     }
     let .Fn { sig, .. } = s.defs[s.target.id].shape else { return error }
     if !sig.fails.is_empty() { return error }
     for service_def in sig.needs {
         let path = s.defs[service_def.id].path
-        if path != "std.Log" && path != "web_api.FileClock" && !(fetch && path == "web_api.AbortTimer") && !(fetch && sig.params.len() == 3 &&
+        if path != "std.Log" && path != "web_sys.FileClock" && !(fetch && (path == "web_sys.AbortTimer" || path == "web_sys.WebHost")) && !(fetch && sig.params.len() == 3 &&
             (path == "worker.ExecutionContext" || path == "worker.Environment" || path == "worker.DurableObjects")) { return error }
     }
     let b = std.meta.builder(s)

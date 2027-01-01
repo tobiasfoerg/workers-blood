@@ -4,7 +4,7 @@ priv extern service TimeHost {
     fn now_ms() -> i64 = "blood_now_ms"
 }
 
-priv layer RuntimeClock: web_api.FileClock needs { TimeHost } {
+priv layer RuntimeClock: web_sys.FileClock needs { TimeHost } {
     fn now_ms() -> i64 { TimeHost.now_ms() }
 }
 
@@ -59,7 +59,7 @@ priv layer RuntimeObjects: worker.DurableObjects needs { ObjectHost } {
 pub fn object_fetch(head: [u8], bytes: [u8], cf: [u8], previous: [u8], raw_id: [u8], invocation: u64,
     mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
     let .Ok(id) = try std.text.from_utf8_slice(raw_id) else { return 0 }
-    let input = provide { TimerHost, RuntimeTimer } { web_api.incoming(head, bytes, 0) }
+    let input = provide { TimerHost, RuntimeTimer } { worker.incoming(head, bytes, 0) }
     let .Some(request) = move input else { return 0 }
     let req = worker.Request { inner: move request, cf: worker.Cf.from_json(cf) }
     provide { LOG_PROVIDER, Lifecycle, RuntimeContext, RuntimeEnv, TimerHost, RuntimeTimer OBJECT_STORAGE_PROVIDER
@@ -259,8 +259,8 @@ priv fn missing_delivery(mut length: u32, mut init_length: u32, mut flags: u32) 
 
 EVENT_HANDLERS
 
-priv fn header_pairs(move headers: web_api.Headers) -> HeaderPairs {
-    HeaderPairs { pairs: web_api.take_header_pairs(move headers) }
+priv fn header_pairs(move headers: web_sys.Headers) -> HeaderPairs {
+    HeaderPairs { pairs: headers.into_pairs() }
 }
 
 priv struct HeaderPairs {
@@ -302,7 +302,7 @@ impl std.Json for HeaderPairs {
 pub fn fetch(head: [u8], bytes: [u8], cf: [u8], metadata: [u8], invocation: u64, live: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
     let .Ok(meta) = try read_metadata(metadata) else { return 0 }
     let input = provide { TimerHost, RuntimeTimer } {
-        web_api.incoming(head, bytes, if live { invocation } else { 0 })
+        worker.incoming(head, bytes, if live { invocation } else { 0 })
     }
     let .Some(request) = move input else { return 0 }
     let req = worker.Request { inner: move request, cf: worker.Cf.from_json(cf) }
@@ -318,13 +318,13 @@ pub fn fetch(head: [u8], bytes: [u8], cf: [u8], metadata: [u8], invocation: u64,
 priv fn finish_response(move response: worker.Response, invocation: u64, head_only: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
     if response.inner.type_ == .Error || response.inner.body_used() { return 0 }
     let worker.Response { inner, cf: metadata, manual_encoding } = move response
-    let web_api.Response { status, status_text, headers, body, .. } = move inner
+    let web_sys.Response { status, status_text, headers, body, .. } = move inner
     let init = std.json.encode(ResponseInit {
         length_changed: if body.length_changed() { .Some(true) } else { .None },
         encoding: if manual_encoding { "manual" } else { "automatic" }, exact_length: body.stream_length(),
         status, status_text: move status_text, headers: header_pairs(move headers), cf: move metadata,
     })
-    let (payload, mode) = web_api.outgoing(move body, invocation)
+    let (payload, mode) = worker.outgoing(move body, invocation)
     if mode == 16 { return 0 }
     flags = mode
     if head_only && mode == 0 { payload = .None }

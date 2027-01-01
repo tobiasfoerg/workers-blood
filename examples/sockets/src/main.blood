@@ -33,7 +33,7 @@ priv struct Attachment {
 pub fn start() {}
 
 priv fn plain(status: u16, message: str) -> worker.Response {
-    worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    worker.Response.new(.Text(message.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
 }
 
 priv fn error(status: u16, message: str) -> worker.Step<State> {
@@ -66,7 +66,7 @@ pub fn fetch(
     env: worker.Env,
     ctx: worker.Context,
 ) -> worker.Step<State> needs { worker.DurableObjects } {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else {
         return error(400, "Invalid URL")
     }
     if req.inner.method != "GET" { return error(405, "Method not allowed") }
@@ -90,7 +90,7 @@ pub fn fetch(
             }
             let .Ok(object_request) = try worker.Request.new(
                 "https://room.invalid/health",
-                web_api.RequestInit {},
+                web_sys.RequestInit {},
             ) else {
                 return error(500, "Invalid object request")
             }
@@ -119,7 +119,7 @@ pub fn fetch_upgrade(
     ctx: worker.Context,
     object_id: str,
 ) -> worker.Upgrade needs { worker.DurableObjects } {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else {
         return .Reject(400)
     }
     match url.pathname() {
@@ -207,7 +207,7 @@ pub fn fetch_object(
     id: str,
     mut state: ObjectState,
 ) -> worker.Response {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else {
         return plain(400, "Invalid URL")
     }
     if req.inner.method != "GET" { return plain(405, "Method not allowed") }

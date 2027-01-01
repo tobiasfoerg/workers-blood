@@ -64,7 +64,7 @@ pub fn upgrade(input: [u8], payload: [u8], id: [u8], invocation: u64,
     let .Ok(object_id) = try std.text.from_utf8_slice(id) else {
         return socket_fail(mut length, mut init_length, mut flags)
     }
-    let incoming = provide { TimerHost, RuntimeTimer } { web_api.incoming(input, b"", 0) }
+    let incoming = provide { TimerHost, RuntimeTimer } { worker.incoming(input, b"", 0) }
     let .Some(request) = move incoming else {
         return socket_fail(mut length, mut init_length, mut flags)
     }

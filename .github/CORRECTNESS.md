@@ -36,26 +36,30 @@ Run from the root in Bash:
 ```bash
 set -eo pipefail
 pnpm install --frozen-lockfile
-blood check --offline
+blood pkg fetch
+git diff --exit-code -- package.lock
+blood check --frozen
 blood lint
 node --test pkg/web_sys/tests/compiler.mjs
 # For benchmark changes, in a fresh checkout without prior bench/out/pr-*:
 node --test pkg/web_sys/tests/benchmark-deltick.mjs
 node pkg/web_sys/tests/deltick-smoke.mjs
-for package in pkg/web_sys pkg/router; do
-  blood test "$package" --engine native
-  blood test "$package" --engine native --release
-done
+export BLOOD_OFFLINE=1
+node tools/bloods.mjs test
 for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
 
 CI checks for a nonempty Wasm module and adapter in all twelve examples.
+The native suites run on unmodified copies from Blood's verified cache.
+`web-host` checks routing, actual Web API calls, denied grants and a corrupt
+URL result in Wrangler. `event-target-wrangler` compares two Wasm requests
+against Node's ordered listener trace.
 `rpc` runs a client and server in local Wrangler. `rpc-contract` injects
 malformed replies and checks disposal on the generated client adapter.
 `sockets` exercises ordinary and Durable Object WebSockets in local Wrangler.

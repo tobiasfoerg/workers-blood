@@ -14,11 +14,11 @@ priv struct Message {
 }
 
 priv fn empty(status: u16) -> worker.Step<State> {
-    .Reply(worker.Response.new(.Empty, web_api.ResponseInit { status }) ?? worker.Response.error())
+    .Reply(worker.Response.new(.Empty, web_sys.ResponseInit { status }) ?? worker.Response.error())
 }
 
-priv fn reply(move body: web_api.BodyInit, mime: str = "application/octet-stream") -> worker.Step<State> {
-    let init = web_api.ResponseInit {}
+priv fn reply(move body: web_sys.BodyInit, mime: str = "application/octet-stream") -> worker.Step<State> {
+    let init = web_sys.ResponseInit {}
     if (try init.headers.set("content-type", mime)).is_err() { return empty(500) }
     .Reply(worker.Response.new(move body, move init) ?? worker.Response.error())
 }
@@ -31,7 +31,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
     if url.path == "/json" {
         return .Reply(worker.Response.json(Message { ok: true, message: "hello", count: 42 }) ?? worker.Response.error())
     }
-    if url.path == "/stream" { return reply(.Stream(web_api.ReadableStream.new([8]))) }
+    if url.path == "/stream" { return reply(.Stream(web_sys.ReadableStream.new([8]))) }
     let parts = url.path.split("/")
     if parts.len() != 3 { return empty(404) }
     let mode: u32 = match parts[1] {
@@ -62,7 +62,7 @@ pub fn fetch_resume(move event: worker.ResourceEvent, state: State, ctx: worker.
     }
 }
 
-pub fn fetch_pull(mut state: Vec<u8>, input: [u8], done: bool, signal: web_api.AbortSignal) -> Option<Vec<u8>> {
+pub fn fetch_pull(mut state: Vec<u8>, input: [u8], done: bool, signal: web_sys.AbortSignal) -> Option<Vec<u8>> {
     if signal.aborted() || state[0] == 0 { return .None }
     state[0] -= 1
     let chunk = std.bytes.Bytes.new()

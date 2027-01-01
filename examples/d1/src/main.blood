@@ -53,7 +53,7 @@ priv fn sample_blob() -> Vec<u8> {
 }
 
 priv fn step_reply(status: u16, text: str) -> worker.Step<State> {
-    let response = worker.Response.new(.Text(text.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
+    let response = worker.Response.new(.Text(text.clone()), web_sys.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
@@ -155,7 +155,7 @@ priv fn error_reply(action: str, error: worker.D1Error) -> worker.Step<State> {
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
-    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
+    let .Ok(url) = try web_sys.URL.new(req.inner.url) else {
         return step_reply(400, "Invalid URL")
     }
     let method = req.inner.method.clone()

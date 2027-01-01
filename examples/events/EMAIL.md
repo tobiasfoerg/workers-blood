@@ -21,12 +21,12 @@ in Wrangler. Forwarding and stream reads use `fetch_resume` with
 The envelope addresses
 deliberately differ from `From` and `To` in the MIME content.
 
-`message.headers` is an immutable `web_api.Headers`. Its `get` method
+`message.headers` is an immutable `web_sys.Headers`. Its `get` method
 can combine repeated fields. The SDK accepts up to 512 header
 entries and 64 KiB of UTF-8 envelope and header names and values combined.
 An overflow fails the invocation. `raw_size` counts the complete MIME bytes.
 The handler takes `move message: worker.EmailEvent` to transfer the single-use
-`raw: web_api.ReadableStream` to `.Stream(.Open(move raw), state)`. Read it
+`raw: web_sys.ReadableStream` to `.Stream(.Open(move raw), state)`. Read it
 before other waits. Unclaimed streams are cancelled. The SDK checks the
 [25 MiB inbound limit](https://developers.cloudflare.com/email-service/platform/limits/)
 before handing over the stream. The example verifies the byte count at EOF.
