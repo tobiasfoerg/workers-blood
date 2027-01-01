@@ -56,12 +56,13 @@ priv fn decode_form_part(raw: [u8], compact: bool) -> str {
     } else {
         let _ = decode_form_chunk(raw, first_escape, raw.len(), mut bytes)
     }
-    // Dense escapes can leave most of the input-sized buffer unused. Avoid
-    // retaining that capacity for the lifetime of a decoded FormData entry.
-    if compact && bytes.len() <= bytes.cap() / 2 {
-        return std.text.from_utf8_lossy(bytes.view_of())
+    // Both percent decoding and UTF-8 repair can leave spare capacity in
+    // the decoder. Keep only the final text for long-lived FormData entries.
+    let text = bytes.into_str_lossy()
+    if compact && (first_escape < raw.len() || text.len() != raw.len()) {
+        return text.clone()
     }
-    bytes.into_str_lossy()
+    text
 }
 
 @inline(never)
