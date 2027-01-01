@@ -10,13 +10,17 @@ to `main`. A new run cancels older work for that PR. GitHub may require
 approval for a fork or block a run on merge conflicts. A missing result
 doesn't establish that the PR passed.
 
-**Build and test SDK** has read access to repository contents, no persisted
-checkout credentials and no secrets. The final job has no token permissions
-and checks out no code. It runs even after a failed or skipped dependency
-and accepts only `success`. Benchmark reporting is independent.
+**Build and test SDK**, **Check Deltick integration** and **Check PR title and commits**
+run in parallel on separate read-only runners without persisted checkout
+credentials. The final job has no token permissions and checks out no code.
+It runs even after a failed or skipped dependency and requires all three
+jobs to succeed. Benchmark reporting is independent.
 
-For changes to the benchmark driver, benchmark workflows, adapter tests or
-root dependencies, this job also runs the Deltick integration tests and a
+The Deltick job compares the merge ref with its first parent before installing
+tools. An empty diff for the listed inputs requires an explicit no-smoke decision.
+Diff errors fail the job. Changes to the driver, fixture, binding seed, tests,
+workflows, shared setup or workspace dependencies (including any lockfile change)
+require the [pinned setup](setup-sdk/action.yml), Deltick integration tests and a
 Wrangler self-comparison on the merge ref. It requires seven cases, eight
 pairs per case, 10,368 correct measured responses, matching raw reports,
 a validated artifact and a mock comment. The smoke never uploads results
