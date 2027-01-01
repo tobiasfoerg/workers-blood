@@ -430,3 +430,69 @@ test "Fetch blobs retain case-sensitive parameters through Request and Response 
     let made = Blob.new([], "Text/Plain;Charset=UTF-8")
     assert made.type_() == "text/plain;charset=utf-8"
 }
+
+@budget(max_heap_allocs: 85)
+priv fn parse_long_urlencoded_form(response: Response) -> FormData fails { BodyError } {
+    provide { TestFileClock } { response.form_data()? }
+}
+
+test "urlencoded form parsing moves decoded names and values into ordered entries" {
+    let name = std.text.repeat("東京é🙂", 8)
+    let value = std.text.repeat("Québec☃", 8)
+    let raw = "?${name}=${value}"
+    let keys: Vec<str> = ["?${name}"]
+    for i in 1..32 {
+        raw.push("&&${name}=${value}$i")
+        keys.push(name.clone())
+    }
+    raw.push("&=empty+name&missing&%26=%3D&bad=%E2%82%zz")
+    keys.push("")
+    keys.push("missing")
+    keys.push("&")
+    keys.push("bad")
+    let res = Response.new(.Text(move raw), ResponseInit {
+        headers: Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?,
+    })?
+    let form = parse_long_urlencoded_form(res)?
+    assert res.body_used()
+    assert form.keys() == keys
+    let .Some(.Text(first)) = form.get_view("?${name}") else {
+        assert false
+        return
+    }
+    assert first == value
+    let duplicates = form.get_all(name)
+    assert duplicates.len() == 31
+    for i in 0..duplicates.len() {
+        let .Text(text) = duplicates[i] else {
+            assert false
+            return
+        }
+        assert text == "${value}${i + 1}"
+    }
+    assert form.get_view("") is .Some(.Text("empty name"))
+    assert form.get_view("missing") is .Some(.Text(""))
+    assert form.get_view("&") is .Some(.Text("="))
+    assert form.get_view("bad") is .Some(.Text("�%zz"))
+}
+
+test "compacted percent escapes preserve names, small strings and malformed UTF-8" {
+    let encoded = std.text.repeat("%41", 1024)
+    let decoded = std.text.repeat("A", 1024)
+    let small = std.text.repeat("%42", 22)
+    let short = std.text.repeat("B", 22)
+    let mixed = std.text.repeat("%ff%e2%82%41", 24)
+    let repaired = std.text.repeat("��A", 24)
+    let raw = "$encoded=$small&$small=$encoded&$encoded=$mixed&$mixed=%2%+"
+    let res = Response.new(.Text(raw), ResponseInit {
+        headers: Headers.new([("Content-Type", "application/x-www-form-urlencoded")])?,
+    })?
+    let form = provide { TestFileClock } { res.form_data()? }
+    assert form.keys() == [decoded.clone(), short.clone(), decoded.clone(), repaired.clone()]
+    let values = form.get_all(decoded)
+    assert values.len() == 2
+    assert values[0] is .Text(text) && text == short
+    assert values[1] is .Text(text) && text == repaired
+    assert form.get_view(short) is .Some(.Text(text)) && text == decoded
+    assert form.get_view(repaired) is .Some(.Text("%2% "))
+}

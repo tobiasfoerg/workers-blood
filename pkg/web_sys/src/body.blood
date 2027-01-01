@@ -332,9 +332,7 @@ priv fn decode_form(bytes: [u8], headers: Headers) -> FormData needs { FileClock
         fail .InvalidFormData
     }
     if mime.essence != "application/x-www-form-urlencoded" { fail .InvalidFormData }
-    let form = FormData.new()
-    for pair in parse_form_pairs(bytes) { form.append_text(pair.0, pair.1.clone()) }
-    form
+    FormData.parse_urlencoded(bytes)
 }
 
 pub trait Body {

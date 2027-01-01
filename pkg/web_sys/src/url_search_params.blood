@@ -13,7 +13,7 @@ pub struct URLSearchParams {
 
 /// Decodes one form key or value: `+` is a space, `%XX` escapes decode, malformed escapes stay
 /// verbatim, and ill-formed UTF-8 becomes U+FFFD.
-priv fn decode_form_part(raw: [u8]) -> str {
+priv fn decode_form_part(raw: [u8], compact: bool) -> str {
     let first_escape = std.bytes.find_byte2(raw, 0, raw.len(), '%', '+')
     // Bound the lossy converter's allocation rounding for short unescaped
     // fields. This cutoff is independent of the string's inline capacity.
@@ -56,6 +56,11 @@ priv fn decode_form_part(raw: [u8]) -> str {
     } else {
         let _ = decode_form_chunk(raw, first_escape, raw.len(), mut bytes)
     }
+    // Dense escapes can leave most of the input-sized buffer unused. Avoid
+    // retaining that capacity for the lifetime of a decoded FormData entry.
+    if compact && bytes.len() <= bytes.cap() / 2 {
+        return std.text.from_utf8_lossy(bytes.view_of())
+    }
     bytes.into_str_lossy()
 }
 
@@ -93,20 +98,25 @@ priv fn decode_form_chunk(raw: [u8], start: u64, limit: u64, mut bytes: std.byte
 }
 
 // URL Standard §5.1. A Fetch form body can mix raw and escaped UTF-8 bytes.
-fn parse_form_pairs(input: [u8]) -> Vec<(str, str)> {
-    let pairs: Vec<(str, str)> = []
+// Build the caller's entry directly so decoded strings are only owned once.
+fn parse_form_entries<T>(input: [u8], compact: bool, entry: (move str, move str) -> T) -> Vec<T> {
+    let entries: Vec<T> = []
     let start = 0
     while start < input.len() {
         let end = std.bytes.find_byte(input, start, input.len(), '&')
         if end > start {
             let eq = std.bytes.find_byte(input, start, end, '=')
-            let name = decode_form_part(input[start..eq])
-            let value = if eq < end { decode_form_part(input[eq + 1..end]) } else { "" }
-            pairs.push((move name, move value))
+            let name = decode_form_part(input[start..eq], compact)
+            let value = if eq < end { decode_form_part(input[eq + 1..end], compact) } else { "" }
+            entries.push(entry(move name, move value))
         }
         start = end + 1
     }
-    pairs
+    entries
+}
+
+fn parse_form_pairs(input: [u8]) -> Vec<(str, str)> {
+    parse_form_entries(input, false) { move name, move value => (move name, move value) }
 }
 
 /// Only the query-string constructor drops one leading question mark.

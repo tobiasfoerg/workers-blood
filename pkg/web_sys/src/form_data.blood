@@ -33,6 +33,13 @@ pub fn FormData.new() -> FormData {
     FormData { entries: [] }
 }
 
+fn FormData.parse_urlencoded(bytes: [u8]) -> FormData {
+    let entries = parse_form_entries(bytes, true) { move name, move text =>
+        FormEntry { name: move name, value: .Text(move text) }
+    }
+    FormData { entries: move entries }
+}
+
 priv fn generated_file(move data: Vec<u8>, name: str, mime: str) -> File needs { FileClock } {
     let file = file_from_mime(move data, name, mime)
     file.last_modified = FileClock.now_ms()
@@ -734,21 +741,18 @@ fn FormData.parse_multipart(bytes: [u8], boundary: str) -> FormData needs { File
         pos = after_headers
         let .Some(body_end) = find_multipart_delimiter(bytes, pos, boundary) else { fail .Malformed }
         let body = bytes[pos..body_end]
-        let part_name = headers.name
-        let has_filename = headers.filename.is_some()
-        let filename = match move headers.filename {
-            .Some(name) => name,
-            .None => "",
+        let PartHeaders { name, filename, content_type } = move headers
+        let value: FormValue = match move filename {
+            .Some(filename) => {
+                let part_type = match move content_type {
+                    .Some(value) => value,
+                    .None => "text/plain",
+                }
+                .File(generated_file(body.to_vec(), filename, part_type))
+            },
+            .None => .Text(std.text.from_utf8_lossy(body)),
         }
-        if has_filename {
-            let part_type = match move headers.content_type {
-                .Some(value) => value,
-                .None => "text/plain",
-            }
-            form.append_entry(part_name, .File(generated_file(body.to_vec(), filename, part_type)))
-        } else {
-            form.append_text(part_name, std.text.from_utf8_lossy(body))
-        }
+        form.entries.push(FormEntry { name: move name, value: move value })
         pos = body_end + 2
     }
     form
