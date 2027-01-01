@@ -151,6 +151,19 @@ test "credentials and IPv6 components preserve standard serialization" {
     assert url.hash() == "#top"
 }
 
+test "large queries keep their spelling until the live list changes" {
+    for n in [4089u64, 4090, 4091, 65536] {
+        let value = std.text.repeat("x", n)
+        let input = "https://example.test/a?v=${value}%2f+#end"
+        let url = URL.new(input)?
+        assert url.href() == input
+        assert url.search() == "?v=${value}%2f+"
+        assert url.params.get("v") == .Some("${value}/ ")
+        url.params.append("b", "c")
+        assert url.href() == "https://example.test/a?v=${value}%2F+&b=c#end"
+    }
+}
+
 test "bare delimiters keep canonical text while search and hash stay empty" {
     let bare = URL.new("https://example.org/path?#")?
     assert bare.href() == "https://example.org/path?#"

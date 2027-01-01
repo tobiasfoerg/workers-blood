@@ -161,3 +161,28 @@ test "settled captures survive scope end and escaped live links cannot follow re
     assert linked.reason() == .Some("AbortError")
     assert settled.reason() == .Some("preserve this reason")
 }
+
+test "throw_if_aborted preserves the first long reason across linked sources" {
+    let scope = AbortScope.new()
+    defer scope.close()
+    let later = scope.controller()
+    defer later.close()
+    let earlier = scope.controller()
+    defer earlier.close()
+    let combined = AbortSignal.any([later.signal.clone(), earlier.signal.clone()])
+
+    let reason = std.text.repeat("first", 1024)
+    let immediate = AbortSignal.abort(reason)
+    earlier.abort(reason)
+    later.abort(std.text.repeat("second", 1024))
+
+    assert !immediate.timed_out()
+    assert !earlier.signal.timed_out()
+    assert !combined.timed_out()
+    let .Err(error) = try combined.throw_if_aborted() else {
+        assert false
+        return
+    }
+    assert error.reason == reason
+    assert combined.reason() == .Some(reason.clone())
+}
