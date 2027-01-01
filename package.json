@@ -16,7 +16,6 @@
   "devDependencies": {
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
-    "@hona/strobe": "0.44.1",
     "vite-plus": "1.12.0"
   }
 }

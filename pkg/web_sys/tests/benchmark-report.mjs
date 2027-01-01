@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { affected } from "../../../bench/ci/scope.mjs"
+import { affected, smoke, smokePairs } from "../../../bench/ci/scope.mjs"
+import { paired, summarize } from "../../../bench/paired.mjs"
 import { decode, report, table } from "../../../bench/ci/report.mjs"
 
 const json = "pkg/web_sys/src/json_response.blood"
@@ -43,7 +44,7 @@ test("git plan includes earlier changes, renames, deletions and rejects symlinks
       cwd, env: { ...process.env, BENCH_BASE: base, BENCH_HEAD: head, GITHUB_OUTPUT: output },
     })
     if (head === link) assert.equal(JSON.parse(readFileSync(join(cwd, "benchmark.json"))).status, "unsupported")
-    else assert.equal(readFileSync(output, "utf8"), "cases=json-c1,json-c8\n")
+    else assert.equal(readFileSync(output, "utf8"), "cases=json-c1,json-c8\npairs=8\n")
   }
 })
 
@@ -71,10 +72,78 @@ const run = {
   head_repository: repo, head_branch: "topic", head_sha: pull.head.sha, pull_requests: [pull],
 }
 const identity = { base: pull.base.sha, head: pull.head.sha, pr: 7, run: 42, attempt: 1 }
+const metrics = (rps, correct = 72) => ({ rps, correct, errors: 0, p50_ms: 1, p95_ms: 2 })
 const data = {
-  ...identity, status: "ok", aligned: false,
-  rows: selected.map(id => ({ id, base: 100, head: 101, estimate: 0.01, lo: -0.02, hi: 0.04, n: 8, decided: false })),
+  ...identity, status: "ok", engine: "node", aligned: false,
+  rows: selected.map((id, i) => ({
+    id, pairs: Array.from({ length: 8 }, () => ({
+      base: metrics(100, i ? 128 : 72), head: metrics(101, i ? 128 : 72),
+    })),
+  })),
 }
+
+test("smoke keeps each affected route and both JSON cases, without widening scope", () => {
+  const kv = "worker/src/kv.blood"
+  assert.deepEqual(smoke(affected(["README.md"])), [])
+  assert.deepEqual(smoke(affected([json])), selected)
+  assert.deepEqual(smoke(affected([kv])), ["get-64-c1", "use-131072-c8", "chain-2097152-c8"])
+  assert.deepEqual(smoke(affected([json, kv])), ["json-c1", "get-64-c1", "json-c8", "use-131072-c8", "chain-2097152-c8"])
+  assert.deepEqual(smoke(affected(["workspace.blood"])), [
+    "http-c1", "json-c1", "get-64-c1", "json-c8", "stream-c8", "use-131072-c8", "chain-2097152-c8",
+  ])
+})
+
+test("alternate sides and summarize paired changes, not the ratio of medians", async () => {
+  const base = { name: "base", port: 1 }
+  const head = { name: "blood", port: 2 }
+  const ports = []
+  const rates = [100, 50, 400, 200]
+  const row = await paired(selected[0], base, head, 2, async port => {
+    ports.push(port)
+    return metrics(rates.shift())
+  })
+  assert.deepEqual(ports, [1, 2, 2, 1])
+  assert.deepEqual(summarize(row, selected[0], 2), {
+    base: 150, head: 225, estimate: 0.25, lo: -0.5, hi: 1, n: 2,
+  })
+  let calls = 0
+  await assert.rejects(paired(selected[0], base, head, smokePairs, async () => {
+    calls++
+    throw new Error("bad response")
+  }), /bad response/)
+  assert.equal(calls, 1)
+})
+
+test("collect accepts only the planned, complete comparison and verifies the summary", t => {
+  const cwd = scratch(t)
+  const dir = join(cwd, "bench/out/pr-test")
+  mkdirSync(dir, { recursive: true })
+  const { head, run, attempt, pr } = identity
+  execFileSync("git", ["init", "-q"], { cwd })
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+    "commit", "-qm", "base", "--allow-empty"], { cwd })
+  const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim()
+  const pins = { aligned: false }
+  writeFileSync(join(dir, "versions.json"), JSON.stringify({
+    baseCommit: base, head, engine: "node", mode: "pr", pairs: smokePairs, selected,
+    blood: { pins }, base: { pins },
+  }))
+  const collect = rows => {
+    writeFileSync(join(dir, "summary.jsonl"), rows.map(r => JSON.stringify(r)).join("\n"))
+    execFileSync(process.execPath, [resolve("bench/ci/measure.mjs"), "collect"], {
+      cwd, stdio: "pipe", env: { PATH: process.env.PATH, BENCH_BASE: base, BENCH_HEAD: head, BENCH_CASES: selected.join(","),
+        GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, PR: pr },
+    })
+  }
+  const rows = data.rows.map(row => ({
+    ...row, base: "base", head: "blood", summary: summarize(row, row.id, smokePairs),
+  }))
+  collect(rows)
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, "benchmark.json"))), { ...data, base })
+  assert.throws(() => collect(rows.slice(1)))
+  assert.throws(() => collect(rows.slice(0, 1)))
+  assert.throws(() => collect([{ ...rows[0], summary: {} }, rows[1]]))
+})
 const bot = { id: 23, user: { id: 41898282, login: "github-actions[bot]" }, body: "<!-- workers-blood:pr-benchmarks -->" }
 
 async function simulate({ changes, live = pull, final = live, comments = [bot], docs, artifact = data } = {}) {
@@ -98,7 +167,9 @@ async function simulate({ changes, live = pull, final = live, comments = [bot], 
 test("pagination, rename source, create/update, remove duplicate bot comments", async () => {
   const [created] = await simulate({ comments: [] })
   assert.equal(created.method, "POST")
-  assert.match(created.body, /json-c1 .*100\.0 .*101\.0 .*\+1\.00% .*Inconclusive/)
+  assert.match(created.body, /json-c1 .*100\.0 .*101\.0 .*\+1\.00% .*\+1\.00% … \+1\.00% \| 8/)
+  assert.match(created.body, /Observed range/)
+  assert.doesNotMatch(created.body, /Higher|Lower|Signal/)
   assert.match(created.body, /runs\/42\/attempts\/1/)
   assert(created.body.includes(`Main \`${identity.base}\` → PR \`${identity.head}\``))
   assert(created.body.includes("https://github.com/owner/repo/actions/runs/42/attempts/1"))
@@ -127,6 +198,8 @@ test("replace stale successes; stay silent on unrelated new PRs", async () => {
     [{ live: { ...pull, base: { ...pull.base, sha: "d".repeat(40) } } }, /advanced/],
     [{ artifact: { ...data, status: "unsupported" } }, /Unsupported/],
     [{ artifact: { ...data, run: 43 } }, /Unavailable/],
+    [{ artifact: { ...data, engine: undefined } }, /Unavailable/],
+    [{ artifact: { ...data, rows: [...data.rows, ...data.rows] } }, /Unavailable/],
   ]) {
     const [write] = await simulate(options)
     assert.equal(write.method, "PATCH")
@@ -144,10 +217,21 @@ test("explain pin alignment only when needed, without naming a compiler version"
   assert.equal(aligned.replace(`${note}\n`, ""), unchanged)
 })
 
-test("render only validated numeric fields; cap compressed and expanded bytes", t => {
-  for (const change of [{ id: "@everyone" }, { head: Infinity }, { estimate: "0" }, { n: 99 }]) {
+test("reject missing pairs, unexpected cases and invalid measurements", () => {
+  const pairs = data.rows[0].pairs
+  for (const change of [{ id: "@everyone" }, { pairs: pairs.slice(1) }, { pairs: [...pairs, pairs[0]] }]) {
     assert.throws(() => table({ ...data, rows: [{ ...data.rows[0], ...change }, data.rows[1]] }, identity, selected))
   }
+  for (const change of [{ rps: "0" }, { rps: Infinity }, { rps: 0 }, { correct: 1 }, { errors: 1 }, { p95_ms: 0 }]) {
+    for (const side of ["base", "head"]) {
+      const bad = structuredClone(data)
+      Object.assign(bad.rows[0].pairs[7][side], change)
+      assert.throws(() => table(bad, identity, selected))
+    }
+  }
+})
+
+test("cap compressed and expanded bytes", t => {
   assert.throws(() => decode(Buffer.alloc(65537)))
   const cwd = scratch(t)
   const zip = input => {

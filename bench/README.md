@@ -4,27 +4,27 @@ Run from the repository root on a quiet machine with stable power. Stop other bu
 
 ## Setup
 
-- Follow the [root setup](../README.md#run-locally), including `pnpm install --frozen-lockfile`. Use a Unix host with Bash, Git, tar, Node (tested with 26.15), Clang, `wasm-ld` and the workspace's Blood toolchain. The runner uses the KV example's pinned Wrangler and the root dev dependency [Strobe 0.44.1](https://github.com/anomalyco/strobe/blob/v0.44.1/SPEC.md). Keep optional platform packages enabled.
+- Follow the [root setup](../README.md#run-locally), including `pnpm install --frozen-lockfile`. Use a Unix host with Bash, Git, tar, Node 24, Clang, `wasm-ld` and the workspace's Blood toolchain. Node runs the comparisons against the KV example's pinned Wrangler. Keep optional platform packages enabled.
 - For the three-way and check commands, install stable Rust with Cargo and `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`). Provide `worker-build` **0.10.0** on PATH or set `WORKER_BUILD` to its absolute path. For example, `cargo install worker-build --version 0.10.0 --locked --root "$HOME/.local"` installs into `$HOME/.local/bin`. The [Rust build](rust/build.sh) checks the version and target, then uses the locked release build. Tested with Rust 1.100.1, wasm-bindgen CLI 0.2.131 and Binaryen 134.a. Set `WASM_BINDGEN_BIN` and `WASM_OPT_BIN` to those executables for repeatability. Without overrides, worker-build may download tools. Populate the Cargo cache before using `CARGO_NET_OFFLINE=true`. An absolute `CARGO_TARGET_DIR` enables reuse between runs.
 - Allow six consecutive free loopback ports starting at `BENCH_PORT` (default 19700), disk for disposable builds, and `ps` and `lsof` for optional RSS. No Cloudflare account, deployment or remote namespace is used.
 
 ## Commands
 
 ```sh
-pnpm bench:check
-pnpm bench
-BENCH_BASE=HEAD pnpm bench:pr
+pnpm exec vp run bench:check
+pnpm exec vp run bench
+BENCH_BASE=HEAD pnpm exec vp run bench:pr
 
 # Short wiring checks. Two pairs cannot establish a speedup.
-BENCH_CASES=get-2097152-c8,stream-c8 BENCH_PAIRS=2 pnpm bench
-BENCH_BASE=origin/main BENCH_CASES=http-c1,json-c8 BENCH_PAIRS=2 pnpm bench:pr
+BENCH_CASES=get-2097152-c8,stream-c8 BENCH_PAIRS=2 pnpm exec vp run bench
+BENCH_BASE=origin/main BENCH_CASES=http-c1,json-c8 BENCH_PAIRS=2 pnpm exec vp run bench:pr
 ```
 
-`bench:check` builds all three fixtures, checks responses across all workloads and runs Strobe `--check` on both comparisons (default `get-64-c8`). No speed thresholds. Missing tools, failed builds and mismatches fail the run.
+`bench:check` builds all three fixtures, checks responses across all workloads and exercises both comparisons (default `get-64-c8`). Missing tools, failed builds and response mismatches fail the run. There is no speed threshold.
 
 Run `node pkg/web_sys/tests/kv-binary.mjs` for single-key KV boundary, cancellation, fallback and recovery checks with simulated reader faults and the generated Blood adapter. This test needs no Rust build.
 
-`bench` compares each of [workers-rs](rust/src/lib.rs) and [plain TypeScript](typescript/worker.ts) as base against Blood as head. Their order reverses between cases. Each pairwise comparison has its own Blood samples. Strobe alternates sides and handles warmup and discarded blocks. The default is eight pairs per comparison and all 24 cases. `BENCH_CASES` selects comma-separated IDs; `BENCH_PAIRS` sets the pair count.
+`bench` compares each of [workers-rs](rust/src/lib.rs) and [plain TypeScript](typescript/worker.ts) as base against Blood as head. Their order reverses between cases. Each comparison has its own Blood samples. The runner alternates which side goes first in each pair. The default is eight pairs per comparison and all 24 cases. `BENCH_CASES` selects comma-separated IDs; `BENCH_PAIRS` sets the pair count.
 
 `bench:pr` compares a trusted local Git revision (default `origin/main`, no fetch) against the current SDK files, including uncommitted changes and non-ignored new sources. Both sides use **the current checkout's Blood compiler** and the same [Blood fixture](../pkg/web_sys/bench/main.blood). Each side builds its own SDK and builder and generates its STORE binding. The base must support that compiler, fixture and builder options. No Rust tools, Git checkout changes, PR or publication required.
 
@@ -48,9 +48,13 @@ The read-only job checks out the event's base and sets `BENCH_HEAD` so `vp run b
 archives both exact SDK commits. Driver, fixture, dependencies and compiler come from
 the base, including when a PR edits the benchmark. The full merge-base diff counts both
 sides of renames and deleted paths. A later docs commit keeps earlier SDK edits in scope.
-[Selection](ci/scope.mjs) covers both concurrency levels: JSON response changes select
-JSON, KV implementation changes select get/use/chain at all sizes, and shared or unknown
-paths within the archived SDK select all 24 cases. Only `workspace.blood`, `worker/`,
+[Selection](ci/scope.mjs) times a representative subset after checking all routes
+and limits on both revisions. JSON-only changes exercise `json-c1` and `json-c8`.
+KV changes exercise `get-64-c1`, `use-131072-c8` and `chain-2097152-c8`.
+Changes to both groups run all five cases. Shared SDK changes run those
+five plus `http-c1` and `stream-c8`.
+Run `pnpm exec vp run bench:pr` locally for all 24 cases.
+Only `workspace.blood`, `worker/`,
 `worker_build/` and `pkg/{router,web_sys}/` can trigger timing. Markdown, portable
 tests/fixtures and the base-only `pkg/web_sys/bench/` fixture are excluded. Example,
 workflow, JS dependency and driver edits alone skip installation and timing because
@@ -61,6 +65,13 @@ setup-node and upload-artifact actions. The job downloads checksum-verified Linu
 Blood 0.0.28, installs Clang/LLD and uses Node 24, pnpm 10.34.7 and the frozen lockfile.
 Update the archive and checksum with the workspace pin. No Cloudflare credentials,
 repository secrets, shared caches or self-hosted runners are needed.
+
+CI alternates the order of the two revisions over eight pairs per case. It
+logs progress and fails on a bad response or timeout. HTTP requests have a
+15-second inactivity limit and each hosted case has a 90-second limit.
+Set `BENCH_CASE_TIMEOUT_MS=90000` to apply the same case limit locally.
+The comparison has 10 minutes plus 15 seconds for forced termination.
+The job limit is 15 minutes.
 
 The [reporter](../.github/workflows/benchmark-report.yml) runs from the default branch
 on `workflow_run` completion. It requires `actions: read`, `contents: read` and
@@ -113,8 +124,10 @@ The runner builds the checkout's actual typed Step adapter with tracing off and 
 
 ## Reading results
 
-The [client](client.mjs) warms the selected case with 16 requests (eight for check), then measures one [HTTP batch](workload.mjs) with persistent connections. The timer includes full status, Content-Type and byte checks. It excludes builds, server and client startup, payload generation, warmup and reporting. A failed request aborts the sample. `metric.rps` is correct responses per second (higher is better); `metric.p50_ms` and `metric.p95_ms` are nearest-rank latencies within a batch. `metric.correct` and `metric.errors` track validation. Ignore command CPU and launch time for Worker comparisons.
+The [Node client](workload.mjs) warms the selected case with 16 requests (eight for check), then measures one HTTP batch with persistent connections. The timer includes full status, Content-Type and byte checks. It excludes builds, server startup, payload generation, warmup and reporting. A failed request aborts the sample. `rps` is correct responses per second; `p50_ms` and `p95_ms` are nearest-rank latencies within a batch. `correct` and `errors` track validation.
 
-Each run prints its ignored `bench/out/` directory. Keep `versions.json` (commits, working status, tools, seed and build hashes), logs, per-comparison Strobe JSON, raw client JSONL (including warmups and retries) and `summary.jsonl` for timed runs. Use Strobe's kept pairs, interval and verdict before claiming a change. Save the working diff separately to reproduce uncommitted inputs.
+For each pair the relative change is `head.rps / base.rps - 1`. The median summarizes those changes. The observed range spans the smallest and largest paired changes. It gives no confidence level or statistical verdict. Repeat measurements on a quiet machine before drawing conclusions.
+
+Each run prints its ignored `bench/out/` directory. Keep `versions.json` (commits, working status, tools, seed and build hashes) and server logs. Timed runs write each comparison to `summary.jsonl` with all sample pairs and the summary. Each side's rate is its own median; the ratio of those medians can differ from the median paired change. No pairs are discarded or retried. Save the working diff separately to reproduce uncommitted inputs.
 
 After timing, `rss-kib.jsonl` records a separate 2 MiB c8 GET burst on each warmed server. The runner selects the workerd in the launch group holding that server's KV SQLite file, or records RSS as unavailable. Values are process RSS in KiB before the burst, sampled peak (~20 ms polling) and after two seconds. Prior workloads, garbage collection and the emulator affect these values. Short peaks may be missed.

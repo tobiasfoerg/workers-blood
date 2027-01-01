@@ -92,11 +92,15 @@ export async function verify({ name, port }) {
   }
 }
 
+export function sampleCount(test) {
+  return test.size === 2097152 ? (test.clients === 8 ? 48 : 32) : test.clients * 8 + 64
+}
+
 export async function sample(port, id, quick = false) {
   const test = cases.get(id)
   assert(test, `unknown case ${id}`)
   const items = inputs(test)
-  const count = quick ? 8 : test.size === 2097152 ? (test.clients === 8 ? 48 : 32) : test.clients * 8 + 64
+  const count = quick ? 8 : sampleCount(test)
   const run = async (n) => {
     const times = []
     await Promise.all(Array.from({ length: test.clients }, async (_, lane) => {

@@ -1,5 +1,15 @@
 import { cases } from "../workload.mjs"
 
+export const smokePairs = 8
+const representatives = new Set([
+  "http-c1", "json-c1", "get-64-c1",
+  "json-c8", "stream-c8", "use-131072-c8", "chain-2097152-c8",
+])
+
+export function smoke(affectedCases) {
+  return affectedCases.filter(id => representatives.has(id))
+}
+
 export function affected(paths) {
   const routes = new Set()
   for (const path of paths) {
