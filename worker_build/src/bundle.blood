@@ -224,7 +224,7 @@ priv fn leb(mut reader: std.bytes.Reader) -> Option<u64> {
     .None
 }
 
-priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>, durable: bool) -> bool {
+priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>, durable: bool, alarm: bool) -> bool {
     let reader = std.bytes.Reader.new(bytes)
     if reader.u32_le() != .Some(0x6d736100) || reader.u32_le() != .Some(1) { return false }
     let seen = false
@@ -263,6 +263,8 @@ priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>, durable: boo
         if durable {
             allowed.push("blood_object_id")
             allowed.push("blood_object_save")
+            allowed.push("blood_object_storage")
+            if alarm { allowed.push("blood_object_alarm") }
         }
         if traced {
             for name in ["blood_log_record", "blood_span_start", "blood_span_end"] {
@@ -341,6 +343,7 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @body" { emit = body }
         else if line == "// @http" { emit = http }
         else if line == "// @durable" { emit = enabled.contains("durable") }
+        else if line == "// @alarm" { emit = enabled.contains("alarm") }
         else if line == "// @events" { emit = events }
         else if line == "// @producers" { emit = producers }
         else if line == "// @consumer" { emit = enabled.contains("queue") }
@@ -440,13 +443,15 @@ Workspace {
     let selected = if m.valid { m } else { implicit }
     let class_name = durable_class(selected)
     let durable = !class_name.is_empty()
+    let alarm = hooks.contains("$app.${fetch}_object_alarm")
     if durable {
         if !http || !has_resume || !hooks.contains("$app.${fetch}_object") || !hooks.contains("$app.${fetch}_object_init") {
             std.sys.Stdio.eprintln("A local Durable Object requires $fetch, ${fetch}_resume, ${fetch}_object_init and ${fetch}_object")
             return 1
         }
         enabled.push("durable")
-    } else if hooks.contains("$app.${fetch}_object") || hooks.contains("$app.${fetch}_object_init") {
+        if alarm { enabled.push("alarm") }
+    } else if alarm || hooks.contains("$app.${fetch}_object") || hooks.contains("$app.${fetch}_object_init") {
         std.sys.Stdio.eprintln("Object callbacks require a local durable_objects binding")
         return 1
     }
@@ -462,6 +467,13 @@ Workspace {
     let imports = ""
     let handoff = ""
     let methods = ""
+    let object_storage = ""
+    if durable {
+        object_storage = std.sys.Fs.read_text("$tools/object_storage.blood.in") catch {
+            std.Malformed { .. } => fail std.sys.io(.Invalid, "object_storage.blood.in"),
+            _ => ?,
+        }
+    }
     if has_resume {
         for name in ["open", "match", "put", "delete"] {
             ports.push("blood_cache_$name")
@@ -493,7 +505,8 @@ Workspace {
     let port_provider = if imports.is_empty() { "" } else { "NativePort, " }
     let symbols = ""
     for port in ports { symbols.push(", \"$port\"") }
-    if durable { symbols.push(", \"blood_object_id\", \"blood_object_save\", \"worker_object\"") }
+    if durable { symbols.push(", \"blood_object_id\", \"blood_object_save\", \"worker_object\", \"blood_object_storage\"") }
+    if alarm { symbols.push(", \"blood_object_alarm\", \"worker_alarm\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
     if !http && (has_body || streaming || select_body || auto_pull) {
         std.sys.Stdio.eprintln("HTTP body and stream callbacks require a Fetch handler")
@@ -737,6 +750,7 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     let lifecycle = if email { "Lifecycle, RuntimeDelivery, EmailHost, RuntimeEmail, RuntimeContext" }
         else if events { "Lifecycle, RuntimeDelivery, RuntimeContext" } else { "Lifecycle, RuntimeContext" }
     entry = entry.replace("ABORT_LAYER", abort).replace("CONSOLE_LAYER", subscriber)
+        .replace("OBJECT_STORAGE_PROVIDER", ", ObjectStorageHost, RuntimeObjectStorage")
         .replace("OBJECT_CALLBACK", "$app.${fetch}_object")
         .replace("RuntimeEnv, TimerHost", if durable { "RuntimeEnv, ObjectHost, RuntimeObjects, TimerHost" } else { "RuntimeEnv, TimerHost" })
         .replace("Lifecycle, RuntimeContext", lifecycle)
@@ -744,10 +758,11 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         .replace("STORAGE_EFFECT", if resources { ", Storage" } else { "" })
         .replace("STORAGE_NEEDS", if resources { "needs { Storage }" } else { "" })
         .replace("LOG_PROVIDER", "$provider, TimeHost, RuntimeClock")
+    entry.push("\n$object_storage")
     std.sys.write_text("$stage/entry/entry.blood", entry.replace("APP.", "$app.").replace("Fetch_for_HANDLER", "Fetch_for_$fetch"))?
     let code = compile(stage, "$stage/worker.wasm")?
     if code != 0 { return code }
-    if !allowed_imports(std.sys.Fs.read("$stage/worker.wasm")?, traced, ports, durable) {
+    if !allowed_imports(std.sys.Fs.read("$stage/worker.wasm")?, traced, ports, durable, alarm) {
         std.sys.Stdio.eprintln("Invalid Wasm or unexpected Worker host import")
         return 1
     }

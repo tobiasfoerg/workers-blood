@@ -103,7 +103,10 @@ instance retains its state, as at most 64 KiB of owned JSON. The handler
 reads the previous snapshot after body buffering and replaces it on a
 successful turn, including ordinary HTTP error replies. A trap or invalid
 reply discards the pending update. Eviction releases the snapshot without
-a final callback. Persistent storage requires separate support.
+a final callback. For [persistent state and alarms](../examples/objects/STORAGE.md),
+use a SQLite-backed class. The optional `fetch_object_alarm(env, ctx, id, mut state)`
+hook returns `true` to acknowledge or `false` to request retry. Its presence
+enables the alarm service and the generated class's `alarm()` method.
 
 For punctuation, keywords or collisions, map the original name to a
 stable method in `bindings.aliases.jsonc` beside the Wrangler config,

@@ -104,11 +104,396 @@ function createRuntime() {
           return kind === 2 ? -2 : -3
         }
       },
+      blood_object_storage(id, requestPtr, requestLength, outPtr, outCapacity) {
+        const scope = invocations.get(id)
+        if (!scope?.objectTurn || !scope.ctx?.storage) return -1
+        const capacity = outCapacity >>> 0
+        if (requestLength > 4194304) return -3
+        let requestText
+        try {
+          requestText = exactDecoder.decode(
+            new Uint8Array(wasm.memory.buffer, requestPtr >>> 0, requestLength >>> 0),
+          )
+        } catch {
+          return -2
+        }
+        const responseLimit = 4194304
+        const failReply = (name, message) => ({
+          ok: false,
+          error_name: name,
+          error_message: message ?? "",
+        })
+        const invalid = () => {
+          const error = new Error("Invalid object storage request")
+          error.name = "ObjectStorageInvalid"
+          return error
+        }
+        const unavailable = () => {
+          const error = new Error("Object storage unavailable")
+          error.name = "ObjectStorageUnavailable"
+          return error
+        }
+        const limited = () => {
+          const error = new Error("Object storage limit exceeded")
+          error.name = "ObjectStorageLimitExceeded"
+          return error
+        }
+        const unsafe = {}
+        // Local, upper-bound accounting for JSON bytes. It runs before rows or
+        // blobs are materialized so a large result cannot exhaust JS memory.
+        const newBudget = (remaining) => ({
+          bytes: 0,
+          rows: 0,
+          limit: remaining ?? responseLimit - 65536,
+        })
+        const charge = (budget, bytes) => {
+          if (bytes < 0 || budget.bytes + bytes > budget.limit) throw limited()
+          budget.bytes += bytes
+        }
+        const jsonStringBytes = (value) => {
+          let bytes = 2
+          for (let i = 0; i < value.length; i++) {
+            const code = value.charCodeAt(i)
+            if (code === 34 || code === 92) bytes += 2
+            else if (code < 32) bytes += 6
+            else if (code < 128) bytes += 1
+            else if (code < 2048) bytes += 2
+            else if (code >= 0xd800 && code <= 0xdbff) {
+              const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+              if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4
+                i++
+              } else {
+                bytes += 6
+              }
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+              bytes += 6
+            } else {
+              bytes += 3
+            }
+          }
+          return bytes
+        }
+        const encodeValue = (value, budget) => {
+          if (value === null || value === undefined) {
+            charge(budget, 4)
+            return null
+          }
+          if (typeof value === "boolean") {
+            charge(budget, 5)
+            return value
+          }
+          if (typeof value === "string") {
+            charge(budget, jsonStringBytes(value))
+            return value
+          }
+          if (typeof value === "number") {
+            if (
+              !Number.isFinite(value) ||
+              (Number.isInteger(value) && !Number.isSafeInteger(value))
+            )
+              throw unsafe
+            charge(budget, 32)
+            return value
+          }
+          if (typeof value === "bigint") {
+            if (value < -9007199254740991n || value > 9007199254740991n) throw unsafe
+            charge(budget, 32)
+            return Number(value)
+          }
+          if (value instanceof ArrayBuffer) {
+            const length = value.byteLength
+            charge(budget, length * 4 + 2)
+            return Array.from(new Uint8Array(value))
+          }
+          if (ArrayBuffer.isView(value)) {
+            const length = value.byteLength
+            charge(budget, length * 4 + 2)
+            return Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+          }
+          if (Array.isArray(value)) {
+            charge(budget, 2 + value.length)
+            return value.map((item) => encodeValue(item, budget))
+          }
+          if (typeof value === "object") {
+            const keys = Object.keys(value)
+            charge(budget, 2 + keys.length)
+            const out = Object.create(null)
+            for (const key of keys) {
+              charge(budget, jsonStringBytes(key) + 2)
+              out[key] = encodeValue(value[key], budget)
+            }
+            return out
+          }
+          throw unsafe
+        }
+        const decodeValue = (value) => {
+          if (value === null) return null
+          if (typeof value === "boolean" || typeof value === "string") return value
+          if (typeof value === "number") {
+            if (!Number.isFinite(value)) throw invalid()
+            return value
+          }
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              if (!Number.isInteger(item) || item < 0 || item > 255) throw invalid()
+            }
+            return Uint8Array.from(value)
+          }
+          throw invalid()
+        }
+        const sqlStore = (storage) => {
+          const sql = storage.sql
+          if (!sql || typeof sql.exec !== "function") throw unavailable()
+          return sql
+        }
+        const kvStore = (storage) => {
+          const kv = storage.kv
+          if (
+            !kv ||
+            typeof kv.get !== "function" ||
+            typeof kv.put !== "function" ||
+            typeof kv.delete !== "function" ||
+            typeof kv.list !== "function"
+          )
+            throw unavailable()
+          return kv
+        }
+        const count = (value) => {
+          if (value === undefined || value === null) return 0
+          if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw unsafe
+          return value
+        }
+        const runSql = (storage, op, budget) => {
+          const sql = sqlStore(storage)
+          if (typeof op.sql !== "string") throw invalid()
+          const params = Array.isArray(op.params) ? op.params.map(decodeValue) : []
+          const cursor = sql.exec(op.sql, ...params)
+          const columns =
+            cursor && Array.isArray(cursor.columnNames) ? cursor.columnNames.map(String) : []
+          charge(budget, 160)
+          charge(budget, 2 + columns.length)
+          for (const name of columns) charge(budget, jsonStringBytes(name) + 1)
+          const rows = []
+          if (cursor && typeof cursor.raw === "function") {
+            const raw = cursor.raw()
+            for (;;) {
+              const step = raw.next()
+              if (step.done) break
+              budget.rows += 1
+              if (budget.rows > 10000) throw limited()
+              const cells = step.value
+              const row = Object.create(null)
+              charge(budget, 2 + columns.length)
+              for (let i = 0; i < columns.length; i++) {
+                charge(budget, jsonStringBytes(columns[i]) + 2)
+                row[columns[i]] = encodeValue(cells[i], budget)
+              }
+              rows.push(row)
+            }
+          } else if (cursor && typeof cursor.toArray === "function") {
+            for (const item of cursor.toArray()) {
+              budget.rows += 1
+              if (budget.rows > 10000) throw limited()
+              const keys = item && typeof item === "object" ? Object.keys(item) : []
+              const row = Object.create(null)
+              charge(budget, 2 + keys.length)
+              for (const key of keys) {
+                charge(budget, jsonStringBytes(key) + 2)
+                row[key] = encodeValue(item[key], budget)
+              }
+              rows.push(row)
+            }
+          }
+          const rowsRead =
+            cursor && typeof cursor.rowsRead === "function" ? cursor.rowsRead() : cursor?.rowsRead
+          const rowsWritten =
+            cursor && typeof cursor.rowsWritten === "function"
+              ? cursor.rowsWritten()
+              : cursor?.rowsWritten
+          return { rows, columns, rows_read: count(rowsRead), rows_written: count(rowsWritten) }
+        }
+        const runKvList = (storage, request, budget) => {
+          const kv = kvStore(storage)
+          const raw = request.options && typeof request.options === "object" ? request.options : {}
+          const options = {}
+          if (typeof raw.prefix === "string") options.prefix = raw.prefix
+          if (typeof raw.start === "string") options.start = raw.start
+          if (typeof raw.startAfter === "string") options.startAfter = raw.startAfter
+          if (typeof raw.end === "string") options.end = raw.end
+          if (typeof raw.reverse === "boolean") options.reverse = raw.reverse
+          if (typeof raw.limit === "number" && Number.isSafeInteger(raw.limit))
+            options.limit = raw.limit
+          if (options.start !== undefined && options.startAfter !== undefined) throw invalid()
+          const list = kv.list(options)
+          const iterator = list && typeof list.next === "function" ? list : list[Symbol.iterator]()
+          const entries = []
+          charge(budget, 64)
+          for (;;) {
+            const step = iterator.next()
+            if (step.done) break
+            const pair = step.value
+            let key
+            let value
+            if (Array.isArray(pair)) {
+              key = pair[0]
+              value = pair[1]
+            } else if (pair && typeof pair === "object") {
+              key = pair.key
+              value = pair.value
+            } else {
+              throw invalid()
+            }
+            if (typeof key !== "string") throw invalid()
+            budget.rows += 1
+            if (budget.rows > 10000) throw limited()
+            charge(budget, jsonStringBytes(key) + 18)
+            entries.push({ key, value: encodeValue(value, budget) })
+          }
+          return { ok: true, entries }
+        }
+        const runCommit = (storage, request, budget) => {
+          if (typeof storage.transactionSync !== "function") throw unavailable()
+          const ops = request.batch
+          if (!Array.isArray(ops)) throw invalid()
+          if (ops.length > 1000) throw limited()
+          const results = []
+          charge(budget, 64)
+          storage.transactionSync(() => {
+            for (const op of ops) {
+              if (!op || typeof op !== "object") throw invalid()
+              charge(budget, 32)
+              if (op.op === "sql") {
+                results.push(runSql(storage, op, budget))
+              } else if (op.op === "kv_put") {
+                const kv = kvStore(storage)
+                if (typeof op.key !== "string") throw invalid()
+                kv.put(op.key, decodeValue(op.value))
+              } else if (op.op === "kv_delete") {
+                const kv = kvStore(storage)
+                if (typeof op.key !== "string") throw invalid()
+                kv.delete(op.key)
+              } else {
+                throw invalid()
+              }
+            }
+          })
+          return { ok: true, results }
+        }
+        let bytes
+        const cached = scope.objectStoragePending
+        if (cached && cached.request === requestText) {
+          bytes = cached.bytes
+        } else {
+          scope.objectStoragePending = undefined
+          let request
+          try {
+            request = JSON.parse(requestText)
+          } catch {
+            return -2
+          }
+          let response
+          const budget = newBudget()
+          try {
+            if (!request || typeof request !== "object" || typeof request.op !== "string")
+              throw invalid()
+            charge(budget, 512)
+            switch (request.op) {
+              case "sql": {
+                const result = runSql(scope.ctx.storage, request, budget)
+                response = {
+                  ok: true,
+                  rows: result.rows,
+                  columns: result.columns,
+                  rows_read: result.rows_read,
+                  rows_written: result.rows_written,
+                }
+                break
+              }
+              case "kv_get": {
+                const kv = kvStore(scope.ctx.storage)
+                if (typeof request.key !== "string") throw invalid()
+                const value = kv.get(request.key)
+                charge(budget, 64)
+                if (value === undefined) response = { ok: true, present: false }
+                else response = { ok: true, present: true, value: encodeValue(value, budget) }
+                break
+              }
+              case "kv_put": {
+                const kv = kvStore(scope.ctx.storage)
+                if (typeof request.key !== "string") throw invalid()
+                kv.put(request.key, decodeValue(request.value))
+                response = { ok: true }
+                break
+              }
+              case "kv_delete": {
+                const kv = kvStore(scope.ctx.storage)
+                if (typeof request.key !== "string") throw invalid()
+                response = { ok: true, deleted: !!kv.delete(request.key) }
+                break
+              }
+              case "kv_list":
+                response = runKvList(scope.ctx.storage, request, budget)
+                break
+              case "commit":
+                response = runCommit(scope.ctx.storage, request, budget)
+                break
+              default:
+                throw invalid()
+            }
+          } catch (error) {
+            if (error === unsafe) {
+              response = failReply("ObjectStorageLimitExceeded", "")
+            } else {
+              const name = typeof error?.name === "string" ? error.name : ""
+              const message = String(error?.message ?? "")
+              response = failReply(name, message.length > 4096 ? message.slice(0, 4096) : message)
+            }
+          }
+          let text
+          try {
+            text = JSON.stringify(response)
+          } catch {
+            text = '{"ok":false,"error_name":"ObjectStorageLimitExceeded","error_message":""}'
+          }
+          bytes = encoder.encode(text)
+          if (bytes.length > responseLimit) {
+            bytes = encoder.encode(
+              '{"ok":false,"error_name":"ObjectStorageLimitExceeded","error_message":""}',
+            )
+          }
+        }
+        if (bytes.length > capacity) {
+          scope.objectStoragePending = { request: requestText, bytes }
+          return -bytes.length - 16
+        }
+        if (scope.objectStoragePending) scope.objectStoragePending = undefined
+        new Uint8Array(wasm.memory.buffer, outPtr >>> 0, bytes.length).set(bytes)
+        return bytes.length
+      },
+
       blood_object_save(id, ptr, size) {
         const scope = invocations.get(id)
         if (!scope?.objectTurn || !size || size > 65536) return 0
         scope.snapshot = new Uint8Array(wasm.memory.buffer, ptr >>> 0, size).slice()
         return 1
+      },
+      // @end
+      // @alarm
+      blood_object_alarm(id, action, at_ms) {
+        const scope = invocations.get(id)
+        if (!scope?.objectTurn) return 3
+        if (scope.alarm !== undefined) return 1
+        if (action === 0) {
+          if (typeof at_ms !== "bigint" || at_ms < 0n || at_ms > 8640000000000000n) return 2
+          scope.alarm = { kind: "set", at: Number(at_ms) }
+          return 0
+        }
+        if (action === 1) {
+          scope.alarm = { kind: "cancel" }
+          return 0
+        }
+        return 3
       },
       // @end
       blood_log_record(level, ptr, length) {
@@ -2285,71 +2670,148 @@ function createRuntime() {
     }
   }
   // @end
+  // @durable
+  function queueObject(instance, task) {
+    const previous = instance.queue ?? Promise.resolve()
+    const result = previous.then(task, task)
+    instance.queue = result.then(
+      () => {},
+      () => {},
+    )
+    return result
+  }
+
+  async function applyAlarmIntent(ctx, intent) {
+    if (
+      !ctx?.storage ||
+      typeof ctx.storage.setAlarm !== "function" ||
+      typeof ctx.storage.deleteAlarm !== "function"
+    ) {
+      throw new TypeError("Durable Object alarm storage unavailable")
+    }
+    if (intent.kind === "set") await ctx.storage.setAlarm(intent.at)
+    else await ctx.storage.deleteAlarm()
+  }
+
+  async function objectTurn(request, env, ctx, instance) {
+    const invocation = nextInvocation++
+    const scope = invocationScope(invocation, env, ctx, request)
+    scope.objectTurn = true
+    try {
+      const head = requestHead(request)
+      const cf = encoder.encode(request.cf == null ? "" : JSON.stringify(request.cf))
+      if (head.length + cf.length > metadataLimit) return new Response(null, { status: 431 })
+      const result = await bufferRequest(request, scope, bodyLimit, (body) => {
+        // Read after any async body buffering and after earlier serialized turns.
+        const previous = instance.state
+        const reply = inScope(invocation, scope, () =>
+          exchange(
+            head,
+            body,
+            cf,
+            (a, b, c, out, d, e) =>
+              wasm.worker_object(
+                a,
+                head.length,
+                b,
+                body.length,
+                c,
+                cf.length,
+                d,
+                previous.length,
+                e,
+                instance.id.length,
+                invocation,
+                out,
+                out + 4,
+                out + 8,
+              ),
+            previous,
+            instance.id,
+            false,
+            true,
+          ),
+        )
+        if (
+          !reply ||
+          reply.flags ||
+          !scope.snapshot ||
+          reply.body?.length > bodyLimit ||
+          reply.extra.length > metadataLimit
+        )
+          throw new TypeError("Invalid buffered Durable Object reply")
+        return {
+          response: new Response(reply.body, JSON.parse(decoder.decode(reply.extra))),
+          snapshot: scope.snapshot,
+        }
+      })
+      if (result instanceof Response) return result
+      if (scope.alarm !== undefined) await applyAlarmIntent(ctx, scope.alarm)
+      instance.state = result.snapshot
+      return result.response
+    } finally {
+      try {
+        releaseSources(scope)
+      } finally {
+        closeResources(scope)
+        if (scope.pendingBody && !request.body.locked) ctx.waitUntil(drain(request.body))
+      }
+    }
+  }
+  // @end
+  // @alarm
+  async function alarmTurn(env, ctx, instance) {
+    const invocation = nextInvocation++
+    const scope = invocationScope(invocation, env, ctx, null)
+    scope.objectTurn = true
+    try {
+      const previous = instance.state
+      const size = previous.length + instance.id.length
+      const ptr = allocate(size)
+      let accepted = false
+      try {
+        const bytes = new Uint8Array(wasm.memory.buffer)
+        bytes.set(previous, ptr)
+        bytes.set(instance.id, ptr + previous.length)
+        accepted =
+          inScope(invocation, scope, () =>
+            callWasm(
+              wasm.worker_alarm,
+              ptr,
+              previous.length,
+              ptr + previous.length,
+              instance.id.length,
+              invocation,
+            ),
+          ) === 1
+      } finally {
+        if (!retired) callWasm(wasm.blood_free, ptr, size)
+      }
+      if (!accepted) throw new TypeError("Durable Object alarm handler requested retry")
+      if (!scope.snapshot) throw new TypeError("Invalid Durable Object alarm reply")
+      if (scope.alarm !== undefined) await applyAlarmIntent(ctx, scope.alarm)
+      instance.state = scope.snapshot
+    } finally {
+      try {
+        releaseSources(scope)
+      } finally {
+        closeResources(scope)
+      }
+    }
+  }
+  // @end
   return {
     get retired() {
       return retired
     },
     // @durable
-    async object(request, env, ctx, instance) {
-      const invocation = nextInvocation++
-      const scope = invocationScope(invocation, env, ctx, request)
-      scope.objectTurn = true
-      try {
-        const head = requestHead(request)
-        const cf = encoder.encode(request.cf == null ? "" : JSON.stringify(request.cf))
-        if (head.length + cf.length > metadataLimit) return new Response(null, { status: 431 })
-        return await bufferRequest(request, scope, bodyLimit, (body) => {
-          // Read after any async body buffering. No await separates reading
-          // this instance's snapshot, running Blood and committing the update.
-          const previous = instance.state
-          const reply = inScope(invocation, scope, () =>
-            exchange(
-              head,
-              body,
-              cf,
-              (a, b, c, out, d, e) =>
-                wasm.worker_object(
-                  a,
-                  head.length,
-                  b,
-                  body.length,
-                  c,
-                  cf.length,
-                  d,
-                  previous.length,
-                  e,
-                  instance.id.length,
-                  invocation,
-                  out,
-                  out + 4,
-                  out + 8,
-                ),
-              previous,
-              instance.id,
-              false,
-              true,
-            ),
-          )
-          if (
-            !reply ||
-            reply.flags ||
-            !scope.snapshot ||
-            reply.body?.length > bodyLimit ||
-            reply.extra.length > metadataLimit
-          )
-            throw new TypeError("Invalid buffered Durable Object reply")
-          const response = new Response(reply.body, JSON.parse(decoder.decode(reply.extra)))
-          instance.state = scope.snapshot
-          return response
-        })
-      } finally {
-        try {
-          releaseSources(scope)
-        } finally {
-          closeResources(scope)
-          if (scope.pendingBody && !request.body.locked) ctx.waitUntil(drain(request.body))
-        }
-      }
+    object(request, env, ctx, instance) {
+      return queueObject(instance, () => objectTurn(request, env, ctx, instance))
+    },
+    // @end
+    // @alarm
+    alarm(env, ctx, instance) {
+      return queueObject(instance, () => alarmTurn(env, ctx, instance))
     },
     // @end
     // @events
@@ -2586,6 +3048,14 @@ class BloodObject extends DurableObject {
     if (runtime.retired) runtime = createRuntime()
     return runtime.object(request, this.env, this.ctx, this.#instance)
   }
+  // @end
+  // @alarm
+  alarm() {
+    if (runtime.retired) runtime = createRuntime()
+    return runtime.alarm(this.env, this.ctx, this.#instance)
+  }
+  // @end
+  // @durable
 }
 /* OBJECT_EXPORT */
 // @end
