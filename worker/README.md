@@ -45,9 +45,23 @@ cannot be combined with `fetch_resume`.
 | Fetch, Cache and storage combined | 16 operations per invocation. Reply on the limit error; another attempt fails. |
 | Typed continuation state | 64 KiB encoded per turn. Oversize state cannot resume (500). |
 | Buffered bodies | 4 MiB each. Oversize incoming uploads return 413; oversize buffered replies on typed resume/body paths return 500. |
-| Incoming buffer reservations | 16 MiB shared per isolate; exhaustion returns 503. Copies, streams and Wasm use additional memory. |
+| Incoming buffer reservations | 16 MiB shared per runtime instance; exhaustion returns 503. |
 | Typed HTTP metadata | 128 KiB for the incoming head plus `cf` (431), each command and buffered response metadata. |
 | Storage | 4 MiB per buffered payload or encoded result. JSON escaping, arrays of BLOB bytes and metadata count. |
+
+Ordinary buffered uploads and `BodyPlan.Buffer` release their staging buffers
+after synchronous handoff, on early exit, or when the host signals abort.
+If a disconnect neither delivers an abort event nor settles a pending read,
+the reservation can remain charged. The limit covers retained staging buffers.
+Copies during growth, streams and Wasm use additional memory, and a retired
+runtime can overlap its replacement after a trap.
+
+To check disconnect recovery, run `vp run basic#build` and then
+`node --expose-gc pkg/web_sys/tests/upload-reservation.mjs` from the root.
+The test uses the installed workerd on `127.0.0.1:23200` (override with
+`UPLOAD_PORT`) for fixed-length and chunked TCP resets. Controlled readers
+exercise late completions and cancellation failures. `--expose-gc` also
+checks retained ArrayBuffer memory while aborted reads are still pending.
 
 Platform quotas apply separately. For independent background work, declare
 `needs { worker.ExecutionContext }` and use [`ctx.wait_until`](src/context.blood).
