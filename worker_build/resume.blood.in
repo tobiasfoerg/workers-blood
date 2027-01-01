@@ -136,6 +136,8 @@ priv fn stream_result(code: u32, bytes: [u8]) -> worker.StreamResult {
 priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_only: bool,
     mut length: u32, mut init_length: u32, mut flags: u32) -> u64 needs { CachePort STORAGE_EFFECT } {
     match move step {
+        .Done => delivery_done(mut length, mut init_length, mut flags),
+        .Fail => 0,
         .Reply(response) => finish_response(move response, invocation, head_only, mut length, mut init_length, mut flags),
         .StoreAndReply(write) => {
             let worker.CacheWrite { cache, key, response } = move write
@@ -150,6 +152,12 @@ priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_onl
                 return finish_response(move error, invocation, head_only, mut length, mut init_length, mut flags)
             }
             match move op {
+                .Email(action) => {
+                    EMAIL_STEP
+                },
+                .Queue(action) => {
+                    QUEUE_STEP
+                },
                 .Stream(action) => {
                     STREAM_STEP
                 },
@@ -175,6 +183,8 @@ priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_onl
 }
 
 priv fn event(code: u32, info: [u8], bytes: [u8], family: u32, env: worker.Env, invocation: u64) -> EVENT_TYPE STORAGE_NEEDS {
+    EMAIL_EVENT
+    QUEUE_EVENT
     KV_EVENT
     if family == 32 { return .Cache(cache_result(code, info, bytes, invocation)) }
     match code {

@@ -72,6 +72,12 @@ project URL, method and headers separately and never initiate Fetch.
   `wait_until` are execution mechanisms. KV, D1, R2, Secrets Store, environment
   data and `cf` metadata are Cloudflare bindings. Their formats and limits
   belong in the SDK. No portable network engine is bundled.
+- [Queue consumers](https://developers.cloudflare.com/queues/configuration/javascript-apis/),
+  scheduled handlers, [Email Workers](https://developers.cloudflare.com/email-routing/email-workers/runtime-api/),
+  Tail and test callbacks are runtime events. Email headers and raw content
+  reuse immutable `web_api.Headers` and `web_api.ReadableStream`; delivery
+  decisions and forwarding are host operations. Event verification is separate
+  from the portable suite. No live mail or hosted delivery was exercised here.
 
 Run `blood test pkg/web_sys --engine native` and `blood test pkg/router --engine native`,
 then repeat with `--release`. Run `vp run build` before the Node adapter tests

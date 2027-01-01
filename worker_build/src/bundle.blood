@@ -248,7 +248,8 @@ priv fn allowed_imports(bytes: [u8], traced: bool, ports: Vec<str>) -> bool {
         let imports = std.bytes.Reader.new(section)
         let .Some(count) = leb(mut imports) else { return false }
         let allowed: Vec<str> = ["blood_console_write", "blood_wait_until", "blood_pass_through", "blood_env_read",
-            "blood_now_ms", "blood_abort_schedule", "blood_request_id", "blood_watch_request", "blood_retain_controller"]
+            "blood_now_ms", "blood_abort_schedule", "blood_request_id", "blood_watch_request", "blood_retain_controller",
+            "blood_delivery", "blood_email_reject"]
         for port in ports { allowed.push(port.clone()) }
         if traced {
             for name in ["blood_log_record", "blood_span_start", "blood_span_end"] {
@@ -293,20 +294,27 @@ priv fn fetch_hooks(app: str, fetch: str) -> Vec<str>
         let name = line[at + 3..end]
         names.push(name.clone())
         if name == "$app.${fetch}_resume" {
-            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent"] {
+            for input in ["worker.ResourceEvent", "worker.R2Event", "worker.D1Event", "worker.SecretEvent", "worker.QueueEvent"] {
                 if line.contains(": $input,") { names.push(input.clone()) }
             }
         }
     }
-    if !(result.status is .Code { code: 0 }) || !names.contains("$app.$fetch") {
-        std.sys.Stdio.eprintln("Could not resolve Fetch handler $app.$fetch")
+    let found = names.contains("$app.$fetch")
+    for kind in triggers() {
+        if names.contains("$app.${fetch}_$kind") { found = true }
+    }
+    if !(result.status is .Code { code: 0 }) || !found {
+        std.sys.Stdio.eprintln("Could not resolve Fetch handler $app.$fetch or event siblings")
         fail std.sys.io(.Invalid, "$app.$fetch")
     }
     names
 }
 
+priv fn triggers() -> Vec<str> { ["queue", "scheduled", "email", "tail", "trace", "tail_stream", "test"] }
+
 priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, databases: bool,
-    steps: bool = false, body: bool = false) -> str {
+    steps: bool = false, body: bool = false, http: bool = true, events: bool = false,
+    producers: bool = false, enabled: Vec<str> = []) -> str {
     let out = ""
     let emit = true
     for line in source.lines() {
@@ -317,6 +325,16 @@ priv fn select_sections(source: str, resources: bool, kv: bool, buckets: bool, d
         else if line == "// @readers" { emit = resources }
         else if line == "// @steps" { emit = steps }
         else if line == "// @body" { emit = body }
+        else if line == "// @http" { emit = http }
+        else if line == "// @events" { emit = events }
+        else if line == "// @producers" { emit = producers }
+        else if line == "// @consumer" { emit = enabled.contains("queue") }
+        else if line == "// @email" { emit = enabled.contains("email") }
+        else if line == "// @forward" { emit = steps && enabled.contains("email") }
+        else if line == "// @scheduled" { emit = enabled.contains("scheduled") }
+        else if line == "// @tail" { emit = enabled.contains("tail") || enabled.contains("trace") }
+        else if line == "// @tail_stream" { emit = enabled.contains("tail_stream") }
+        else if line == "// @test" { emit = enabled.contains("test") }
         else if line == "// @end" { emit = true }
         else if emit { out.push("$line\n") }
     }
@@ -344,11 +362,58 @@ Workspace {
     stage_package("$root/worker", "$stage/worker")?
     stage_package("$root/pkg/router", "$stage/router")?
     let hooks = fetch_hooks(app, fetch)?
+    let http = hooks.contains("$app.$fetch")
+    let handlers = ""
+    let exports = ""
+    let enabled: Vec<str> = []
+    for kind in triggers() {
+        if !hooks.contains("$app.${fetch}_$kind") { continue }
+        enabled.push(kind.clone())
+        let payload = match kind {
+            "scheduled" => "ScheduledEvent",
+            "email" => "EmailEvent",
+            "tail" | "trace" => "TailBatch",
+            "tail_stream" => "TailFrame",
+            "test" => "TestController",
+            _ => "MessageBatch",
+        }
+        let wrapper = std.sys.Fs.read_text("$tools/delivery.blood.in") catch {
+            std.Malformed { .. } => fail std.sys.io(.Invalid, "delivery.blood.in"),
+            _ => ?,
+        }
+        let decode = if kind == "email" { "let .Some(payload) = decode_email(input, invocation) else { return .Fail }" }
+            else { "let .Ok(payload) = try std.json.decode_bytes<worker.$payload>(input) else { return .Fail }" }
+        let argument = if kind == "email" { "move payload" } else { "payload" }
+        handlers.push(wrapper.replace("TRIGGER", kind).replace("DECODE_PAYLOAD", decode)
+            .replace("ARGUMENT", argument).replace("CALLBACK", "${fetch}_$kind"))
+        if kind == "tail_stream" { continue }
+        exports.push("""
+  $kind(input, env, ctx) {
+    if (runtime.retired) runtime = createRuntime();
+    return runtime.deliver("$kind", input, env, ctx);
+  },
+
+""")
+    }
+    let events = !handlers.is_empty()
+    if enabled.contains("tail") && enabled.contains("trace") {
+        std.sys.Stdio.eprintln("Use only one Tail callback: ${fetch}_tail or its legacy ${fetch}_trace alias")
+        return 1
+    }
+    let email = enabled.contains("email")
+    if email {
+        let layer = std.sys.Fs.read_text("$tools/email.blood.in") catch {
+            std.Malformed { .. } => fail std.sys.io(.Invalid, "email.blood.in"),
+            _ => ?,
+        }
+        handlers.push("\n$layer\n")
+    }
     let select_body = hooks.contains("$app.${fetch}_stream")
     let auto_pull = hooks.contains("$app.${fetch}_pull")
     let has_wait = hooks.contains("$app.${fetch}_wait_until")
     let has_resume = hooks.contains("$app.${fetch}_resume")
-    let secrets = hooks.contains("worker.SecretEvent")
+    let producers = hooks.contains("worker.QueueEvent")
+    let secrets = producers || hooks.contains("worker.SecretEvent")
     let d1 = secrets || hooks.contains("worker.D1Event")
     let r2 = d1 || hooks.contains("worker.R2Event")
     let resources = r2 || hooks.contains("worker.ResourceEvent")
@@ -358,6 +423,7 @@ Workspace {
         return 1
     }
     let selected = if m.valid { m } else { implicit }
+    let queues = if producers { selectors(selected, "queue") } else { "" }
     let kv = if resources { selectors(selected, "kv_namespaces") } else { "" }
     let buckets = if r2 { selectors(selected, "r2_buckets") } else { "" }
     let databases = if d1 { selectors(selected, "d1_databases") } else { "" }
@@ -400,6 +466,10 @@ Workspace {
     let symbols = ""
     for port in ports { symbols.push(", \"$port\"") }
     let has_body = hooks.contains("$app.${fetch}_body")
+    if !http && (has_body || streaming || select_body || auto_pull) {
+        std.sys.Stdio.eprintln("HTTP body and stream callbacks require a Fetch handler")
+        return 1
+    }
     if has_body && (select_body || streaming) {
         std.sys.Stdio.eprintln("BodyPlan replaces --stream and ${fetch}_stream; use ${fetch}_resume for async operations")
         return 1
@@ -477,7 +547,8 @@ Package {
             "blood_env_read", "worker_body", "blood_log_record", "blood_span_start", "blood_span_end",
             "blood_now_ms", "blood_abort_schedule", "worker_abort_timer", "worker_release_timer",
             "blood_request_id", "blood_watch_request", "worker_abort_request", "worker_release_request",
-            "blood_retain_controller", "worker_release_controller"$symbols]
+            "blood_retain_controller", "worker_release_controller", "blood_delivery", "worker_queue", "worker_scheduled",
+            "blood_email_reject", "worker_email", "worker_tail", "worker_test", "worker_trace", "worker_tail_stream"$symbols]
         common: Link { ld_flags: ["--allow-undefined"] }
     }
 }
@@ -497,7 +568,7 @@ Package {
             std.Malformed { .. } => fail std.sys.io(.Invalid, "resume.blood.in"),
             _ => ?,
         }
-        let event_type = if secrets { "worker.SecretEvent" } else if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
+        let event_type = if producers { "worker.QueueEvent" } else if secrets { "worker.SecretEvent" } else if d1 { "worker.D1Event" } else if r2 { "worker.R2Event" } else if resources { "worker.ResourceEvent" } else { "worker.Event" }
         if resources {
             let layer = std.sys.Fs.read_text("$tools/ports.blood.in") catch {
                 std.Malformed { .. } => fail std.sys.io(.Invalid, "ports.blood.in"),
@@ -561,7 +632,19 @@ Package {
                     flags = 160
                     stream_packet(move action, json, invocation, mut length, mut init_length)
 """ } else { kv_step.clone() }
+        let queue_step = if producers { """
+                    flags = 248
+                    pack_operation(json, worker.queue_packet(move action, invocation), .None, mut length, mut init_length)
+""" } else { "missing_delivery(mut length, mut init_length, mut flags)" }
+        let queue_event = if producers { "if family == 248 { return .Queue(worker.queue_result(code)) }" } else { "" }
+        let email_step = if email && producers { """
+                    flags = 249
+                    pack_operation(json, worker.email_packet(move action, invocation), .None, mut length, mut init_length)
+""" } else { "missing_delivery(mut length, mut init_length, mut flags)" }
+        let email_event = if email && producers { "if family == 249 { return .Email(worker.email_result(code)) }" } else { "" }
         source.replace("RESUME_CALLBACK", "$app.${fetch}_resume").replace("EVENT_TYPE", event_type).replace("STREAM_STEP", stream_step)
+            .replace("EMAIL_STEP", email_step).replace("EMAIL_EVENT", email_event)
+            .replace("QUEUE_STEP", queue_step).replace("QUEUE_EVENT", queue_event)
             .replace("KV_EVENT", kv_event).replace("KV_STEP", kv_step)
     } else { "" }
     let body = if !has_body { "" } else {
@@ -602,7 +685,11 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
     state_length = state.len().to_u32()
     std.hot.box_new(Reply { body: move chunk, init: move state })
 """ }
-    let entry = template.replace("PULL_BODY", step).replace("BODY_SELECTOR", selector).replace("BACKGROUND_HANDLER", background)
+    let terminal = if has_resume { "finish_step(move step, invocation, false, mut length, mut init_length, mut flags)" }
+        else { "if step is .Done { delivery_done(mut length, mut init_length, mut flags) } else { 0 }" }
+    let entry = select_sections(template, false, false, false, false, false, false, http)
+        .replace("EVENT_HANDLERS", handlers.replace("FINISH_DELIVERY", terminal))
+        .replace("PULL_BODY", step).replace("BODY_SELECTOR", selector).replace("BACKGROUND_HANDLER", background)
     entry = entry.replace("CACHE_HANDLER", "$cache\n$continuation\n$body").replace("FINISH_FETCH", finish).replace("OUTPUT_TYPE", output_type)
     let layer_path = if traced { "structured.blood.in" } else { "console.blood.in" }
     let subscriber = std.sys.Fs.read_text("$tools/$layer_path") catch {
@@ -614,7 +701,10 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         std.Malformed { .. } => fail std.sys.io(.Invalid, "abort.blood.in"),
         _ => ?,
     }
+    let lifecycle = if email { "Lifecycle, RuntimeDelivery, EmailHost, RuntimeEmail, RuntimeContext" }
+        else if events { "Lifecycle, RuntimeDelivery, RuntimeContext" } else { "Lifecycle, RuntimeContext" }
     entry = entry.replace("ABORT_LAYER", abort).replace("CONSOLE_LAYER", subscriber)
+        .replace("Lifecycle, RuntimeContext", lifecycle)
         .replace("STORAGE_PROVIDER", if resources { ", CachePort, ${port_provider}RuntimeStorage" } else if has_resume { ", CachePort" } else { "" })
         .replace("STORAGE_EFFECT", if resources { ", Storage" } else { "" })
         .replace("STORAGE_NEEDS", if resources { "needs { Storage }" } else { "" })
@@ -631,11 +721,13 @@ pub fn stream(head: [u8], cf: [u8], invocation: u64) -> i32 {
         _ => ?,
     }
     let has_pull = !pull.is_empty()
-    let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(), has_resume, has_body)
+    let host = select_sections(js, resources, !kv.is_empty(), !buckets.is_empty(), !databases.is_empty(),
+        has_resume, has_body, http, events, producers, enabled)
     std.sys.write_text("$stage/entrypoint.mjs", host.replace("STREAMING", "$streaming").replace("HAS_PULL", "$has_pull")
         .replace("TRACING_ENABLED", "$traced").replace("/* METHODS */", methods)
         .replace("/* SECRET_GUARDS */", secret_guards(selected))
         .replace("/* FETCHERS */", fetchers)
+        .replace("/* QUEUES */", queues).replace("/* EVENTS */", exports)
         .replace("/* BINDINGS */", "$kv$buckets$databases$stores"))?
     std.sys.Fs.rename("$stage/worker.wasm", "$output/worker.wasm")?
     std.sys.Fs.rename("$stage/entrypoint.mjs", "$output/entrypoint.mjs")?

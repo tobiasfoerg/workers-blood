@@ -92,7 +92,7 @@ priv fn reserved_word(name: str) -> bool {
 
 priv fn usable_name(name: str) -> bool {
     for member in ["vars", "secrets", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets",
-        "secret_store", "env"] {
+        "secret_store", "queue", "env"] {
         if name == member { return false }
     }
     valid_identifier(name) && !reserved_word(name)
@@ -469,6 +469,55 @@ priv fn parse_binding_array(node: std.json.DocNode, family: str, key: str, mut s
     }
 }
 
+// A consumer subscribes the Worker to an event. Only producers expose Env
+// bindings. Validate queue names here but keep them out of the manifest.
+priv fn parse_queues(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        state.error = "queues must be an object"
+        return
+    }
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        let key = f.key_str()
+        if duplicate_key(node, key) {
+            state.error = "duplicate queues.${safe_label(key)}"
+            return
+        }
+        if key != "producers" && key != "consumers" {
+            state.warnings.push("unsupported queues field ${safe_label(key)}")
+            continue
+        }
+        if !f.value.is_array() {
+            state.error = "queues.$key must be an array"
+            return
+        }
+        let entries = f.value.elems()
+        while entries.next(f.value) is .Some(entry) {
+            if !entry.is_object() {
+                state.error = "queues.$key entries must be objects"
+                return
+            }
+            if duplicate_key(entry, "queue") {
+                state.error = "queues.$key entry has duplicate queue fields"
+                return
+            }
+            let queue = first_field_string(entry, "queue") ?? ""
+            if queue.trim().is_empty() {
+                state.error = "queues.$key entry requires a non-empty string queue"
+                return
+            }
+            if key == "consumers" && entry.get("binding").is_some() {
+                state.error = "queues.consumers entries cannot declare a binding"
+                return
+            }
+        }
+        if key == "producers" {
+            parse_binding_array(f.value, "queue", "queues.producers", mut state)
+        }
+    }
+}
+
 priv fn parse_assets(node: std.json.DocNode, mut state: ParseState) {
     if !node.is_object() {
         if state.error.is_empty() { state.error = "assets must be an object" }
@@ -545,8 +594,6 @@ priv fn warn_nested_array(mut state: ParseState, kind: str, node: std.json.DocNo
 priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseState) {
     if key == "durable_objects" {
         warn_nested_array(mut state, key, node, "bindings", "name")
-    } else if key == "queues" {
-        warn_nested_array(mut state, key, node, "producers", "binding")
     } else if key == "unsafe" {
         warn_nested_array(mut state, key, node, "bindings", "name")
     } else if key == "logfwdr" {
@@ -581,7 +628,7 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
 }
 
 priv fn is_unsupported_key(key: str) -> bool {
-    for name in ["durable_objects", "queues", "ai", "vectorize", "hyperdrive", "browser",
+    for name in ["durable_objects", "ai", "vectorize", "hyperdrive", "browser",
         "mtls_certificates", "send_email", "analytics_engine_datasets", "dispatch_namespaces", "workflows",
         "pipelines", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
         "ratelimits", "logfwdr", "worker_loaders", "agent_memory", "images", "ai_search",
@@ -663,7 +710,7 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
         let key = f.key_str()
         let binding_key = key == "vars" || key == "secrets" || key == "secrets_store_secrets" ||
             key == "kv_namespaces" || key == "r2_buckets" || key == "d1_databases" ||
-            key == "services" || key == "assets" || is_unsupported_key(key)
+            key == "queues" || key == "services" || key == "assets" || is_unsupported_key(key)
         if binding_key {
             if seen.contains(key) {
                 state.error = "duplicate configuration key ${safe_label(key)}"
@@ -683,6 +730,8 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
             parse_binding_array(f.value, "r2", key, mut state)
         } else if key == "d1_databases" {
             parse_binding_array(f.value, "d1", key, mut state)
+        } else if key == "queues" {
+            parse_queues(f.value, mut state)
         } else if key == "services" {
             parse_binding_array(f.value, "service", key, mut state)
         } else if key == "assets" {
@@ -816,6 +865,7 @@ pub fn selectors(m: Manifest, family: str) -> str {
     if family == "kv" || family == "kv_namespaces" { want = "kv" }
     else if family == "r2" || family == "r2_buckets" { want = "r2" }
     else if family == "d1" || family == "d1_databases" { want = "d1" }
+    else if family == "queue" || family == "queues" || family == "queues.producers" { want = "queue" }
     else if family == "service" || family == "services" { want = "service" }
     else if family == "assets" { want = "assets" }
     else if family == "secret" || family == "secrets_store_secrets" || family == "secret_store" { want = "secret" }
@@ -827,6 +877,7 @@ pub fn selectors(m: Manifest, family: str) -> str {
         let member = if want == "kv" { "getWithMetadata" }
             else if want == "r2" { "head" }
             else if want == "d1" { "prepare" }
+            else if want == "queue" { "send" }
             else if want == "secret" { "get" }
             else { "fetch" }
         cases.push("case \"$want:\" + $name: return typeof env[$name]?.$member === \"function\" ? env[$name] : undefined;\n")
@@ -853,6 +904,7 @@ priv fn family_type(family: str) -> str {
     if family == "kv" { return "worker.Kv" }
     if family == "r2" { return "worker.R2" }
     if family == "d1" { return "worker.D1" }
+    if family == "queue" { return "worker.Queue" }
     if family == "service" { return "worker.Service" }
     if family == "assets" { return "worker.Assets" }
     if family == "secret" { return "worker.SecretStoreSecret" }
@@ -863,6 +915,7 @@ priv fn family_call(family: str) -> str {
     if family == "kv" { return "kv" }
     if family == "r2" { return "r2" }
     if family == "d1" { return "d1" }
+    if family == "queue" { return "queue" }
     if family == "service" { return "service" }
     if family == "assets" { return "assets" }
     if family == "secret" { return "secret_store" }

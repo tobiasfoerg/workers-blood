@@ -43,6 +43,14 @@ to result decoding and must never be logged or included in a resume event.
 
 ## Generated bindings
 
+`queues.producers` generates [scoped Queue accessors](../worker/ENV.md).
+`queues.consumers` only subscribes the Worker. For `app.fetch`, the builder
+also checks for `fetch_queue`, `fetch_scheduled`, `fetch_email`, `fetch_tail`
+(or `fetch_trace`), `fetch_tail_stream` and `fetch_test` in the same namespace.
+Each exact sibling adds a module export. An events-only Worker can omit
+`fetch` and still use `app.fetch` as the callback prefix. See
+[event lifetimes and results](../worker/EVENTS.md).
+
 `blood run worker_build -- types` writes `src/ext/bindings.blood` in the
 app's namespace. Commit this file with the app. It defines a local
 `Bindings` trait for `worker.Env` and borrowed `Vars` and `Secrets` views

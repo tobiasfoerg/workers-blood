@@ -72,6 +72,10 @@ resume signature to select host calls.
 | `worker.R2Event` | `.R2` | [R2](../examples/r2/README.md) |
 | `worker.D1Event` | `.D1` | [D1](../examples/d1/README.md) |
 | `worker.SecretEvent` | Secrets Store `get` | [Environment](../examples/environment/README.md) |
+| `worker.QueueEvent` | `.Queue`, `.Email` | [Events](../examples/events/README.md) |
+
+For [non-HTTP callbacks](EVENTS.md) return `.Done` or `.Fail` after the last
+operation. The same module can serve Fetch and receive other events.
 
 Only owned JSON data survives in state. Keep requests, streams, statements,
 binding handles and borrows in the current turn. Reacquire handles from

@@ -2,6 +2,10 @@ namespace worker
 
 /// One synchronous turn. S must implement std.Json and encode to at most 64 KiB.
 pub enum Step<S> {
+    /// Resolve a non-HTTP invocation. Undecided Queue messages are acknowledged.
+    Done,
+    /// Reject the invocation. Explicit delivery decisions still stand.
+    Fail,
     Reply(Response),
     Pending(Pending<S>),
     StoreAndReply(CacheWrite),
@@ -13,12 +17,36 @@ pub struct Pending<S> {
 }
 
 pub enum Operation {
+    Email(EmailOperation),
+    Queue(QueueOperation),
     Cache(CacheOperation),
     Fetch(Request),
     BoundFetch(BoundFetch),
     /// Opaque storage envelope. The resume event identifies the family.
     Kv(KvOperation),
     Stream(StreamOperation),
+}
+
+pub fn Step.Email<S>(move op: EmailOperation, move state: S) -> Step<S> {
+    .Pending(Pending { operation: .Email(move op), state: move state })
+}
+
+pub fn Step.Queue<S>(move op: QueueOperation, move state: S) -> Step<S> {
+    .Pending(Pending { operation: .Queue(move op), state: move state })
+}
+
+/// Producer continuations can also issue any earlier resource operation.
+pub enum QueueEvent {
+    Cache(CacheResult),
+    Fetched(Response),
+    Failed(FetchError),
+    Kv(KvResult),
+    Stream(StreamResult),
+    R2(R2Result),
+    D1(D1Result),
+    Secret(SecretResult),
+    Queue(QueueResult),
+    Email(EmailResult),
 }
 
 pub struct CacheWrite {
