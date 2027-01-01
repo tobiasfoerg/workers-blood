@@ -51,7 +51,7 @@ priv fn handler(s: std.meta.Schema, fetch: bool, expected: str) -> std.meta.Deri
         if !sig.params.is_empty() || !(s.types[sig.return_type.id] is .Unit) { return error }
     } else {
         if (params.len() != 1 && params.len() != 3) ||
-            !(named(s, sig.return_type, "worker.Response") || named(s, sig.return_type, "worker.CacheStep") ||
+            !(named(s, sig.return_type, "worker.Response") ||
                 named(s, sig.return_type, "worker.Step") || named(s, sig.return_type, "worker.BodyPlan")) { return error }
         let types = ["worker.Request", "worker.Env", "worker.Context"]
         for i in 0..params.len() {
@@ -80,5 +80,5 @@ pub fn derive_start(s: std.meta.Schema) -> std.meta.DerivePlan {
 }
 
 pub fn derive_fetch(s: std.meta.Schema) -> std.meta.DerivePlan {
-    handler(s, true, "fn fetch(req: worker.Request[, env: worker.Env, ctx: worker.Context]) -> worker.Response, worker.CacheStep, worker.Step<State> or worker.BodyPlan<State>")
+    handler(s, true, "fn fetch(req: worker.Request[, env: worker.Env, ctx: worker.Context]) -> worker.Response, worker.Step<State> or worker.BodyPlan<State>")
 }

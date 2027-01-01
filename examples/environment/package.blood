@@ -1,6 +1,9 @@
 Package {
     name: "environment_demo"
-    deps: [Dep { name: "worker", caps: [] }]
+    deps: [
+        Dep { name: "worker", caps: [] }
+        Dep { name: "web_api", caps: [] }
+    ]
     caps: []
     src: "src"
 }

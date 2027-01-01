@@ -1,5 +1,10 @@
 namespace web_api
 
+// Expose the portable Cache.put check only to the staged adapter.
+pub fn host_cache_put_allowed(url: str, method: str, response: Response) -> bool {
+    cache_put_allowed(url, method, response)
+}
+
 // Reuse the portable serializer for metadata crossing a JS object boundary.
 pub fn native_json(text: str) -> str fails { ResponseError } {
     let .Some(data) = checked_document(text, false)? else { return text.clone() }
@@ -61,7 +66,7 @@ pub fn incoming(head: [u8], bytes: [u8], live: u64) -> Option<Request> needs { A
     }
     let signal = open_request(input.aborted)
     .Some(Request { method: input.method.clone(), url: input.url.clone(),
-        headers: move headers, body: move body, redirect, signal: move signal, worker: true, inherited_credentials: true })
+        headers: move headers, body: move body, redirect, signal: move signal, inherited_credentials: true })
 }
 
 pub fn outbound_parts(move request: Request) -> (str, str, Vec<Vec<str>>, BufferedBody, AbortSignal, RequestRedirect) {

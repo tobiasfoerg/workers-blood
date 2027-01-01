@@ -23,7 +23,9 @@ pub struct CacheKey {
     pub cf: Option<std.json.Value> = .None,
 }
 
-pub trait CacheKeyInput {
+// A cache lookup projects metadata only. Request.new transfers the body and
+// would wrongly reject an already-read request.
+priv trait CacheKeyInput {
     fn cache_key(value: Self) -> CacheKey
 }
 
@@ -37,8 +39,19 @@ impl CacheKeyInput for CacheKey {
 
 impl CacheKeyInput for Request {
     fn cache_key(value: Self) -> CacheKey {
-        CacheKey { url: value.inner.url.clone(), method: value.inner.method.clone(),
-            headers: value.inner.headers.clone() }
+        value.inner.cache_key()
+    }
+}
+
+impl CacheKeyInput for web_api.Request {
+    fn cache_key(value: Self) -> CacheKey {
+        CacheKey { url: value.url.clone(), method: value.method.clone(), headers: value.headers.clone() }
+    }
+}
+
+impl CacheKeyInput for web_api.URL {
+    fn cache_key(value: Self) -> CacheKey {
+        CacheKey { url: value.href() }
     }
 }
 
@@ -52,23 +65,6 @@ pub enum CacheAction {
     Match(CacheQueryOptions),
     Put(Response),
     Delete(CacheQueryOptions),
-}
-
-/// Return an HTTP response or yield one native operation with owned state.
-/// The `fetch_cache` callback receives empty state if encoded state exceeds
-/// 64 KiB. Reply on reaching the 16-operation limit.
-pub enum CacheStep {
-    Reply(Response),
-    Pending(CacheTask),
-}
-
-pub struct CacheTask {
-    pub operation: CacheOperation,
-    pub state: Vec<u8>,
-}
-
-pub fn CacheStep.Run(move operation: CacheOperation, move state: Vec<u8>) -> CacheStep {
-    .Pending(CacheTask { operation: move operation, state: move state })
 }
 
 pub enum CacheResult {
@@ -87,8 +83,8 @@ pub enum CacheError {
     LimitExceeded,
 }
 
-/// Workers' `cache.match`, named `get` as in workers-rs.
-pub fn Cache.get<K: CacheKeyInput>(cache: Cache, key: K, options: CacheQueryOptions = CacheQueryOptions {}) -> CacheOperation {
+/// Cache.match; `match` is a Blood keyword.
+pub fn Cache.r#match<K: CacheKeyInput>(cache: Cache, key: K, options: CacheQueryOptions = CacheQueryOptions {}) -> CacheOperation {
     CacheOperation { cache: cache.clone(), key: key.cache_key(), action: .Match(options) }
 }
 

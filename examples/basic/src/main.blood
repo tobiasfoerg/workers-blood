@@ -20,26 +20,24 @@ pub fn fetch(
     req: worker.Request
 ) -> worker.Response {
     let response: Option<worker.Response> = try {
-        let url = std.url.parse(req.inner.url)?
-        match url.path {
-            "/" => worker.Response.ok("Hello from Blood!"),
+        let url = web_api.URL.new(req.inner.url)?
+        match url.pathname() {
+            "/" => worker.Response.new(.Text("Hello from Blood!"))?,
             "/json" => worker.Response.json(Greeting { message: "Hello from Blood!" })?,
             "/ids" => worker.Response.json(Identifiers {
                 signed: 9007199254740993, unsigned: std.u64.MAX, weight: 1.0,
             })?,
             "/html" => {
-                let init = worker.ResponseInit {}
+                let init = web_api.ResponseInit {}
                 init.headers.set("Content-Type", "text/html; charset=utf-8")?
                 worker.Response.new(.Text("<h1>Hello from Blood!</h1>"), move init)?
             },
             "/bytes" => worker.Response.new(.Bytes([0, 255, 128, 65, 0]))?,
-            "/empty" => worker.Response.new(.Empty, worker.ResponseInit { status: 204 })?,
-            "/redirect" => worker.Response.redirect(url.resolve("/")?.href())?,
-            _ => worker.Response.new(.Text("Not Found"), worker.ResponseInit { status: 404 })?,
+            "/empty" => worker.Response.new(.Empty, web_api.ResponseInit { status: 204 })?,
+            "/redirect" => worker.Response.redirect(web_api.URL.new("/", .Some(url.href()))?.href())?,
+            _ => worker.Response.new(.Text("Not Found"), web_api.ResponseInit { status: 404 })?,
         }
     }
     if response is .Some(reply) { return reply }
-    let error = worker.Response.ok("Internal Server Error")
-    error.inner.status = 500
-    error
+    worker.Response.new(.Text("Internal Server Error"), web_api.ResponseInit { status: 500 }) ?? worker.Response.error()
 }

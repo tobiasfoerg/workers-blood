@@ -53,8 +53,7 @@ priv fn sample_blob() -> Vec<u8> {
 }
 
 priv fn step_reply(status: u16, text: str) -> worker.Step<State> {
-    let response = worker.Response.ok(text)
-    response.inner.status = status
+    let response = worker.Response.new(.Text(text.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
@@ -62,14 +61,6 @@ priv fn json_reply<T: std.Json>(status: u16, value: T) -> worker.Step<State> {
     let response = worker.Response.json(value) ?? worker.Response.error()
     response.inner.status = status
     .Reply(move response)
-}
-
-priv fn query_value(query: Option<str>, key: str) -> Option<str> {
-    let .Some(raw) = query else { return .None }
-    let value = std.url.query_param(raw, key) catch {
-        NotFound { .. } | std.Malformed { .. } => return .None,
-    }
-    .Some(value)
 }
 
 priv fn item_view(row: worker.D1Row) -> ItemView {
@@ -164,12 +155,13 @@ priv fn error_reply(action: str, error: worker.D1Error) -> worker.Step<State> {
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
-    let .Ok(url) = try std.url.parse(req.inner.url) else {
+    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
         return step_reply(400, "Invalid URL")
     }
     let method = req.inner.method.clone()
     let db = env.DB()
-    match url.path {
+    let path = url.pathname()
+    match path {
         "/d1/raw" => {
             if method != "GET" { return step_reply(405, "Method not allowed") }
             .D1(db.prepare("SELECT name AS item, qty AS item FROM demo_items ORDER BY id LIMIT 10").raw_with_column_names(), State { action: "raw" })
@@ -213,7 +205,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
         },
         "/d1/item" => {
             if method != "GET" { return step_reply(405, "Method not allowed") }
-            let name: str = query_value(url.query, "name") ?? "alpha"
+            let name: str = url.params.get("name") ?? "alpha"
             if name.is_empty() || name.len() > 256 {
                 return step_reply(400, "Name must be 1..256 bytes")
             }
@@ -279,7 +271,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
                 return .D1(stmt.run(), State { action: "session_write" })
             }
             if method == "GET" {
-                let .Some(bookmark) = query_value(url.query, "bookmark") else {
+                let .Some(bookmark) = url.params.get("bookmark") else {
                     return step_reply(400, "Provide bookmark")
                 }
                 if bookmark.is_empty() { return step_reply(400, "Provide bookmark") }

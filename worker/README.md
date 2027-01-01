@@ -76,8 +76,10 @@ resume signature to select host calls.
 Only owned JSON data survives in state. Keep requests, streams, statements,
 binding handles and borrows in the current turn. Reacquire handles from
 `ctx.env()` on resume. A custom handler name replaces `fetch` in sibling
-names. The older `CacheStep` / `fetch_cache` interface uses byte state and
-cannot be combined with `fetch_resume`.
+names. To migrate from `CacheStep` and `fetch_cache`, return `worker.Step<State>`
+and replace `CacheTask` with `.Cache(operation, state)`. Handle `.Cache(result)`
+in `fetch_resume` alongside other events. Use typed JSON state within the same
+64 KiB limit; the old byte-state callback is no longer generated.
 
 ### SDK limits
 
@@ -124,9 +126,13 @@ preserved separate `Set-Cookie` lines and manual gzip bytes. Worker JSON
 retains exact `std.Json` bytes (`1.0`, full-width integers); portable
 `Response.json` uses JavaScript number formatting (`1`). Use strings for
 large IDs consumed by JavaScript `Number` clients.
-For files and `form_data()` declare `needs { web_api.FileClock }`. The
-generated layer supplies the clock. Call `form_data()` on the concrete
-request or response because the portable body trait cannot declare effects.
+Use `web_api.RequestInit` and `web_api.Headers.new()` with `worker.Request.new`.
+Only incoming requests carry host `cf` metadata; outbound `cf` options are
+unsupported. Use `worker.Response.new(.Text("hello"))?` for a 200 text
+response. `response.is_ok()` reads Fetch's boolean `ok` property.
+Use `req.inner.json<T>()` for typed input. For `req.inner.form_data()` or
+`response.inner.form_data()` declare `needs { web_api.FileClock }`. The
+generated layer supplies the clock; Blood traits cannot declare effects.
 
 Build a fresh request to a trusted HTTP(S) URL. The transport omits inherited
 `Cookie` and `Authorization` even after `append`; `set` or fresh headers opt
@@ -152,6 +158,10 @@ A successful put does not guarantee a hit. `Set-Cookie` normally prevents
 storage; avoid 206 responses and `Vary: *`. Preserve range and conditional
 headers for host-generated 206/304 hits.
 
+Blood reserves `match`: use `.Cache(cache.r#match(key), move state)` for
+`Cache.match`. Strings, `web_api.URL`, `web_api.Request` and `worker.Request`
+are accepted. Request keys copy only method, URL and headers, even after the
+body was read. `worker.CacheKey` additionally permits explicit cache `cf` options.
 Use `.Cache(cache.put(key, move response), move state)` to handle the result.
 For a best-effort write followed by the same buffered reply, use `.Store`.
 See [cache operations](src/cache.blood) for key handling and live hits.
@@ -169,7 +179,8 @@ Choose the input strategy **before** reading the request:
   all uploads. These selectors are mutually exclusive with `BodyPlan`.
   Transfer `req.stream()` into a `.Stream` body. Set `duplex: .Some(.Half)`
   for portable Fetch compatibility.
-- Set `stream_response: true` in `RequestInit` or `CacheQueryOptions` for a
+- Set `request.stream_response = true` after construction or use
+  `stream_response: true` in `CacheQueryOptions` for a
   live result. Reply with it, transfer it into the next operation or open a
   reader immediately. Unclaimed downloads are cancelled.
 
@@ -196,7 +207,11 @@ After a disconnect, verify the stored value before assuming an upload
 completed or the previous value survived. A length declaration alone
 doesn't establish the outcome of an interrupted write. See the
 [local KV and R2 diagnostic](../pkg/web_sys/tests/interrupted-put.md).
-Use `ResponseInit.manual_encoding` when bytes already carry `Content-Encoding`.
+Pass `web_api.ResponseInit` directly to `worker.Response.new` or `.json`.
+The shared constructor checks status, status text and body restrictions.
+Set the returned `response.manual_encoding` when bytes already carry
+`Content-Encoding`, and `response.cf` for Workers metadata. These extensions
+are specific to Workers and are no longer fields on a separate initializer.
 
 For [independent readers](src/stream.blood), return `.Stream(operation, move state)`.
 Open one source or pair, acquire a reader, read through `.End`, then release.

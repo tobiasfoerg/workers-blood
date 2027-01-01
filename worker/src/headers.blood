@@ -12,7 +12,3 @@ impl Headers for web_api.Headers {
         headers.get_set_cookie()
     }
 }
-
-pub fn Headers.new(init: [(str, str)] = []) -> web_api.Headers fails { web_api.HeaderError } {
-    web_api.Headers.new(init)?
-}

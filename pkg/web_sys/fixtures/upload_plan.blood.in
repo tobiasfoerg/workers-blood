@@ -18,10 +18,10 @@ pub fn fetch_body(move event: worker.BodyEvent, state: State, env: worker.Env, c
     match move event {
         .Buffered(req) => {
             let .Ok(data) = try req.bytes() else { return .Reply(worker.Response.error()) }
-            .Reply(worker.Response.ok("${data.len()}"))
+            .Reply(worker.Response.new(.Text("${data.len()}")) ?? worker.Response.error())
         },
         .Chunk(bytes) => .Continue(State { size: state.size + bytes.len() }),
-        .End => .Reply(worker.Response.ok("${state.size}")),
+        .End => .Reply(worker.Response.new(.Text("${state.size}")) ?? worker.Response.error()),
         .Cancelled => .Reply(worker.Response.error()),
     }
 }

@@ -18,23 +18,24 @@ priv struct ChainReply {
 pub fn start() {}
 
 priv fn error(status: u16, message: str) -> worker.Step<State> {
-    let response = worker.Response.ok(message)
-    response.inner.status = status
+    let response = worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
     .Reply(move response)
 }
 
 priv fn request(path: str, stream: bool) -> Option<worker.Request> {
-    let result = try worker.Request.new("https://local.invalid$path", worker.RequestInit {
-        redirect: .Some(.Manual), stream_response: stream,
-    })
-    result.ok()
+    let .Ok(request) = try worker.Request.new("https://local.invalid$path", web_api.RequestInit {
+        redirect: .Some(.Manual),
+    }) else { return .None }
+    request.stream_response = stream
+    .Some(move request)
 }
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
     if req.inner.method != "GET" { return error(405, "Method not allowed") }
-    let .Ok(url) = try std.url.parse(req.inner.url) else { return error(400, "Invalid URL") }
-    let path = match url.path {
+    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return error(400, "Invalid URL") }
+    let pathname = url.pathname()
+    let path = match pathname {
         "/service/hello" | "/chain" | "/dynamic/missing" | "/dynamic/cross-family" => "/",
         "/service/stream" => "/json",
         "/service/missing" => "/missing",
@@ -42,13 +43,13 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
         "/assets/missing" => "/missing.txt",
         _ => return error(404, "Not found"),
     }
-    let .Some(out) = request(path, url.path.ends_with("/stream")) else { return error(500, "Invalid request") }
-    if url.path.starts_with("/assets/") { return env.ASSETS().fetch(move out, State {}) }
-    if url.path.starts_with("/dynamic/") {
-        let name = if url.path == "/dynamic/missing" { "MISSING" } else { "ASSETS" }
+    let .Some(out) = request(path, pathname.ends_with("/stream")) else { return error(500, "Invalid request") }
+    if pathname.starts_with("/assets/") { return env.ASSETS().fetch(move out, State {}) }
+    if pathname.starts_with("/dynamic/") {
+        let name = if pathname == "/dynamic/missing" { "MISSING" } else { "ASSETS" }
         return env.service(name).fetch(move out, State { expect_invalid: true })
     }
-    env.ORIGIN().fetch(move out, State { chain: url.path == "/chain" })
+    env.ORIGIN().fetch(move out, State { chain: pathname == "/chain" })
 }
 
 pub fn fetch_resume(move event: worker.Event, state: State, ctx: worker.Context) -> worker.Step<State> {

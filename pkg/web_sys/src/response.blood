@@ -36,7 +36,7 @@ impl Body for Response {
     fn headers(value: Self) -> view Headers { value.headers }
 }
 
-/// Computed from status. `ok(text)` is reserved for the Worker shorthand.
+/// Fetch's `ok` getter, computed from status.
 pub fn Response.is_ok(r: Response) -> bool { r.status >= 200 && r.status <= 299 }
 
 /// Blood's built-in `.clone()` is a structural copy and cannot report failure.

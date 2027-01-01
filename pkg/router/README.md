@@ -32,7 +32,8 @@ pub fn fetch(req: worker.Request) -> worker.Response {
 ## Matching
 
 Register routes with `get`, `head`, `post`, `put`, `patch`, `delete`,
-`options`, `any`, or `route("PURGE", path, handler)`. Methods are uppercased.
+`options`, `any`, or `route("PURGE", path, handler)`. Fetch uppercases DELETE,
+GET, HEAD, OPTIONS, POST and PUT. Other method names are case-sensitive.
 The router compares host constraints first, then path segments from left to right:
 
 1. A literal like `/users/new` beats `/users/:id`.

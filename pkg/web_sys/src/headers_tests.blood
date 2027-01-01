@@ -299,8 +299,8 @@ test "header and method tokens keep case rules across scan boundaries" {
 }
 
 priv fn worker_inherited_request(headers: Headers) -> Request fails { RequestError } {
-    Request.new(Request {
-        worker: true, inherited_credentials: true,
+    Request.new_worker(Request {
+        inherited_credentials: true,
         url: "https://example.org/", headers: headers.clone(),
     }, RequestInit { redirect: .Some(.Manual) })?
 }

@@ -29,18 +29,16 @@ pub fn start() {}
 
 /// Select live request input only for the streaming upload route.
 pub fn fetch_stream(req: worker.Request) -> bool {
-    let .Ok(url) = try std.url.parse(req.inner.url) else { return false }
-    url.path == "/kv/stream" && req.inner.method == "PUT"
+    let .Ok(url) = try web_api.URL.new(req.inner.url) else { return false }
+    url.pathname() == "/kv/stream" && req.inner.method == "PUT"
 }
 
 priv fn plain(status: u16, message: str) -> worker.Response {
-    let response = worker.Response.ok(message)
-    response.inner.status = status
-    response
+    worker.Response.new(.Text(message.clone()), web_api.ResponseInit { status }) ?? worker.Response.error()
 }
 
 priv fn empty(status: u16) -> worker.Response {
-    worker.Response.new(.Empty, worker.ResponseInit { status: status }) ?? plain(500, "Response error")
+    worker.Response.new(.Empty, web_api.ResponseInit { status: status }) ?? plain(500, "Response error")
 }
 
 priv fn method_not_allowed() -> worker.Response {
@@ -52,7 +50,7 @@ priv fn json_reply<T: std.Json>(value: T) -> worker.Response {
 }
 
 priv fn bytes_reply(move bytes: Vec<u8>) -> worker.Response {
-    let init = worker.ResponseInit {}
+    let init = web_api.ResponseInit {}
     let .Ok(_) = try init.headers.set("Content-Type", "application/octet-stream") else {
         return plain(500, "Response error")
     }
@@ -70,14 +68,6 @@ priv fn kv_error(err: worker.KvError) -> worker.Response {
     }
 }
 
-priv fn query_value(query: Option<str>, key: str) -> Option<str> {
-    let .Some(raw) = query else { return .None }
-    let value = std.url.query_param(raw, key) catch {
-        NotFound { .. } | std.Malformed { .. } => return .None,
-    }
-    .Some(value)
-}
-
 priv fn parse_json_bytes(move bytes: Vec<u8>) -> Option<std.json.Value> {
     let .Ok(text) = try std.text.from_utf8(bytes) else { return .None }
     let .Ok(value) = try std.json.decode<std.json.Value>(text) else { return .None }
@@ -86,7 +76,7 @@ priv fn parse_json_bytes(move bytes: Vec<u8>) -> Option<std.json.Value> {
 
 priv fn stream_reply(move body: worker.KvBody) -> worker.Response {
     let worker.KvBody { metadata, stream } = move body
-    let init = worker.ResponseInit {}
+    let init = web_api.ResponseInit {}
     let .Ok(_) = try init.headers.set("Content-Type", "application/octet-stream") else {
         return plain(500, "Response error")
     }
@@ -113,7 +103,7 @@ priv fn found(action: str, move value: worker.KvValue) -> worker.Response {
         let .Ok(text) = try std.text.from_utf8(value.bytes) else {
             return plain(500, "Stored text is not UTF-8")
         }
-        return worker.Response.ok(text)
+        return worker.Response.new(.Text(move text)) ?? worker.Response.error()
     }
     if action == "binary" { return bytes_reply(move value.bytes) }
     if action == "json" {
@@ -138,12 +128,13 @@ priv fn read_body_bytes(req: worker.Request) -> Option<Vec<u8>> {
 
 @derive(worker.Fetch)
 pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worker.Step<State> {
-    let .Ok(url) = try std.url.parse(req.inner.url) else {
+    let .Ok(url) = try web_api.URL.new(req.inner.url) else {
         return .Reply(plain(400, "Invalid URL"))
     }
     let method = req.inner.method.clone()
     let kv = env.STORE()
-    match url.path {
+    let path = url.pathname()
+    match path {
         "/kv/text" => {
             if method == "GET" {
                 return .Kv(kv.get(TEXT_KEY), State { action: "text" })
@@ -197,7 +188,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
         },
         "/kv/stream" => {
             if method == "GET" {
-                if query_value(url.query, "metadata").is_some() {
+                if url.params.get("metadata").is_some() {
                     return .Kv(kv.stream_with_metadata(STREAM_KEY), State { action: "stream" })
                 }
                 return .Kv(kv.stream(STREAM_KEY), State { action: "stream" })
@@ -230,7 +221,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
                 let .Some(text) = read_body_text(req) else {
                     return .Reply(plain(400, "Invalid request body"))
                 }
-                let seconds: u64 = match query_value(url.query, "seconds") {
+                let seconds: u64 = match url.params.get("seconds") {
                     .None => 60,
                     .Some(raw) => std.num.parse_u64(raw) catch {
                         std.Malformed { .. } | std.Overflow { .. } => return .Reply(plain(400, "Invalid seconds")),
@@ -244,8 +235,8 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
         },
         "/kv/list" => {
             if method != "GET" { return .Reply(method_not_allowed()) }
-            let prefix: str = query_value(url.query, "prefix") ?? "demo:"
-            let limit: Option<u32> = match query_value(url.query, "limit") {
+            let prefix: str = url.params.get("prefix") ?? "demo:"
+            let limit: Option<u32> = match url.params.get("limit") {
                 .None => .None,
                 .Some(raw) => {
                     let n = std.num.parse_u64(raw) catch {
@@ -255,7 +246,7 @@ pub fn fetch(req: worker.Request, env: worker.Env, ctx: worker.Context) -> worke
                     .Some(n.to_u32())
                 },
             }
-            let cursor: Option<str> = match query_value(url.query, "cursor") {
+            let cursor: Option<str> = match url.params.get("cursor") {
                 .None => .None,
                 .Some(raw) => if raw.is_empty() { .None } else { .Some(raw) },
             }

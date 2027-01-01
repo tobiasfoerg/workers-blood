@@ -689,7 +689,7 @@ async function hostResponse(response, scope, live, body = response.body, plainFe
     redirected: response.redirected === true, type_: response.type ?? "default",
     headers: [...response.headers], present: response.body !== null, cf: response.cf ?? null,
   }));
-  return wasm.worker_resume && info.length > metadataLimit ? { code: cacheCode.limit } : { code: cacheCode.hit, bytes, info };
+  return info.length > metadataLimit ? { code: cacheCode.limit } : { code: cacheCode.hit, bytes, info };
 }
 
 async function cacheOperation(op, body, scope, request) {
@@ -723,9 +723,8 @@ function fetchBinding(env, op) {
 
 async function outbound(op, body, scope, original) {
   const incoming = original.signal;
-  if (op.kind === "unsupportedCf" || op.cache === "invalid") {
-    return { code: cacheCode.invalid, info: encoder.encode(op.kind === "unsupportedCf"
-      ? "Unsupported outgoing cf options" : "Unsupported request cache mode") };
+  if (op.cache === "invalid") {
+    return { code: cacheCode.invalid, info: encoder.encode("Unsupported request cache mode") };
   }
   if (op.kind === "timeout") return { code: cacheCode.timeout };
   const signal = op.follows_request ? incoming : undefined;
@@ -1461,7 +1460,7 @@ async function runSteps(reply, invocation, request, scope, metadata) {
     const command = packet.subarray(4 + n);
     const family = reply.flags;
     const admission = callWasm(wasm.worker_admit, family, turn, reads);
-    const op = wasm.worker_resume && command.length > metadataLimit ? null : JSON.parse(decoder.decode(command));
+    const op = command.length > metadataLimit ? null : JSON.parse(decoder.decode(command));
     // State cannot retain a stream. Release an ignored GET before starting
     // another resource operation, so idle bodies cannot exhaust connections.
     discardDownloads(scope, op?.mode >>> 8);
@@ -1480,15 +1479,9 @@ async function runSteps(reply, invocation, request, scope, metadata) {
       ? { code: cacheCode.limit }
       : await operation(scope, op, reply.body, request, family);
     scope.native = scope.before = scope.after = scope.cacheCall = scope.openCache = undefined;
-    if (wasm.worker_resume) {
-      reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out, d) =>
-          wasm.worker_resume(a, state.length, b, info.length, c, bytes.length, d, metadata.length,
-            code, family, invocation, headOnly, out, out + 4, out + 8), metadata, empty, family === stepFlag.secret));
-    } else {
-      reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out) =>
-        wasm.worker_cache_resume(a, state.length, b, info.length, c, bytes.length,
-          code, invocation, headOnly, out, out + 4, out + 8)));
-    }
+    reply = inScope(invocation, scope, () => exchange(state, info, bytes, (a, b, c, out, d) =>
+        wasm.worker_resume(a, state.length, b, info.length, c, bytes.length, d, metadata.length,
+          code, family, invocation, headOnly, out, out + 4, out + 8), metadata, empty, family === stepFlag.secret));
   }
   return reply;
 }

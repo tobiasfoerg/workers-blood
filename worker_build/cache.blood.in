@@ -1,4 +1,3 @@
-// Shared by the original CacheStep and typed HTTP continuations.
 priv extern service CachePort {
     fn open(id: u64) = "blood_cache_open"
     fn lookup(id: u64) = "blood_cache_match"
@@ -32,18 +31,6 @@ priv struct CacheCommand {
     response: Option<ResponseInit>,
 }
 
-priv fn finish_cache(move step: worker.CacheStep, invocation: u64, head_only: bool,
-    mut length: u32, mut init_length: u32, mut flags: u32) -> u64 needs { CachePort } {
-    match move step {
-        .Reply(response) => finish_response(move response, invocation, head_only, mut length, mut init_length, mut flags),
-        .Pending(task) => {
-            let worker.CacheTask { operation: op, state } = move task
-            flags = 32
-            operation(move op, state, invocation, mut length, mut init_length)
-        },
-    }
-}
-
 priv fn operation(move op: worker.CacheOperation, state: [u8], invocation: u64,
     mut length: u32, mut init_length: u32) -> u64 needs { CachePort } {
     let worker.CacheOperation { cache, key, action } = move op
@@ -68,18 +55,23 @@ priv fn command(action: str, cache: worker.Cache, key: worker.CacheKey, options:
         match move response {
             .None => (),
             .Some(value) => {
+                let allowed = web_api.host_cache_put_allowed(key.url, web_api.normalize_method(key.method), value.inner)
                 let used = value.inner.body_used()
                 let worker.Response { inner, cf, manual_encoding } = move value
                 let web_api.Response { status, status_text, body, headers, .. } = move inner
                 let exact_length = body.stream_length()
                 let (bytes, mode) = web_api.outgoing(move body, invocation)
-                if used {
+                if !allowed && action != "store" {
+                    kind = "invalid"
+                } else if used {
                     kind = "used"
                 } else if mode == 16 || (mode != 0 && action == "store") {
                     kind = "stream"
                 } else if bytes is .Some(data) && data.len() > 4194304 {
                     kind = "limit"
                 } else {
+                    // Best-effort stores must still return the original reply.
+                    if !allowed { kind = "invalid" }
                     payload = move bytes
                     source_mode = mode
                     init = .Some(ResponseInit { status, status_text: move status_text,
@@ -93,7 +85,7 @@ priv fn command(action: str, cache: worker.Cache, key: worker.CacheKey, options:
     for pair in key.headers.raw_entries() {
         if pair.0 != "cf-cache-namespace" { pairs.push([pair.0.clone(), pair.1.clone()]) }
     }
-    let reject: u32 = match kind { "used" => 5, "stream" => 6, "limit" => 7, _ => 0 }
+    let reject: u32 = match kind { "used" => 5, "stream" => 6, "limit" => 7, "invalid" => 8, _ => 0 }
     let success: u32 = match kind { "put" => 2, "delete" => 4, _ => 1 }
     if reject == 0 {
         if cache.name.is_some() { CachePort.open(invocation) }
@@ -151,6 +143,7 @@ priv fn cache_result(code: u32, info: [u8], bytes: [u8], invocation: u64) -> wor
         5 => .Error(.BodyUsed),
         6 => .Error(.UnsupportedStream),
         7 => .Error(.LimitExceeded),
+        8 => .Error(.Invalid("Invalid cache put")),
         9 => {
             let name = std.text.from_utf8_slice(info) ?? ""
             if name == "TypeError" || name == "RangeError" { return .Error(.Invalid("Cache operation failed")) }

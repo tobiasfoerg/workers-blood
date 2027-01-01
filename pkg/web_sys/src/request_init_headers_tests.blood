@@ -10,10 +10,10 @@ test "Worker init construction does not allocate another owned header list" {
     let original = Request.new_worker(url, RequestInit { headers: .Some(move headers) })?
     assert std.perf.heap_bytes() - before <= 512
     let start_control = std.perf.heap_bytes()
-    let control = Request.new(original)?
+    let control = Request.new_worker(original)?
     let inherited_bytes = std.perf.heap_bytes() - start_control
     let start_changed = std.perf.heap_bytes()
-    let changed = Request.new(original, RequestInit { redirect: .Some(.Manual) })?
+    let changed = Request.new_worker(original, RequestInit { redirect: .Some(.Manual) })?
     assert std.perf.heap_bytes() - start_changed <= inherited_bytes + 512
     assert control.headers.raw_entries().len() == 64
     assert changed.headers.raw_entries() == original.headers.raw_entries()
@@ -94,10 +94,10 @@ test "owned Worker init headers adopt the Worker guard and preserve stored lines
     })?
     response.headers.freeze()
     let original = Request {
-        worker: true, inherited_credentials: true, url: "https://example.test/",
+        inherited_credentials: true, url: "https://example.test/",
         headers: Headers.new([("Authorization", "previous"), ("X-Original", "yes")])?,
     }
-    let copy = Request.new(original, RequestInit { headers: .Some(response.headers.clone()) })?
+    let copy = Request.new_worker(original, RequestInit { headers: .Some(response.headers.clone()) })?
     assert copy.headers.raw_entries() == [
         ("cookie", "session=new"), ("set-cookie", "a=1"), ("x-empty", ""),
         ("set-cookie", "b=2"), ("cookie", "theme=dark"), ("content-type", "text/plain "),
@@ -113,12 +113,12 @@ test "owned Worker init headers adopt the Worker guard and preserve stored lines
 test "Worker init metadata changes preserve inherited and replaced credential state" {
     let headers = Headers.new([("Cookie", "session=old"), ("Authorization", "previous")])?
     let base = Request {
-        worker: true, inherited_credentials: true, url: "https://example.test/", headers: move headers,
+        inherited_credentials: true, url: "https://example.test/", headers: move headers,
     }
-    let edited = Request.new(base, RequestInit { credentials: .Some(.Include) })?
+    let edited = Request.new_worker(base, RequestInit { credentials: .Some(.Include) })?
     edited.headers.append("Cookie", "theme=dark")?
     edited.headers.set("Authorization", "explicit")?
-    let forwarded = Request.new(edited, RequestInit { redirect: .Some(.Manual) })?
+    let forwarded = Request.new_worker(edited, RequestInit { redirect: .Some(.Manual) })?
     assert forwarded.should_omit_credential("cookie")
     assert !forwarded.should_omit_credential("authorization")
     assert forwarded.headers.get("cookie")? == .Some("session=old, theme=dark")

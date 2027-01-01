@@ -1,7 +1,7 @@
 # Portable Web APIs in Blood
 
-`web_api` contains the shared Fetch values. `worker` adds Cloudflare `cf`, the
-handler derives and `worker.Response.ok(text)`; both packages use the same
+`web_api` contains the shared Fetch values. `worker` adds Cloudflare `cf` and
+the handler derives. Both packages use the same
 header lists and body readers. A Worker handler can read `req.inner.method`,
 `req.inner.url`, `req.inner.headers.get("content-type")?` and `req.bytes()?`
 from a borrowed request. Use a `try` block or handle failures inside the
@@ -43,8 +43,7 @@ let request = web_api.Request.new(url)?
 `origin()`, `protocol()`, `username()`, `password()`, `host()`, `hostname()`,
 `port()`, `pathname()`, `search()` and `hash()`. `host()` includes a
 non-default port. `search()` and `hash()` include their delimiters for
-nonempty values. Use `url.href()` with SDKs that take string input, including
-`worker.Request.new`.
+nonempty values. Both `Request.new` and `worker.Request.new` accept a URL directly.
 
 `set_href(value)?` parses an absolute URL, replacing every component and the
 parameter list together; a failed parse leaves the old URL intact. The other
@@ -178,8 +177,8 @@ sources return `LiveBody`; use the streaming paths below.
   `Set-Cookie2`; the Worker wrappers use `Response.new_worker` and
   `Response.json_worker` for mutable server headers.
 - `Request.new(input, init)` starts a fresh request with an empty destination.
-  Browser-style requests apply Fetch mode and header guards; `Request.new_worker`
-  and copies of incoming Worker requests allow `Cookie` edits and ignore
+  Browser-style requests apply Fetch mode and header guards even when the input
+  came from a Worker. `worker.Request.new` uses `Request.new_worker` to allow `Cookie` edits and ignore
   browser mode restrictions. Worker outbound policy omits inherited credentials:
   replace a credential with `set` or supply fresh headers to opt in; appending
   keeps it inherited. Rejected construction leaves the original body untouched.
@@ -301,6 +300,9 @@ only identifies unmodified sources eligible for direct handoff.
   server-side value APIs rather than a full DOM form model.
 
 ## Standards and verification
+
+See the [standards and package coverage matrix](STANDARDS.md) for sources,
+verification scope, host-only behavior and limitations.
 
 The package targets WHATWG Fetch, Streams, DOM abort, Encoding, URL/IDNA, File
 API and Infra Base64, plus ECMAScript JSON serialization. Tests are fixture
