@@ -12,6 +12,14 @@ test "TextDecoder accepts UTF-8 labels with ASCII whitespace" {
     }
 }
 
+test "TextDecoder trims long ASCII padding without accepting interior or non-Infra whitespace" {
+    let padding = std.text.repeat(" \t\r\n\u{C}", 8192)
+    assert TextDecoder.new("${padding}UtF-8$padding")?.encoding() == "utf-8"
+    for label in ["", "\u{B}utf8", "utf8\u{A0}", "utf- 8", "UTF-8-xxxxxxxxxxxxxxxxxxxxx"] {
+        assert (try TextDecoder.new("${padding}${label}$padding")).err() is .Some(.UnsupportedEncoding)
+    }
+}
+
 test "TextDecoder suppresses only the initial BOM across empty and split chunks" {
     let d = TextDecoder.new()?
     assert d.decode([], true)? == ""

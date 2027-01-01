@@ -226,6 +226,38 @@ test "materializing a local text stream reuses valid bytes and decodes once" {
     assert Response.new(.Stream(move malformed))?.bytes()? == std.bytes.of_str("x��")
 }
 
+test "local text streams materialize exact bytes at inline and chunk boundaries" {
+    for size in [0u64, 1, 22, 23, 24, 25, 65535, 65536, 65537, 1048576] {
+        let input = tee_ascii_prefix(size, [])
+        let stream = Response.new(.Bytes(input.clone()))?.text_stream()?
+        let rebuilt = Response.new(.Stream(move stream))?
+        assert rebuilt.body().stream_length() == .Some(size)
+        assert rebuilt.bytes()? == input
+    }
+}
+
+test "materialization distinguishes a decoded text stream from a raw byte tail" {
+    let raw = std.bytes.of_str("\u{feff}\u{feff}abcdefghijklmnopqr")
+    raw.push(0xe2)
+    raw.push(0x82)
+    let stream = Response.new(.Bytes(raw.clone()))?.text_stream()?
+    let rebuilt = Response.new(.Stream(move stream))?
+    let expected = "\u{feff}abcdefghijklmnopqr�"
+    assert rebuilt.body().stream_length() == .Some(expected.len())
+    assert rebuilt.bytes()? == std.bytes.of_str(expected)
+
+    // At the same offset a byte stream preserves both the second BOM and
+    // the unfinished UTF-8 scalar, without inserting a replacement character.
+    let expected_tail = raw[3..raw.len()].to_vec()
+    let raw_stream = ReadableStream {
+        local: .Some(move raw),
+        cursor: ByteCursor { position: std.cell.Cell.new(3) },
+    }
+    let bytes = Response.new(.Stream(move raw_stream))?
+    assert bytes.body().stream_length() == .Some(expected_tail.len())
+    assert bytes.bytes()? == expected_tail
+}
+
 test "materialized streams do not retain the decoder's growth capacity" {
     let stream = Response.new(.Text(std.text.repeat("A", 65536 + 65537)))?.text_stream()?
     tee_skip_chunks(stream, 1)?
@@ -522,6 +554,21 @@ test "local text stream length matches lossy decoding across malformed and bound
         })
     }
     check_stream_length_differential(dense)?
+}
+
+test "local text length recovers after runs of incomplete UTF-8 sequences" {
+    let cases: Vec<(Vec<u8>, str)> = [
+        ([0xc2], "\u{a0}"), ([0xe0, 0xa0], "\u{800}"), ([0xf4, 0x8f, 0x80], "\u{10f000}"),
+    ]
+    for (prefix, valid) in cases {
+        let bytes = std.bytes.Bytes.new()
+        for _ in 0..24 { bytes.push_bytes(prefix) }
+        bytes.push_str(valid)
+        bytes.push_str("é 日本語 🌍")
+        for _ in 0..32 { bytes.push_byte(0x80) }
+        for _ in 0..24 { bytes.push_bytes(prefix) }
+        check_stream_length_differential(bytes.into_vec())?
+    }
 }
 
 priv fn stream_mixed_bytes(lines: u64, invalid: bool) -> Vec<u8> {

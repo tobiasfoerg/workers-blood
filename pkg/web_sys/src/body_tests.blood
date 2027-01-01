@@ -270,6 +270,29 @@ test "blob MIME extraction preserves parameter order and charset with many param
     assert res.blob()?.type_() == "text/plain;keep=\"a;b\"${params};charset=MiXeD"
 }
 
+test "blob MIME quoted parameters retain sparse escapes and Latin-1 exactly" {
+    let filler = std.text.repeat("A,é;\tY", 97)
+    let raw = "TeXt/Plain;Charset=\"First\", text/plain;NOTE=\"$filler\\\"$filler\\\\$filler\";invalid=\"$filler\x7f\";T=\"a\\b\";E=\"\""
+    let res = Response.new(.Bytes([0, 195, 169]), ResponseInit { headers: Headers.new([("Content-Type", raw)])? })?
+    let blob = res.blob()?
+    assert blob.type_() == "text/plain;note=\"$filler\\\"$filler\\\\$filler\";t=ab;e=\"\";charset=First"
+    assert blob.bytes() == [0, 195, 169]
+
+    let truncated = Response.new(.Empty, ResponseInit { headers: Headers.new([("Content-Type", "text/plain;note=\"$filler\\")])? })?
+    assert truncated.blob()?.type_() == "text/plain;note=\"$filler\\\\\""
+}
+
+test "multipart decoding keeps an escaped and case-sensitive quoted boundary" {
+    let prefix = std.text.repeat("aB", 24)
+    let boundary = "$prefix+,MiXeD"
+    let raw = "multipart/form-data;BOUNDARY=\"$prefix\\+,MiXeD\";boundary=ignored"
+    let res = Response.new(.Text("--$boundary\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nok\r\n--$boundary--\r\n"), ResponseInit {
+        headers: Headers.new([("Content-Type", raw)])?,
+    })?
+    let form = provide { TestFileClock } { res.form_data()? }
+    assert form.get("x") is .Some(.Text("ok"))
+}
+
 test "multipart decoding keeps the first valid boundary with many MIME parameters" {
     let mime = "multipart/form-data;BOUNDARY="
     for i in 0u64..80 { mime.push(";X-$i=One") }

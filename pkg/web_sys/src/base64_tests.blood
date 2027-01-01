@@ -167,6 +167,44 @@ test "btoa fast paths match the byte conversion reference across ASCII and Latin
     }
 }
 
+test "binary base64 handles mixed Latin-1 runs and rejects a late non-Latin-1 scalar" {
+    for gap in [1u64, 7, 15, 30, 31, 32, 33, 63, 64, 65, 127, 128, 255, 256, 257] {
+        let raw = std.bytes.Bytes.new()
+        let text = std.bytes.Bytes.new()
+        for i in 0..4099 {
+            let b: u8 = if i % (gap + 2) >= gap {
+                (128 + (i * 13 + 127) % 128).to_u8()
+            } else {
+                (i % 128).to_u8()
+            }
+            raw.push_byte(b)
+            let _ = text.push_scalar(b.to_u32())
+        }
+        let encoded = std.enc.base64_str(raw.view_of(), .Standard)
+        let binary = text.into_str_lossy()
+        assert btoa(binary)? == encoded
+        assert atob(encoded)? == binary
+        let ascii = std.text.repeat("A", gap)
+        for bad in ["\u{100}", "€", "😀"] {
+            assert rejects_btoa("é${ascii}${bad}${ascii}")
+            assert rejects_btoa("${ascii}${bad}é${ascii}")
+        }
+    }
+}
+
+test "atob validates split padding before a long Infra whitespace trailer" {
+    let tail = std.text.repeat(" \t\r\n\u{C}", 4096)
+    for count in [0u64, 1, 2, 8, 64] {
+        let digits = std.text.repeat("Z m\t9\nv\r", count)
+        let decoded = std.text.repeat("foo", count)
+        assert atob("${digits}Y Q =\t=${tail}")? == "${decoded}a"
+        assert atob("${digits}Y R${tail}")? == "${decoded}a"
+        for bad in ["Y Q =A", "A B C=A", "Y Q ===", "Y Q =\u{B}=", "Y Q =\u{A0}=", "Y Q =\t=A"] {
+            assert rejects_atob("${digits}${bad}${tail}")
+        }
+    }
+}
+
 test "atob fast path is differentially identical on short forged quanta and padding" {
     let alphabet = ["A", "Z", "/", "+", "=", " ", "\t", "\n", "\r", "\u{C}", "!", "\u{FF}"]
     for a in alphabet {
