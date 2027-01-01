@@ -1,8 +1,8 @@
-// Compare the native Node EventTarget with a Blood handler in local Wrangler.
+// One local Worker exercises EventTarget on GET and stream transfers on POST.
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
@@ -41,11 +41,13 @@ try {
     join(app, "src/main.blood"),
     `namespace app
 ${fixture}
+${readFileSync("pkg/web_sys/fixtures/stream_pipe.blood.in", "utf8")}
 @derive(worker.Start)
 pub fn start() {}
 
 @derive(worker.Fetch)
-pub fn fetch(_req: worker.Request) -> worker.Response {
+pub fn fetch(req: worker.Request) -> worker.Response {
+    if req.inner.method == "POST" { return pipe_request(req) }
     let .Ok(calls) = try event_trace() else { return worker.Response.error() }
     worker.Response.json(calls) ?? worker.Response.error()
 }
@@ -53,7 +55,7 @@ pub fn fetch(_req: worker.Request) -> worker.Response {
   )
   const env = { ...process.env }
   delete env.BLOOD_DB
-  execFileSync("blood", ["run", "worker_build", "--", "app.fetch"], {
+  execFileSync("blood", ["run", "--frozen", "worker_build", "--", "app.fetch", "--stream"], {
     cwd: app,
     env,
     stdio: "inherit",
@@ -109,6 +111,21 @@ pub fn fetch(_req: worker.Request) -> worker.Response {
     assert.deepEqual(await response.json(), expected)
   }
   console.log("EventTarget: Blood in Wrangler matched native JavaScript", expected)
+  for (const size of [1, 65536, 65537, 262147]) {
+    const body = Buffer.alloc(size)
+    for (let i = 0; i < size; i++) body[i] = i % 251
+    const response = await fetch(origin, {
+      method: "POST",
+      body,
+      signal: AbortSignal.timeout(10000),
+    })
+    assert.equal(response.status, 200, logs)
+    const bytes = Buffer.from(await response.arrayBuffer())
+    assert(bytes.equals(Buffer.concat([body, Buffer.from([33, 42])])), `pipe mismatch at ${size}`)
+  }
+  console.log(
+    "Streams: bounded stall, transform failure, cancellation and live transfer with one flush passed",
+  )
 } finally {
   if (child?.pid && child.exitCode === null && child.signalCode === null) {
     const exited = once(child, "exit")

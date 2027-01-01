@@ -328,7 +328,11 @@ comparisons, not a full browser WPT run. They cover the 228 Encoding labels,
 WHATWG encoding indices and decoder vectors, WPT-derived decoder and JSON
 cases, multipart byte replay, header/MIME rules, abort and stream lifecycle,
 file metadata and byte readers. Fatal streaming decoder errors reset BOM
-handling as in WPT, even where an installed runtime differs.
+handling as in WPT, even where an installed runtime differs. Portable
+`web_sys` types and these native tests remain independent of `worker`,
+`worker_build` and Cloudflare. The [outbound Fetch options matrix](OUTBOUND.md)
+and adapter fixtures/tests (`tests/outbound.mjs`, `tests/fetchers.mjs`) are
+SDK-only verification.
 
 Run the package checks from the repository root with Blood 0.0.30:
 
@@ -337,6 +341,14 @@ blood pkg fetch
 blood check --frozen
 blood lint
 node tools/bloods.mjs test
+```
+
+After `pnpm install --frozen-lockfile`, the real local Wrangler outbound suite
+builds temporary fixtures and exercises global Fetch, Service and Assets on
+ports 26340-26345 with local origins only:
+
+```sh
+node --unhandled-rejections=strict pkg/web_sys/tests/outbound.mjs
 ```
 
 The [KV JSON adapter tests](fixtures/kv_json_scan.md) run separately in a

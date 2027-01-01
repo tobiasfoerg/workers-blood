@@ -140,10 +140,14 @@ generated layer supplies the clock; Blood traits cannot declare effects.
 
 Build a fresh request to a trusted HTTP(S) URL. The transport omits inherited
 `Cookie` and `Authorization` even after `append`; `set` or fresh headers opt
-into forwarding them. `.Follow` can send explicit credentials across origins.
-Use `.Manual` and validate each destination for sensitive requests.
-`.Error` rejects redirect statuses even without `Location`. HTTP 4xx/5xx
-responses arrive as `.Fetched`; transport errors arrive as `.Failed`.
+into forwarding them. `.Follow` can send explicit `Cookie` headers across
+origins; workerd strips `Authorization` on cross-origin redirects, and a
+Service binding follows a redirect by dispatching the redirected URL to the
+bound service. Use `.Manual` and validate each destination for sensitive
+requests. `.Error` rejects redirect statuses even without `Location`. HTTP
+4xx/5xx responses arrive as `.Fetched`; transport errors arrive as `.Failed`.
+See [outbound Fetch options](../pkg/web_sys/OUTBOUND.md) for the per-target
+classification, observed host inputs and migration guidance.
 
 Request construction and cloning preserve `integrity` metadata. The Worker
 adapter cannot verify response integrity. Global Fetch, Service and Assets
@@ -155,14 +159,18 @@ The adapter does not forward `mode`, `credentials`, `referrer`,
 `referrer_policy`, `priority` or `keepalive` as host Fetch options.
 These fields describe the portable request. Do not rely on them for browser
 CORS enforcement, cookie handling or scheduling. The header rules above
-apply independently of `credentials`.
+apply independently of `credentials`. Default cache adds no host option.
+The adapter forwards `no-store` and `no-cache`; other modes return
+`.Failed(.Invalid("Unsupported request cache mode"))`
+before binding lookup, payload serialization or upload transfer.
 
 Pass `req.inner.signal` to follow a client disconnect. Combine it with
 `web_sys.AbortSignal.timeout(ms)` via `AbortSignal.any` for a deadline
 (`needs { web_sys.AbortTimer }`). A local controller is snapshotted at
 `.Fetch`. Read its reason before dispatch. Timeouts and linked disconnects
 remain active through a streamed body; after headers they fail the stream.
-Disconnect notification depends on the runtime and compatibility flags.
+Disconnect notification depends on the runtime and compatibility flags; see
+the outbound Fetch test limits for local Wrangler.
 
 ### Cache
 
