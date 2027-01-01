@@ -30,6 +30,48 @@ Run `node pkg/web_sys/tests/kv-binary.mjs` for single-key KV boundary, cancellat
 
 Before binding generation, the runner aligns both `workspace.blood` and the builder's staged workspace pin in disposable copies. It prints any alignment and records `baseCommit`, `blood.pins` and `base.pins` in `versions.json`. `workspace` and `builder` are the original pins; `effective` is the compiler used. An `aligned` result measures the revision's sources with adjusted pins. It does not validate the revision's original toolchain. Missing or ambiguous pins and compiler version mismatches stop the run.
 
+## PR comments
+
+After both workflows land on `main`, [PR benchmarks](../.github/workflows/benchmark.yml)
+runs on open, reopen, synchronize and ready for review for same-repository PRs into `main`.
+The introducing PR has no base-side driver. Existing PRs need a new event. Forks and runs
+without a single verified PR association get no report. A push to `main` alone does not
+refresh comments. Each comment identifies the revisions it covers.
+
+The read-only job checks out the event's base and sets `BENCH_HEAD` so `vp run bench:pr`
+archives both exact SDK commits. Driver, fixture, dependencies and compiler come from
+the base, including when a PR edits the benchmark. The full merge-base diff counts both
+sides of renames and deleted paths. A later docs commit keeps earlier SDK edits in scope.
+[Selection](ci/scope.mjs) covers both concurrency levels: JSON response changes select
+JSON, KV implementation changes select get/use/chain at all sizes, and shared or unknown
+paths within the archived SDK select all 24 cases. Only `workspace.blood`, `worker/`,
+`worker_build/` and `pkg/{router,tracing,web_sys}/` can trigger timing. Markdown, portable
+tests/fixtures and the base-only `pkg/web_sys/bench/` fixture are excluded. Example,
+workflow, JS dependency and driver edits alone skip installation and timing because
+both builds would use identical SDK inputs. Symlinks and submodules are unsupported.
+
+Enable GitHub Actions with GitHub-hosted Ubuntu runners and allow the pinned checkout,
+setup-node and upload-artifact actions. The job downloads checksum-verified Linux x86-64
+Blood 0.0.28, installs Clang/LLD and uses Node 24, pnpm 10.34.7 and the frozen lockfile.
+Update the archive and checksum with the workspace pin. No Cloudflare credentials,
+repository secrets, shared caches or self-hosted runners are needed.
+
+The [reporter](../.github/workflows/benchmark-report.yml) runs from the default branch
+on `workflow_run` completion. It requires `actions: read`, `contents: read` and
+`pull-requests: write` for `GITHUB_TOKEN`. It checks the run and live PR, recomputes
+scope from paginated PR files and reads only bounded JSON from the run's artifact.
+It updates one marked GitHub Actions bot comment, including failures, unsupported
+results, a changed base or removal of previously affected paths. New unrelated PRs
+stay silent. GitHub's 3,000-file API limit can prevent scope verification.
+Results are untrusted and hosted timing is noisy. Reproduce locally before drawing
+conclusions. No throughput threshold gates merges; leave these jobs optional.
+
+Run `node --test pkg/web_sys/tests/benchmark-report.mjs` with Git, zip and unzip.
+The writer uses [GitHub's `queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+so a stale completion cannot displace a pending report. actionlint 1.7.12 doesn't
+recognize this key yet; check the rest with
+`actionlint -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/benchmark*.yml`.
+
 ## Workloads
 
 Append `-c1` or `-c8` for one or eight concurrent request lanes. For KV replace `N` with `64`, `131072` or `2097152` bytes.

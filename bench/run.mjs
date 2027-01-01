@@ -17,11 +17,15 @@ if (!Number.isInteger(pairs) || pairs < 2 || selected.some(id => !cases.has(id))
   throw new Error(`Expected BENCH_PAIRS >= 2 and BENCH_CASES from ${[...cases.keys()]}`)
 }
 const base = pr ? command("git", ["rev-parse", "--verify", "--end-of-options", `${process.env.BENCH_BASE || "origin/main"}^{commit}`]) : null
+// CI keeps the driver, fixture and dependencies at the base revision.
+const revision = pr && process.env.BENCH_HEAD
+  ? command("git", ["rev-parse", "--verify", "--end-of-options", `${process.env.BENCH_HEAD}^{commit}`])
+  : null
 const names = pr ? ["blood", "base"] : ["blood", "rust", "ts"]
 const strobe = resolve("node_modules/.bin/strobe")
 const require = createRequire(import.meta.resolve("../examples/kv/node_modules/wrangler/package.json"))
 const versions = {
-  mode, baseCommit: base, head: command("git", ["rev-parse", "HEAD"]), status: command("git", ["status", "--short"]),
+  mode, baseCommit: base, head: revision ?? command("git", ["rev-parse", "HEAD"]), status: command("git", ["status", "--short"]),
   node: process.version, strobe: command(strobe, ["--version"]), wrangler: require("./package.json").version,
   workerd: require("workerd/package.json").version, selected, pairs: check ? null : pairs,
 }
@@ -122,7 +126,7 @@ async function memory({ name, port, child }) {
 
 const builds = {}
 const toolchain = bloodToolchain()
-for (const name of names) builds[name] = build(root, name, name === "base" ? base : null, toolchain)
+for (const name of names) builds[name] = build(root, name, name === "base" ? base : revision, toolchain)
 versions.seed = populate(root, builds.blood.dir)
 for (const name of names) {
   const { dir, ...info } = builds[name]
