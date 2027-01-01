@@ -151,6 +151,24 @@ as strings. Never fall back to `text` for secrets or put exposed values in
 state, errors, logs or responses. [Platform traces](../pkg/tracing/README.md)
 can include URLs, keys, SQL text and bookmarks.
 
+### Service and static asset fetches
+
+`env.ORIGIN().fetch(move request, move state)` calls a configured service;
+`env.ASSETS().fetch(move request, move state)` calls the asset handler.
+Both return `Step<State>` and resume through `.Fetched` or `.Failed` on
+any typed event. Use `worker.Request.new` with a valid HTTP(S) URL and
+the [outbound HTTP rules](#http), including redirect and credential handling.
+The same limits, signal snapshot, streaming and operation budget apply.
+An HTTP 404 is a response. Rejected calls report `.Network`; an unavailable,
+stale or wrong-family binding reports `.Invalid`. A failed selection never
+falls back to global Fetch.
+
+Use `--typed` to include the manifest. `env.service(name)` and `env.assets(name)`
+can select only declared names in their own family. The runtime checks for a
+callable `fetch`; Wrangler supplies the configured receiver. Only HTTP is
+supported; RPC and dynamic dispatch are outside this API. See the
+[local example](../examples/fetchers/README.md).
+
 ### KV
 
 Return `.Kv(env.STORE().get(key), move state)` and distinguish `.Found`,

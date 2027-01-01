@@ -1,7 +1,7 @@
 # workers-blood
 
 Write Cloudflare Workers in Blood. The [SDK](worker/README.md) provides HTTP
-handlers, streaming bodies, Cache, KV, R2 and D1. The [builder](worker_build/README.md)
+handlers, streaming bodies, service and static asset fetches, Cache, KV, R2 and D1. The [builder](worker_build/README.md)
 compiles the handler to WebAssembly and generates the JavaScript entrypoint
 that connects it to the Workers runtime.
 
@@ -23,6 +23,7 @@ use local resources and need no Cloudflare credentials.
 ## Where to start
 
 - [Basic responses](examples/basic/README.md) and [a caching proxy](examples/proxy/README.md).
+- [Call a local Worker and serve static assets](examples/fetchers/README.md).
 - [KV](examples/kv/README.md), [R2](examples/r2/README.md) and [D1](examples/d1/README.md) with [generated bindings](worker_build/README.md#generated-bindings).
 - [Portable Web APIs](pkg/web_sys/README.md) and [tracing](pkg/tracing/README.md).
 - [Local Strobe benchmarks](bench/README.md): compare Blood with workers-rs, TypeScript or a Git revision.
@@ -40,7 +41,7 @@ blood test pkg/web_sys --engine native --release
 vp run build
 ```
 
-The tests cover the portable package. The build compiles all five Workers;
+The tests cover the portable package. The build compiles all example Workers;
 use the example guides to exercise runtime bindings locally.
 
 ## Commits

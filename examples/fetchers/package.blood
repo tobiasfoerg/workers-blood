@@ -1,0 +1,6 @@
+Package {
+    name: "fetchers_demo"
+    deps: [Dep { name: "worker", caps: [] }]
+    caps: []
+    src: "src"
+}

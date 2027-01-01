@@ -69,6 +69,15 @@ do **not** inherit root KV, R2, D1 or variable declarations. The target,
 effective compatibility date and flags contribute to drift detection.
 Resource IDs and variable values stay out of generated source.
 
+[`services`](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/)
+entries generate `worker.Service` accessors. Named environments declare their
+own services. [`assets.binding`](https://developers.cloudflare.com/workers/static-assets/binding/)
+generates a `worker.Assets` accessor. Wrangler inherits the root `assets`
+object unless the environment replaces it. Directory-only assets have no
+accessor. Set `run_worker_first` when matching files should reach your handler.
+The generated selector pairs each name with its family and exposes only
+`fetch(request)` through the existing HTTP continuation.
+
 For punctuation, keywords or collisions, map the original name to a
 stable method in `bindings.aliases.jsonc` beside the Wrangler config,
 for example `{"my-cache":"CACHE"}`. This leaves the runtime name unchanged.
