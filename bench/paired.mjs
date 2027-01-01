@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert"
-import { cases, sample, sampleCount } from "./workload.mjs"
+import { cases, sampleCount } from "./workload.mjs"
 
 function median(values) {
   const sorted = values.toSorted((a, b) => a - b)
@@ -27,17 +27,4 @@ export function summarize(row, id, count) {
     base: median(row.pairs.map(p => p.base.rps)), head: median(row.pairs.map(p => p.head.rps)),
     estimate: median(changes), lo: Math.min(...changes), hi: Math.max(...changes), n: count,
   }
-}
-
-export async function paired(id, base, head, count, measure = sample) {
-  const pairs = []
-  for (let i = 0; i < count; i++) {
-    const first = i % 2 ? head : base
-    const second = i % 2 ? base : head
-    console.log(`${id} pair ${i + 1}/${count}: ${first.name} then ${second.name}`)
-    const a = await measure(first.port, id)
-    const b = await measure(second.port, id)
-    pairs.push(i % 2 ? { base: b, head: a } : { base: a, head: b })
-  }
-  return { id, pairs }
 }

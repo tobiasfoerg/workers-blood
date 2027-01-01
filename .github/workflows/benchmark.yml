@@ -78,7 +78,7 @@ jobs:
           BENCH_PAIRS: ${{ steps.plan.outputs.pairs }}
         run: |
           test "$GITHUB_ACTIONS" = true
-          unset BENCH_ENGINE DELTICK_DIR
+          unset DELTICK_DIR
           timeout --verbose --kill-after=15s 10m pnpm exec vp run bench:pr || {
             status=$?
             echo "::error::Benchmark exited $status (124 = 10 minute timeout). Check the last stage or case above."

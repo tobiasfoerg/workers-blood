@@ -22,16 +22,14 @@ The runner downloads [Deltick](https://github.com/tobiasfoerg/deltick) at the [p
 
 `BENCH_PORT` selects the first loopback port (19700 by default); each server uses two. `BENCH_CASES` selects comma-separated HTTP IDs. Deltick comparisons accept even `BENCH_PAIRS` from 2 to 1000 (default 8). `BENCH_CASE_TIMEOUT_MS` optionally caps each comparison. The CLI has a 30-second limit per HTTP sample including readiness and warmup. The runner starts local Wrangler with independently cloned KV seeds, checks all routes and limits with Node and stops the server groups on exit.
 
-`bench`, `bench:check` and `bench:pr` use Deltick by default. Local overrides:
+Every benchmark requires Deltick. To use a local Git checkout without a download:
 
 ```sh
 # Use the pinned Git object without downloading it. Working edits are ignored.
 DELTICK_DIR=/path/to/deltick pnpm exec vp run bench:check
-# Use the original Node measurement client.
-BENCH_ENGINE=node BENCH_BASE=HEAD pnpm exec vp run bench:pr
 ```
 
-GitHub Actions ignores these overrides. Invalid configuration or failed validation stops the run. There is no automatic fallback.
+GitHub Actions ignores `DELTICK_DIR`. Invalid configuration or failed validation stops the run.
 
 ## Local reports and optional limits
 
@@ -67,7 +65,7 @@ The CLI compares external loopback authorities with `--warmup 0`. Each sample ch
 
 `bench/out/` contains the [usual paired summaries](../README.md#reading-results) and one raw `<control>-<case>.json` per timed comparison. Use only a successful run with `ok: true` and included observations. `sample.ns` measures the batch; `sample.latency_ns` holds individual request latencies. The adapter verifies counts, side order, throughput and nearest-rank p50/p95/p99 before writing the shared `summary.jsonl` metrics. A p99 with fewer than 100 requests is the slowest request. The shared summary uses median paired throughput changes and observed ranges. The CLI's own batch-time comparisons are separate.
 
-Deltick measures through buffering, HTTP framing and validation. Node compares chunks as they arrive and manages connections through its own agent. Even with matched requests and warmups, client work and connection lifetimes differ. Keep these timing series separate. Stream measurements cover the whole response.
+Deltick measures through buffering, HTTP framing and validation. Stream measurements cover the whole response. Compare results only across runs with matching transport settings.
 
 `ttfb_p50_ns`, `ttfb_p95_ns` and `ttfb_p99_ns` measure time to first byte; null means unavailable. `p50_ns`, `p95_ns` and `p99_ns` measure completion, including body validation. A difference between percentiles cannot establish an individual request's transfer time.
 

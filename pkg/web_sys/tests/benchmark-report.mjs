@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { affected, smoke, smokePairs } from "../../../bench/ci/scope.mjs"
-import { paired, summarize } from "../../../bench/paired.mjs"
+import { summarize } from "../../../bench/paired.mjs"
 import { decode, report, table } from "../../../bench/ci/report.mjs"
 import { libraryRevision } from "../../../bench/deltick-pin.mjs"
 
@@ -94,25 +94,14 @@ test("smoke keeps each affected route and both JSON cases, without widening scop
   ])
 })
 
-test("alternate sides and summarize paired changes, not the ratio of medians", async () => {
-  const base = { name: "base", port: 1 }
-  const head = { name: "blood", port: 2 }
-  const ports = []
-  const rates = [100, 50, 400, 200]
-  const row = await paired(selected[0], base, head, 2, async port => {
-    ports.push(port)
-    return metrics(rates.shift())
-  })
-  assert.deepEqual(ports, [1, 2, 2, 1])
+test("summarize the median of paired changes", () => {
+  const row = { id: selected[0], pairs: [
+    { base: metrics(100), head: metrics(50) },
+    { base: metrics(200), head: metrics(400) },
+  ] }
   assert.deepEqual(summarize(row, selected[0], 2), {
     base: 150, head: 225, estimate: 0.25, lo: -0.5, hi: 1, n: 2,
   })
-  let calls = 0
-  await assert.rejects(paired(selected[0], base, head, smokePairs, async () => {
-    calls++
-    throw new Error("bad response")
-  }), /bad response/)
-  assert.equal(calls, 1)
 })
 
 test("collect accepts only the planned, complete comparison and verifies the summary", t => {
@@ -133,7 +122,7 @@ test("collect accepts only the planned, complete comparison and verifies the sum
     writeFileSync(join(dir, "summary.jsonl"), rows.map(r => JSON.stringify(r)).join("\n"))
     execFileSync(process.execPath, [resolve("bench/ci/measure.mjs"), "collect"], {
       cwd, stdio: "pipe", env: { PATH: process.env.PATH, BENCH_BASE: base, BENCH_HEAD: head, BENCH_CASES: selected.join(","),
-        GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, PR: pr, BENCH_ENGINE: "node" },
+        GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt, PR: pr },
     })
   }
   const rows = data.rows.map(row => ({

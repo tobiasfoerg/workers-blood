@@ -10,7 +10,7 @@ Run from the repository root on a quiet machine with stable power. Stop other bu
 
 ## Commands
 
-The [typed Deltick suite](pilot/README.md) is the default. Each run downloads the public [Deltick v0.1.0](https://github.com/tobiasfoerg/deltick/releases/tag/v0.1.0) source by commit and checks its SHA-256 before extraction. No separate checkout or GitHub credentials are required. For local offline use, set `DELTICK_DIR` to a trusted Git checkout containing the [pinned commit](deltick-pin.mjs). `BENCH_ENGINE=node` explicitly selects the original client locally. GitHub Actions ignores both overrides and requires the verified Deltick archive.
+All measurements use the [typed Deltick suite](pilot/README.md). Each run downloads the public [Deltick](https://github.com/tobiasfoerg/deltick) source by commit and checks its SHA-256 before extraction. No separate checkout or GitHub credentials are required. For local offline use, set `DELTICK_DIR` to a trusted Git checkout containing the [pinned commit](deltick-pin.mjs). GitHub Actions ignores that override and requires the verified Deltick archive. If Deltick is missing or invalid the run fails.
 
 ```sh
 pnpm exec vp run bench:check
@@ -138,7 +138,7 @@ The runner builds the checkout's actual typed Step adapter with tracing off and 
 
 ## Reading results
 
-Both clients warm the selected case with 16 requests, then measure one HTTP batch with persistent connections. For `bench:check` the [Node client](workload.mjs) uses eight warmups and eight requests; Deltick runs one normal batch per side. The timer includes full status, Content-Type and byte checks. It excludes builds, server startup, payload generation, warmup and reporting. A failed request invalidates the run. `rps` is correct responses per second; `p50_ms` and `p95_ms` are nearest-rank latencies within a batch. `correct` and `errors` track validation. Compare runs using the same engine; see [transport and resource limits](pilot/README.md#reading-results).
+Deltick warms the selected case with 16 requests, then measures one HTTP batch with persistent connections. `bench:check` runs one batch per side. The timer includes full status, Content-Type and byte checks. It excludes builds, server startup, payload generation, warmup and reporting. A failed request invalidates the run. `rps` is correct responses per second; `p50_ms` and `p95_ms` are nearest-rank latencies within a batch. `correct` and `errors` track validation. See [transport and resource limits](pilot/README.md#reading-results).
 
 For each pair the relative change is `head.rps / base.rps - 1`. The median summarizes those changes. The observed range spans the smallest and largest paired changes. It gives no confidence level or statistical verdict. Repeat measurements on a quiet machine before drawing conclusions.
 

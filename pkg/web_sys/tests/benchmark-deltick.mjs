@@ -7,37 +7,27 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { bloodToolchain } from "../../../bench/build.mjs"
-import { client, compile, engine, extractRelease, normalize } from "../../../bench/deltick.mjs"
+import { client, compile, extractRelease, normalize } from "../../../bench/deltick.mjs"
 import { cases, inputs, sampleCount } from "../../../bench/workload.mjs"
 import { reportOptions } from "../../../bench/report-options.mjs"
-
-test("Deltick is the default and Actions ignores local engine overrides", () => {
-  const local = { DELTICK_DIR: "./local" }
-  for (const mode of ["compare", "pr", "check"]) {
-    assert.equal(engine(mode, {}), "deltick")
-    assert.equal(engine(mode, { BENCH_ENGINE: "node" }), "node")
-    assert.equal(engine(mode, local), "deltick")
-    assert.equal(engine(mode, { ...local, BENCH_ENGINE: "node" }), "node")
-    assert.equal(engine(mode, { ...local, BENCH_ENGINE: "node", GITHUB_ACTIONS: "true" }), "deltick")
-  }
-  assert.equal(engine("deltick", {}), "deltick")
-  assert.throws(() => engine("compare", { BENCH_ENGINE: "unknown" }))
-})
 
 test("reject a changed public archive before attempting extraction", () => {
   assert.throws(() => extractRelease("unused", Buffer.from("changed")), /SHA-256 mismatch/)
 })
 
-test("missing hosted dependency fails before any build or local fallback", t => {
+test("missing Deltick stops both local and hosted runs before compilation", t => {
   const root = mkdtempSync(join(tmpdir(), "deltick-unavailable-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   writeFileSync(join(root, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 })
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
-    'import { compile } from "./bench/deltick.mjs"; compile(process.argv[1])', root], {
-    env: { PATH: root, GITHUB_ACTIONS: "true", DELTICK_DIR: root, BENCH_ENGINE: "node" }, encoding: "utf8",
-  })
-  assert.equal(child.status, 1)
-  assert.match(child.stderr, /Command failed: curl/)
+  for (const hosted of [false, true]) {
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e",
+      'import { compile } from "./bench/deltick.mjs"; compile(process.argv[1])', join(root, String(hosted))], {
+      env: { PATH: root, BENCH_ENGINE: "node", ...(hosted ? { GITHUB_ACTIONS: "true", DELTICK_DIR: root } : {}) },
+      encoding: "utf8",
+    })
+    assert.equal(child.status, 1)
+    assert.match(child.stderr, /Cannot stage required Deltick .*Command failed: curl/)
+  }
 })
 
 test("report policy is opt-in and cannot redirect Wrangler or overwrite a baseline", () => {
@@ -105,7 +95,7 @@ test("only complete, correctly ordered observations with matching latencies beco
 // An independent Node responder checks the actual wire schedule. Its response
 // oracle is the same one used for Wrangler preflight, including binary KV.
 test("typed suite verifies every lane and rejects wrong bytes, MIME and status",
-  { skip: engine("check", process.env) !== "deltick" }, async t => {
+  async t => {
     const root = mkdtempSync(join(tmpdir(), "deltick-client-test-"))
     t.after(() => rmSync(root, { recursive: true, force: true }))
     const suite = client(compile(root, bloodToolchain()), root)

@@ -1,5 +1,4 @@
 import http from "node:http"
-import { strict as assert } from "node:assert"
 
 const binary = "application/octet-stream"
 const sizes = [64, 131072, 2097152]
@@ -94,31 +93,4 @@ export async function verify({ name, port }) {
 
 export function sampleCount(test) {
   return test.size === 2097152 ? (test.clients === 8 ? 48 : 32) : test.clients * 8 + 64
-}
-
-export async function sample(port, id, quick = false) {
-  const test = cases.get(id)
-  assert(test, `unknown case ${id}`)
-  const items = inputs(test)
-  const count = quick ? 8 : sampleCount(test)
-  const run = async (n) => {
-    const times = []
-    await Promise.all(Array.from({ length: test.clients }, async (_, lane) => {
-      for (let i = lane; i < n; i += test.clients) {
-        const start = performance.now()
-        await read(port, ...items[i % items.length])
-        times.push(performance.now() - start)
-      }
-    }))
-    return times
-  }
-  await run(quick ? 8 : 16)
-  const start = performance.now()
-  const times = await run(count)
-  const elapsed = performance.now() - start
-  times.sort((a,b) => a - b)
-  return {
-    correct: times.length, errors: 0, rps: times.length * 1000 / elapsed,
-    p50_ms: times[Math.ceil(count * .5) - 1], p95_ms: times[Math.ceil(count * .95) - 1],
-  }
 }

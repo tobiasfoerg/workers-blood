@@ -6,9 +6,9 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { bloodToolchain, build, command, populate, runtimeEnv, wrangler } from "./build.mjs"
-import { cases, read, sample, verify } from "./workload.mjs"
-import { paired, summarize } from "./paired.mjs"
-import { client, compile, engine } from "./deltick.mjs"
+import { cases, read, verify } from "./workload.mjs"
+import { summarize } from "./paired.mjs"
+import { client, compile } from "./deltick.mjs"
 import { libraryRevision } from "./deltick-pin.mjs"
 import { reportOptions } from "./report-options.mjs"
 
@@ -16,9 +16,7 @@ const mode = process.argv[2]
 const check = mode === "check"
 const pr = mode === "pr"
 const pairs = Number(process.env.BENCH_PAIRS ?? (mode === "report" ? 12 : 8))
-const selectedEngine = engine(mode, process.env)
-const useDeltick = selectedEngine === "deltick"
-if (useDeltick && !check && (pairs % 2 || pairs > 1000)) throw new Error("Deltick requires an even BENCH_PAIRS in 2..1000")
+if (!check && (pairs % 2 || pairs > 1000)) throw new Error("Deltick requires an even BENCH_PAIRS in 2..1000")
 const caseTimeout = Number(process.env.BENCH_CASE_TIMEOUT_MS ?? 0)
 if (!Number.isInteger(caseTimeout) || caseTimeout < 0 || caseTimeout > 2147483647) {
   throw new Error("Expected BENCH_CASE_TIMEOUT_MS in 0..2147483647")
@@ -41,14 +39,14 @@ if (!Number.isInteger(firstPort) || firstPort < 1 || firstPort + 2 * names.lengt
 const require = createRequire(import.meta.resolve("../examples/kv/node_modules/wrangler/package.json"))
 const versions = {
   mode, baseCommit: base, head: revision ?? command("git", ["rev-parse", "HEAD"]), status: command("git", ["status", "--short"]),
-  node: process.version, engine: selectedEngine, libraryRevision: useDeltick ? libraryRevision : undefined,
+  node: process.version, engine: "deltick", libraryRevision,
   wrangler: require("./package.json").version,
   workerd: require("workerd/package.json").version, selected, pairs: check || report?.paired === false ? null : pairs,
   repeats: report ? pairs : undefined,
 }
 mkdirSync("bench/out", { recursive: true })
 const output = mkdtempSync(resolve("bench/out", `${mode}-${Date.now()}-`))
-console.log(`Engine: ${selectedEngine}\nResults: ${output}`)
+console.log(`Deltick: ${libraryRevision}\nResults: ${output}`)
 const root = mkdtempSync(join(tmpdir(), "workers-bench-"))
 const servers = []
 let suite
@@ -119,12 +117,11 @@ async function compare(id, control, head) {
   try {
     if (check) {
       for (const server of [control, head]) {
-        if (suite) await suite.http(`${label}-${server.name}`, id, server)
-        else await sample(server.port, id, true)
+        await suite.http(`${label}-${server.name}`, id, server)
       }
       return
     }
-    const row = suite ? await suite.http(label, id, control, head, pairs) : await paired(id, control, head, pairs)
+    const row = await suite.http(label, id, control, head, pairs)
     const summary = summarize(row, id, pairs)
     const result = { ...row, base: control.name, head: head.name, summary }
     appendFileSync(join(output, "summary.jsonl"), JSON.stringify(result) + "\n")
@@ -155,8 +152,7 @@ async function memory({ name, port, child }) {
   let peak = before
   const timer = setInterval(() => { peak = Math.max(peak, rss()) }, 20)
   try {
-    if (suite) await suite.http(`rss-${name}`, id, { port })
-    else await sample(port, id)
+    await suite.http(`rss-${name}`, id, { port })
   } finally { clearInterval(timer) }
   peak = Math.max(peak, rss())
   await wait(2000)
@@ -174,11 +170,9 @@ async function stage(label, run) {
 try {
   const builds = {}
   const toolchain = bloodToolchain()
-  if (useDeltick) {
-    const cli = await stage("build and check Deltick", () => compile(root, toolchain))
-    suite = client(cli, output)
-    if (mode === "deltick") await stage("native web_api", () => suite.native())
-  }
+  const cli = await stage("build and check Deltick", () => compile(root, toolchain))
+  suite = client(cli, output)
+  if (mode === "deltick") await stage("native web_api", () => suite.native())
   for (const name of names) {
     builds[name] = await stage(`build ${name}`, () => build(root, name, name === "base" ? base : revision, toolchain))
   }

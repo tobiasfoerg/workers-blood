@@ -15,7 +15,7 @@ const env = {
   ...process.env, GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1", PR: "1",
   BENCH_BASE: sha, BENCH_HEAD: sha, BENCH_CASES: selected.join(","), BENCH_PAIRS: String(smokePairs),
   BENCH_CASE_TIMEOUT_MS: "90000", BENCH_PORT: "19700",
-  // These local overrides must be ignored in Actions.
+  // Neither a stale engine setting nor an untrusted source may affect CI.
   BENCH_ENGINE: "node", DELTICK_DIR: "/no-local-deltick",
 }
 const run = (file, args) => execFileSync(file, args, { env, stdio: "inherit" })
@@ -35,6 +35,14 @@ for (const [i, id] of selected.entries()) {
   for (const { base, head } of row.pairs) responses += base.correct + head.correct
 }
 assert.equal(responses, 10368)
+const rss = readFileSync(`bench/out/${dir}/rss-kib.jsonl`, "utf8").trim().split("\n").map(line => JSON.parse(line))
+assert.deepEqual(rss.map(r => r.name), ["blood", "base"])
+for (const probe of rss) {
+  if (probe.unavailable) continue
+  const raw = JSON.parse(readFileSync(`bench/out/${dir}/rss-${probe.name}.json`))
+  assert.equal(raw.tool, tool)
+  normalize(raw, "get-2097152-c8", { port: probe.name === "blood" ? 19700 : 19702 }, null, 1)
+}
 
 // Use a mock GitHub boundary. The privileged reporter only runs on main.
 const repository = { id: 1, full_name: "test/repo" }

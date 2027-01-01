@@ -10,13 +10,6 @@ const archiveUrl = `https://codeload.github.com/tobiasfoerg/deltick/tar.gz/${lib
 const timeout = 30000
 const authority = server => `127.0.0.1:${server.port}`
 
-export function engine(mode, env) {
-  const localOnly = mode === "deltick" || mode === "report"
-  const name = localOnly || env.GITHUB_ACTIONS === "true" ? "deltick" : env.BENCH_ENGINE ?? "deltick"
-  assert(["node", "deltick"].includes(name), "Expected BENCH_ENGINE=node or deltick")
-  return name
-}
-
 export function extractRelease(cwd, archive) {
   const digest = createHash("sha256").update(archive).digest("hex")
   assert.equal(digest, archiveSha256, `Deltick ${libraryRevision} archive SHA-256 mismatch: ${digest}`)
@@ -39,8 +32,12 @@ function stageLibrary(cwd) {
 
 export function compile(root, toolchain) {
   const cwd = join(root, "client")
-  mkdirSync(cwd)
-  stageLibrary(cwd)
+  mkdirSync(cwd, { recursive: true })
+  try {
+    stageLibrary(cwd)
+  } catch (cause) {
+    throw new Error(`Cannot stage required Deltick ${libraryRevision}: ${cause.message}`, { cause })
+  }
   cpSync("bench/pilot", join(cwd, "pilot"), { recursive: true })
   cpSync("pkg/web_sys/package.blood", join(cwd, "web_sys/package.blood"))
   cpSync("pkg/web_sys/src", join(cwd, "web_sys/src"), { recursive: true })
