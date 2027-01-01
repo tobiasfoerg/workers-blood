@@ -16,7 +16,7 @@
 ## Build and runtime boundaries
 
 - Keep portable Web semantics in `pkg/web_sys` and Workers policy in `worker`. For example, `worker.Response.json` preserves exact `std.Json` bytes via `json_worker`; portable `web_api.Response.json` uses JavaScript number formatting.
-- `worker_build/src/bundle.blood` stages only the consumer, `worker`, `web_api`, `tracing` and a generated entry. Extra workspace dependencies aren't copied automatically. Edit the `.blood.in` templates and builder sources; `examples/*/build/` is disposable.
+- `worker_build/src/bundle.blood` stages only the consumer, `worker`, `web_api`, `tracing`, `router` and a generated entry. Extra workspace dependencies aren't copied automatically. Edit the `.blood.in` templates and builder sources; `examples/*/build/` is disposable.
 - Keep binding APIs and routing in Blood. Confine host glue to `worker_build/entrypoint.mjs` and closed, generated binding/method cases. Don't add JS/TS helpers or arbitrary host dispatch.
 - Async operations return `Step` and continue in `<handler>_resume`. Only owned JSON state crosses the wait (64 KiB); reacquire handles from `ctx.env()` on resume. Never suspend the shared Wasm stack or replay the handler.
 

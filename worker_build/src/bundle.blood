@@ -337,11 +337,12 @@ priv fn build_locked(app: str, fetch: str, streaming: bool, explicit_pull: str, 
     std.sys.write_text("$stage/workspace.blood", """
 Workspace {
     toolchain: "0.0.28"
-    members: ["worker", "web_api", "tracing", "consumer", "entry"]
+    members: ["worker", "web_api", "tracing", "router", "consumer", "entry"]
 }
 """)?
     stage_package("$root/worker", "$stage/worker")?
     stage_package("$root/pkg/tracing", "$stage/tracing")?
+    stage_package("$root/pkg/router", "$stage/router")?
     let hooks = fetch_hooks(app, fetch)?
     let select_body = hooks.contains("$app.${fetch}_stream")
     let auto_pull = hooks.contains("$app.${fetch}_pull")
