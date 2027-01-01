@@ -109,9 +109,42 @@ const wasm = new WebAssembly.Instance(module, {
     },
     blood_pass_through(id) {
       const scope = invocations.get(id);
+      if (scope.kind) {
+        scope.invalid = true;
+        return;
+      }
       scope.ctx.passThroughOnException();
       scope.passthrough = true;
     },
+// @email
+    blood_email_reject(id, ptr, length) {
+      if ((length >>> 0) > 256) return 8;
+      const reason = exactDecoder.decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, length));
+      return rejectEmail(invocations.get(id), reason);
+    },
+// @events
+    blood_delivery(id, action, index, delay) {
+      const { kind, trigger } = invocations.get(id);
+      if (kind === "scheduled" && action === 4) {
+        trigger.noRetry();
+        return 0;
+      }
+      if (kind !== "queue") return 2;
+      const message = trigger.messages[index >>> 0];
+      if (action < 2 && !message) return 1;
+      const options = delay < 0 ? undefined : { delaySeconds: delay };
+      // Apply immediately: a subsequent trap or rejected wait must preserve
+      // explicit acknowledgements. Workers arbitrates repeated decisions.
+      switch (action) {
+        case 0: message.ack(); break;
+        case 1: message.retry(options); break;
+        case 2: trigger.ackAll(); break;
+        case 3: trigger.retryAll(options); break;
+        default: return 2;
+      }
+      return 0;
+    },
+// @end
     blood_now_ms() {
       return BigInt(Date.now());
     },
@@ -250,6 +283,17 @@ function contextJSON(value) {
   }
 }
 
+function contextPacket(ctx) {
+  const props = encoder.encode(contextJSON(ctx.props));
+  const version = ctx.version == null ? null : encoder.encode(contextJSON(ctx.version));
+  const metadata = new Uint8Array(5 + props.length + (version?.length ?? 0));
+  new DataView(metadata.buffer).setUint32(0, props.length, true);
+  metadata[4] = version === null ? 0 : 1;
+  metadata.set(props, 5);
+  if (version !== null) metadata.set(version, 5 + props.length);
+  return metadata;
+}
+
 // No Wasm views, allocations or reply handles survive this synchronous call.
 // The second output is ResponseInit on fetch and the next owned state on pull.
 function exchange(first, second, cf, invoke, metadata = empty, head = empty, sensitive = false) {
@@ -291,6 +335,9 @@ function exchange(first, second, cf, invoke, metadata = empty, head = empty, sen
     if (!retired) callWasm(wasm.blood_free, input, size);
   }
   try {
+    if (flags === 24) {
+      throw new TypeError("Queue and Email operations require worker.QueueEvent; forwarding also requires an email handler");
+    }
     // Only typed Fetch and resume calls pass invocation metadata. Check
     // terminal replies before allocating the second Wasm buffer.
     if ((wasm.worker_resume || wasm.worker_body) && metadata.length && flags === 0 &&
@@ -548,7 +595,7 @@ function wantsStream(head, cf, invocation) {
 // suspended frames survive across turns.
 const bodyLimit = 4 * 1024 * 1024;
 const metadataLimit = 128 * 1024;
-const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160, secret: 240 };
+const stepFlag = { cache: 32, fetch: 64, store: 96, stream: 160, secret: 240, queue: 248, email: 249 };
 
 function isStep(flags) {
   return flags >= stepFlag.cache && flags < 256;
@@ -811,7 +858,11 @@ function inScope(id, scope, call) {
   if (retired) throw new Error("Worker instance retired");
   invocations.set(id, scope);
   try {
-    return call();
+    const result = call();
+    // Report misuse only after exchange releases its reply handle. Throwing
+    // from a Wasm import would retire unrelated in-flight invocations.
+    if (scope.invalid) throw new TypeError("Pass-through requires Fetch");
+    return result;
   } catch (error) {
     if (error instanceof WebAssembly.RuntimeError) retired = true;
     throw error;
@@ -1439,9 +1490,39 @@ function closeStreams(scope) {
 }
 
 // @end
+// @producers
+async function enqueue(env, op) {
+  if (op.error) return { code: op.error };
+  if (!Object.hasOwn(env, op.binding)) return { code: 12 };
+  try {
+    const queue = (() => {
+      switch ("queue:" + op.binding) {
+        /* QUEUES */
+      }
+    })();
+    if (!queue || typeof queue.sendBatch !== "function") return { code: 13 };
+    const messages = op.messages.map(({ body, json, delay }) => ({
+      body: json ? JSON.parse(body) : body,
+      contentType: json ? "json" : "text",
+      ...(delay == null ? {} : { delaySeconds: delay }),
+    }));
+    if (op.batch) await queue.sendBatch(messages, op.delay == null ? {} : { delaySeconds: op.delay });
+    else {
+      const { body, ...options } = messages[0];
+      await queue.send(body, options);
+    }
+    return { code: 0 };
+  } catch {
+    return { code: 9 };
+  }
+}
 // @steps
 async function operation(scope, op, bytes, request, family) {
   switch (family) {
+// @forward
+    case stepFlag.email: return forwardEmail(scope, op);
+// @producers
+    case stepFlag.queue: return enqueue(scope.env, op);
 // @readers
     case stepFlag.stream: return streamOperation(scope, op, bytes, request);
 // @steps
@@ -1463,11 +1544,15 @@ async function runSteps(reply, invocation, request, scope, metadata) {
     const command = packet.subarray(4 + n);
     const family = reply.flags;
     const admission = callWasm(wasm.worker_admit, family, turn, reads);
-    const op = command.length > metadataLimit ? null : JSON.parse(decoder.decode(command));
+    // Queue bodies live inside the command. Allow for JSON string escaping
+    // after Blood validates the unescaped message and batch sizes.
+    const limit = family === stepFlag.queue ? 2 * 1024 * 1024 : metadataLimit;
+    const op = command.length > limit ? null : JSON.parse(decoder.decode(command));
     // State cannot retain a stream. Release an ignored GET before starting
     // another resource operation, so idle bodies cannot exhaust connections.
     discardDownloads(scope, op?.mode >>> 8);
     if (reply.flags === stepFlag.store) {
+      if (scope.kind) throw new TypeError("StoreAndReply requires Fetch");
       if (!op?.response) {
         return { flags: 0, body: headOnly ? null : encoder.encode("Store requires an unused buffered response within SDK limits"),
           extra: encoder.encode('{"status":500}') };
@@ -1489,9 +1574,240 @@ async function runSteps(reply, invocation, request, scope, metadata) {
   return reply;
 }
 
+// @tail_stream
+function frameInput({ invocationId, sequence, timestamp, event }) {
+  const field = value => {
+    if (typeof value !== "string" || !value.length || value.length > 256) throw new TypeError("Invalid Tail field");
+    return value;
+  };
+  if (!Number.isSafeInteger(sequence) || sequence < 0) throw new TypeError("Invalid Tail sequence");
+  const kind = field(event.type);
+  return encoder.encode(JSON.stringify({
+    invocation_id: field(invocationId), sequence, timestamp: timestamp.getTime(), kind,
+    source: kind === "onset" ? field(event.info.type) : null,
+    outcome: kind === "outcome" ? field(event.outcome) : null,
+    level: kind === "log" ? field(event.level) : null,
+  }));
+}
+// @tail
+function tailInput(events) {
+  // Bound work before encoding, including for sparse arrays and escaped text.
+  const limit = 64 * 1024;
+  let remaining = limit;
+  let entries = 2048;
+  function check(valid) {
+    if (!valid) throw new TypeError();
+  }
+  function list(values, max, convert) {
+    check(Array.isArray(values));
+    const count = values.length;
+    check(count <= max && count <= entries);
+    entries -= count;
+    const result = [];
+    for (let i = 0; i < count; i++) result.push(convert(values[i]));
+    return result;
+  }
+  function text(value) {
+    check(typeof value === "string" && value.length <= remaining && !/[\uD800-\uDFFF]/u.test(value));
+    remaining -= value.length;
+    return value;
+  }
+  function timestamp(value) {
+    check(Number.isSafeInteger(value));
+    return value;
+  }
+  function argument(value) {
+    // Never invoke producer-defined toJSON / toString or walk nested values.
+    if (typeof value === "string") return text(value);
+    if (value === null || typeof value === "boolean" || typeof value === "number") {
+      return text(String(value));
+    }
+    return text("[omitted]");
+  }
+  function log(item) {
+    return {
+      timestamp: timestamp(item.timestamp),
+      level: text(item.level),
+      message: list(item.message, 64, argument),
+    };
+  }
+  function exception(item) {
+    return { timestamp: timestamp(item.timestamp), name: text(item.name), message: text(item.message) };
+  }
+  function event(item) {
+    const { scriptName, eventTimestamp, event, truncated = false } = item;
+    const method = event?.request?.method;
+    const status = event?.response?.status;
+    check(status == null || (Number.isInteger(status) && status >= 100 && status <= 599));
+    check(typeof truncated === "boolean");
+    return {
+      script_name: scriptName == null ? null : text(scriptName),
+      event_timestamp: eventTimestamp == null ? null : timestamp(eventTimestamp),
+      outcome: text(item.outcome),
+      method: method == null ? null : text(method),
+      status: status ?? null,
+      truncated,
+      logs: list(item.logs, 256, log),
+      exceptions: list(item.exceptions, 256, exception),
+    };
+  }
+  try {
+    const input = encoder.encode(JSON.stringify({ events: list(events, 16, event) }));
+    check(input.length <= limit);
+    return input;
+  } catch {
+    // A runtime accessor can throw with producer data in its error message.
+    throw new TypeError("Invalid or oversized tail batch");
+  }
+}
+// @email
+function emailInput(message, scope) {
+  const { from, to, rawSize: raw_size } = message;
+  if (!Number.isSafeInteger(raw_size) || raw_size < 0 || raw_size > 25 * 1024 * 1024) {
+    throw new RangeError("Invalid email size");
+  }
+  const headers = [];
+  let size = encoder.encode(from).length + encoder.encode(to).length;
+  for (const [name, value] of message.headers) {
+    size += encoder.encode(name).length + encoder.encode(value).length;
+    if (size > 65536 || headers.length >= 512) throw new Error("Email headers exceed SDK limits");
+    headers.push([name, value]);
+  }
+  if (size > 65536) throw new Error("Email envelope exceeds SDK limits");
+  // Keep the native single-use MIME stream out of the JSON packet. The
+  // regular download registry transfers ownership once or cancels at exit.
+  const source = scope.nextSource++;
+  scope.downloads.set(source, message.raw);
+  return encoder.encode(JSON.stringify({ from, to, headers, raw_size, source,
+    can_be_forwarded: message.canBeForwarded ?? null }));
+}
+
+function rejectEmail(scope, reason) {
+  if (scope?.kind !== "email") return 15;
+  if (scope.emailHandled) return 16;
+  if (!/^[\x20-\x7e]{1,256}$/.test(reason) || !reason.trim()) return 8;
+  try {
+    scope.trigger.setReject(reason);
+    scope.emailHandled = true;
+    return 0;
+  } catch {
+    return 9;
+  }
+}
+
+async function forwardEmail(scope, op) {
+  if (scope?.kind !== "email") return { code: 15 };
+  if (scope.emailHandled) return { code: 16 };
+  if (op.error) return { code: op.error };
+  if (typeof op.to !== "string" || op.to.length > 254 || /[^\x21-\x7e]|[,;<>]/.test(op.to)
+      || !/^[^@]+@[^@]+$/.test(op.to)) return { code: 8 };
+  try {
+    if (scope.trigger.canBeForwarded === false) return { code: 9 };
+    await scope.trigger.forward(op.to);
+    scope.emailHandled = true;
+    return { code: 0 };
+  } catch {
+    return { code: 9 };
+  }
+}
+// @consumer
+function queueInput(batch) {
+  if (!batch.messages.length || batch.messages.length > 100) throw new RangeError("Invalid Queue batch");
+  let remaining = 4 * 1024 * 1024;
+  // Structured clones may contain cycles, shared subtrees, sparse arrays or
+  // non-JSON values. Validate before stringify can expand a shared graph.
+  function jsonBody(value) {
+    let budget = 131072;
+    const seen = new WeakSet();
+    function check(item, depth) {
+      if (--budget < 0 || depth > 64) throw new RangeError("Queue JSON exceeds SDK limits");
+      if (typeof item === "string") {
+        budget -= item.length;
+        if (budget < -1) throw new RangeError("Queue body exceeds 128 KiB");
+        return;
+      }
+      if (item === null || typeof item === "boolean" || Number.isFinite(item)) return;
+      if (typeof item !== "object" || seen.has(item)) throw new TypeError("Expected a JSON tree");
+      seen.add(item);
+      if (Array.isArray(item)) {
+        if (item.length > budget) throw new RangeError("Queue array exceeds SDK limits");
+        for (const child of item) check(child, depth + 1);
+      } else {
+        const proto = Object.getPrototypeOf(item);
+        if (proto !== Object.prototype && proto !== null) throw new TypeError("Expected a JSON object");
+        for (const key in item) {
+          if (!Object.hasOwn(item, key)) continue;
+          budget -= key.length;
+          check(item[key], depth + 1);
+        }
+      }
+    }
+    check(value, 0);
+    return JSON.stringify(value);
+  }
+  const messages = batch.messages.map(({ id, timestamp, attempts, body }) => {
+    const is_text = typeof body === "string";
+    const text = is_text ? body : jsonBody(body);
+    if (text.length > 131072 || encoder.encode(text).length > 131072) throw new RangeError("Queue body exceeds 128 KiB");
+    const message = { id, timestamp: timestamp.getTime(), attempts, body: text, is_text };
+    remaining -= encoder.encode(JSON.stringify(message)).length;
+    if (remaining < 0) throw new RangeError("Queue batch exceeds 4 MiB");
+    return message;
+  });
+  return encoder.encode(JSON.stringify({ queue: batch.queue, messages }));
+}
+// @events
+function deliver(kind, trigger, env, ctx) {
+  return instrument(ctx, `blood.${kind}`, () => runEvent(kind, trigger, env, ctx));
+}
+
+async function runEvent(kind, trigger, env, ctx) {
+  const invocation = nextInvocation++;
+  const scope = invocationScope(invocation, env, ctx, null);
+  scope.kind = kind;
+  scope.trigger = trigger;
+  try {
+    const metadata = contextPacket(ctx);
+    let input, start;
+    switch (kind) {
+// @tail
+      case "tail": input = tailInput(trigger); start = wasm.worker_tail; break;
+      case "trace": input = tailInput(trigger); start = wasm.worker_trace; break;
+// @tail_stream
+      case "tail_stream": input = frameInput(trigger); start = wasm.worker_tail_stream; break;
+// @test
+      case "test": input = encoder.encode("{}"); start = wasm.worker_test; break;
+// @consumer
+      case "queue": input = queueInput(trigger); start = wasm.worker_queue; break;
+// @email
+      case "email": input = emailInput(trigger, scope); start = wasm.worker_email; break;
+// @scheduled
+      case "scheduled":
+        input = encoder.encode(JSON.stringify({ scheduled_time: trigger.scheduledTime, cron: trigger.cron }));
+        start = wasm.worker_scheduled;
+        break;
+// @events
+      default: throw new TypeError("Unknown event");
+    }
+    let reply = inScope(invocation, scope, () => exchange(input, empty, empty, (a, b, c, out, d) =>
+      start(a, input.length, d, metadata.length, invocation, out, out + 4, out + 8), metadata));
+    input = undefined;
+    if (isStep(reply?.flags)) {
+      // A non-HTTP event has no request body, method or abort signal.
+      reply = await runSteps(reply, invocation, { body: null }, scope, metadata);
+    }
+    if (reply?.flags !== 23) throw new Error(`Blood ${kind} handler failed`);
+  } finally {
+    try { releaseSources(scope); }
+    finally { closeResources(scope); }
+  }
+}
 // @end
 return {
   get retired() { return retired; },
+// @events
+  deliver,
+// @end
   async fetch(request, env, ctx) {
     return instrument(ctx, "blood.handler", () => handle(request, env, ctx));
   },
@@ -1511,6 +1827,22 @@ function releaseSources(scope) {
   if (!retired) for (const id of scope.controllers) callWasm(wasm.worker_release_controller, id);
 }
 
+function invocationScope(id, env, ctx, request) {
+  return { id, env, ctx, signal: request?.signal, tasks: 0,
+    streams: [], controllers: [], timers: new Map(), transfers: new Set(), downloads: new Map(), nextSource: 1,
+    pendingBody: request?.body != null };
+}
+
+function closeResources(scope) {
+// @readers
+  closeStreams(scope);
+// @end
+// @objects
+  if (!tracing && scope.r2Source) scope.r2Source = 0;
+// @end
+  discardDownloads(scope);
+}
+
 async function handle(request, env, ctx) {
     const head = encoder.encode(JSON.stringify({
       method: request.method, url: request.url, headers: [...request.headers],
@@ -1523,23 +1855,11 @@ async function handle(request, env, ctx) {
       return new Response("Request metadata exceeds 128 KiB", { status: 431 });
     }
     const invocation = nextInvocation++;
-    const scope = { id: invocation, env, ctx, signal: request.signal, tasks: 0,
-      streams: [], controllers: [], timers: new Map(), transfers: new Set(), downloads: new Map(), nextSource: 1,
-      pendingBody: request.body !== null };
+    const scope = invocationScope(invocation, env, ctx, request);
     let stream, streamTrace;
     try {
       const live = scope.pendingBody && (!!wasm.worker_body || inScope(invocation, scope, () => wantsStream(head, cf, invocation)));
-      let metadata;
-      {
-        // Frame the JSON texts as UTF-8. Only the packet crosses an await.
-        const props = encoder.encode(contextJSON(ctx.props));
-        const version = ctx.version == null ? null : encoder.encode(contextJSON(ctx.version));
-        metadata = new Uint8Array(5 + props.length + (version?.length ?? 0));
-        new DataView(metadata.buffer).setUint32(0, props.length, true);
-        metadata[4] = version === null ? 0 : 1;
-        metadata.set(props, 5);
-        if (version !== null) metadata.set(version, 5 + props.length);
-      }
+      const metadata = contextPacket(ctx);
       const begin = body => inScope(invocation, scope, () =>
         exchange(head, body, cf, (a, b, c, out, d) =>
           wasm.worker_fetch(a, head.length, b, body.length, c, cf.length, d, metadata.length,
@@ -1555,6 +1875,7 @@ async function handle(request, env, ctx) {
       if (isStep(reply?.flags)) reply = await runSteps(reply, invocation, request, scope, metadata);
 // @end
       if (!reply) return Response.error();
+      if (reply.flags === 23) throw new TypeError("Fetch requires an HTTP reply");
       const init = JSON.parse(decoder.decode(reply.extra));
       if (!reply.flags) return new Response(reply.body, init);
       if ((reply.flags & 8) && !HAS_PULL) throw new TypeError("Missing Blood pull function for response stream");
@@ -1634,13 +1955,7 @@ async function handle(request, env, ctx) {
           for (const timer of scope.timers.values()) clearTimeout(timer.handle);
         }
       } finally {
-// @readers
-        closeStreams(scope);
-// @end
-// @objects
-        if (!tracing && scope.r2Source) scope.r2Source = 0;
-// @end
-        discardDownloads(scope);
+        closeResources(scope);
         if (scope.pendingBody && !scope.failedOpen && !request.body.locked) {
           ctx.waitUntil(drain(request.body));
         }
@@ -1651,8 +1966,31 @@ async function handle(request, env, ctx) {
 
 let runtime = createRuntime();
 export default {
+  /* EVENTS */
+// @tail_stream
+  async tailStream(onset, env, ctx) {
+    if (onset.event.type !== "onset") throw new TypeError("Expected Tail onset");
+    const id = onset.invocationId;
+    if (runtime.retired) runtime = createRuntime();
+    const owner = runtime;
+    await owner.deliver("tail_stream", onset, env, ctx);
+    // Keep only the stream identity and execution context. Every callback
+    // gets a fresh scope and is awaited by the runtime.
+    let closed = false;
+    return async frame => {
+      if (closed || frame.invocationId !== id || frame.event.type === "onset") {
+        throw new TypeError("Invalid Tail stream");
+      }
+      if (frame.event.type === "outcome") closed = true;
+      try { await owner.deliver("tail_stream", frame, env, ctx); }
+      catch (error) { closed = true; throw error; }
+    };
+  },
+// @end
+// @http
   fetch(request, env, ctx) {
     if (runtime.retired) runtime = createRuntime();
     return runtime.fetch(request, env, ctx);
   },
+// @end
 };

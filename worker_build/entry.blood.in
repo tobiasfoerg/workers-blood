@@ -15,9 +15,32 @@ priv shareable extern service ConsoleOutput {
 }
 
 priv extern service Lifecycle {
+    fn decide(id: u64, action: u32, index: u32, delay: i32) -> i32 = "blood_delivery"
     fn pass(id: u64) = "blood_pass_through"
     fn schedule(id: u64, payload: [u8], delay_ms: u32) -> i32 = "blood_wait_until"
     fn env_read(id: u64, name: [u8], kind: u32, mut out: [u8]) -> i32 = "blood_env_read"
+}
+
+priv layer RuntimeDelivery: worker.Delivery needs { Lifecycle } {
+    fn decide(ctx: worker.Context, decision: worker.Decision, delay: Option<u32>) fails { worker.DeliveryError } {
+        let seconds: i32 = match delay {
+            .None => -1,
+            .Some(n) if n <= 86400 => n.to_i32(),
+            _ => fail .InvalidDelay,
+        }
+        let (action, index): (u32, u32) = match decision {
+            .Ack(i) => (0, i),
+            .Retry(i) => (1, i),
+            .AckAll => (2, 0),
+            .RetryAll => (3, 0),
+            .NoRetry => (4, 0),
+        }
+        match Lifecycle.decide(worker.invocation_id(ctx), action, index, seconds) {
+            0 => (),
+            1 => fail .InvalidIndex,
+            _ => fail .WrongEvent,
+        }
+    }
 }
 
 priv layer RuntimeEnv: worker.Environment needs { Lifecycle } {
@@ -117,6 +140,21 @@ BODY_SELECTOR
 
 CACHE_HANDLER
 
+priv fn delivery_done(mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
+    length = 0
+    init_length = 0
+    flags = 23
+    std.hot.box_new(Reply { body: .None, init: [] })
+}
+
+priv fn missing_delivery(mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
+    let handle = delivery_done(mut length, mut init_length, mut flags)
+    flags = 24
+    handle
+}
+
+EVENT_HANDLERS
+
 priv fn header_pairs(move headers: web_api.Headers) -> HeaderPairs {
     HeaderPairs { pairs: web_api.take_header_pairs(move headers) }
 }
@@ -155,6 +193,7 @@ impl std.Json for HeaderPairs {
     fn absent() -> HeaderPairs fails { std.json.Bad } { HeaderPairs { pairs: [] } }
 }
 
+// @http
 @export("worker_fetch")
 pub fn fetch(head: [u8], bytes: [u8], cf: [u8], metadata: [u8], invocation: u64, live: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
     let .Ok(meta) = try read_metadata(metadata) else { return 0 }
@@ -171,6 +210,7 @@ pub fn fetch(head: [u8], bytes: [u8], cf: [u8], metadata: [u8], invocation: u64,
     }
 }
 
+// @end
 priv fn finish_response(move response: worker.Response, invocation: u64, head_only: bool, mut length: u32, mut init_length: u32, mut flags: u32) -> u64 {
     if response.inner.type_ == .Error || response.inner.body_used() { return 0 }
     let worker.Response { inner, cf: metadata, manual_encoding } = move response

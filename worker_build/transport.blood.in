@@ -31,14 +31,19 @@ pub fn take_header_pairs(move headers: Headers) -> Vec<(str, str)> {
     pairs
 }
 
-// Host responses have immutable headers, including conditional and range hits.
-pub fn host_response(status: u16, status_text: str, url: str, pairs: Vec<Vec<str>>, bytes: [u8], present: bool, invocation: u64, source: u32) -> Option<Response> {
+// Host-supplied header lists share Fetch validation and the immutable guard.
+pub fn host_headers(pairs: Vec<Vec<str>>) -> Option<Headers> {
     let headers = Headers {}
     for pair in pairs {
         if pair.len() != 2 { return .None }
         let .Ok(_) = try headers.append(pair[0], pair[1]) else { return .None }
     }
     headers.freeze()
+    .Some(move headers)
+}
+
+pub fn host_response(status: u16, status_text: str, url: str, pairs: Vec<Vec<str>>, bytes: [u8], present: bool, invocation: u64, source: u32) -> Option<Response> {
+    let .Some(headers) = host_headers(pairs) else { return .None }
     let body = BufferedBody {}
     if source != 0 { body.live = object_source(invocation, source) }
     else if present { body.data = .Some(bytes.to_vec()) }
@@ -47,12 +52,7 @@ pub fn host_response(status: u16, status_text: str, url: str, pairs: Vec<Vec<str
 
 pub fn incoming(head: [u8], bytes: [u8], live: u64) -> Option<Request> needs { AbortTimer } {
     let .Ok(input) = try std.json.decode_bytes<Incoming>(head) else { return .None }
-    let headers = Headers {}
-    for pair in input.headers {
-        if pair.len() != 2 { return .None }
-        let .Ok(_) = try headers.append(pair[0], pair[1]) else { return .None }
-    }
-    headers.freeze()
+    let .Some(headers) = host_headers(input.headers) else { return .None }
     let body = BufferedBody {}
     if input.has_body && live != 0 {
         body.live.invocation = live
