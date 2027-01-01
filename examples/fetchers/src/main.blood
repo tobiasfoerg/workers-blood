@@ -1,6 +1,6 @@
 namespace fetchers_demo
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct State {
     chain: bool = false,
     service_status: u16 = 0,
