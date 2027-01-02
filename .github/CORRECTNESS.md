@@ -46,11 +46,11 @@ node --test pkg/web_sys/tests/benchmark-deltick.mjs
 node pkg/web_sys/tests/deltick-smoke.mjs
 export BLOOD_OFFLINE=1
 node tools/bloods.mjs test
-for app in ai-vectorize d1 dispatch environment events fetchers hyperdrive kv objects r2 rpc rpc-server send-email sockets telemetry; do
+for app in ai-vectorize d1 dispatch environment events fetchers hyperdrive kv objects r2 rpc rpc-server send-email sockets telemetry workflows; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache dispatch fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler hyperdrive hyperdrive-local; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache dispatch fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler hyperdrive hyperdrive-local workflows; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
@@ -101,6 +101,15 @@ stream cancellation, concurrent invocation isolation and that failures never
 fall back to global Fetch or another namespace. Pinned Wrangler 4.177.0 does
 not support local `dispatch_namespaces` development; hosted Workers for
 Platforms dispatch remains unverified.
+`workflows` starts the built example in local Wrangler on ports 20210–20211 with
+disposable persistence. It checks typed create/get/status/cancel/restart,
+durable `step.do`/`step.sleep`, platform retries and exhaustion, fatal failure,
+cancellation during sleep, KV side effects and restart-from-step replay after a
+Wrangler process restart without repeating completed effects. Local Wrangler is
+a simulation; hosted Workflows behavior, quotas, retention and automatic
+resumption of a killed sleeping process remain unverified. Native fixtures
+`workflows_tests` and `bindings_workflows_tests` cover packet/action/result
+validation and Workflow manifest/generator negative cases.
 `socket-wake` recreates the generated class and Wasm between callbacks using
 a simulated socket. It does not force platform eviction.
 `objects` starts the built counter in local Wrangler, checks namespace identity
