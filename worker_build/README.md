@@ -91,6 +91,18 @@ accessor. Set `run_worker_first` when matching files should reach your handler.
 The generated selector pairs each name with its family and exposes only
 `fetch(request)` through the existing HTTP continuation.
 
+[`dispatch_namespaces`](../examples/dispatch/README.md) generates
+`worker.DispatchNamespace` accessors and a closed `get` selector for each
+declared binding name. Named environments do not inherit these declarations.
+The parser validates the pinned Wrangler shape (`binding`, optional `namespace`,
+`outbound` with `service`/`environment`/`parameters`, optional `remote`) but
+keeps namespace names and outbound configuration out of generated Blood and
+JavaScript. Dynamic target validation and options live in `worker`; only
+declared namespaces are selectable, and failed dispatch never falls back to
+global Fetch or another namespace. Pinned Wrangler 4.177.0 rejects local
+dispatch namespace development, so the example documents synthetic local tests
+and hosted-only verification.
+
 [`send_email`](../examples/send-email/README.md) generates `worker.SendEmail`
 accessors. Declare the bindings separately for each named environment. The
 adapter for `worker.SendEmailEvent` includes the selected address restrictions

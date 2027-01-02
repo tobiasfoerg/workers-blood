@@ -1464,6 +1464,10 @@ function createRuntime() {
     if (op.kind === "unsupportedCache" || op.cache === "invalid") {
       return { code: cacheCode.invalid, info: encoder.encode("Unsupported request cache mode") }
     }
+    if (op.kind === "invalidDispatchLimit") return { code: cacheCode.limit }
+    if (op.kind === "invalidDispatch") {
+      return { code: cacheCode.invalid, info: encoder.encode("Invalid dispatch request") }
+    }
     const incoming = original.signal
     if (op.kind === "timeout") return { code: cacheCode.timeout }
     const signal = op.follows_request ? incoming : undefined
@@ -1516,6 +1520,58 @@ function createRuntime() {
       }
       if (op.family !== "" && !target) {
         return { code: cacheCode.invalid, info: encoder.encode("Unavailable fetch binding") }
+      }
+      if (op.family === "dispatch") {
+        // The generated selector exposes only declared namespaces. Validate
+        // the dynamic target and options again at the host boundary, then
+        // resolve one stub for this invocation. Any failure returns before
+        // upload and never falls back to global Fetch.
+        const targetName = op.dispatch_target
+        const cpuMs = op.dispatch_cpu_ms
+        const subRequests = op.dispatch_sub_requests
+        let props = null
+        let valid =
+          typeof targetName === "string" &&
+          targetName.length >= 1 &&
+          targetName.length <= 256 &&
+          /^[a-z0-9_][a-z0-9_-]*$/.test(targetName) &&
+          typeof op.dispatch_props === "string" &&
+          op.dispatch_props.length <= 16384 &&
+          Number.isSafeInteger(cpuMs) &&
+          cpuMs >= 0 &&
+          cpuMs <= 300000 &&
+          Number.isSafeInteger(subRequests) &&
+          subRequests >= 0 &&
+          subRequests <= 10000000
+        if (valid && op.dispatch_props.length) {
+          try {
+            props = JSON.parse(op.dispatch_props)
+            if (props === null || typeof props !== "object" || Array.isArray(props)) valid = false
+          } catch {
+            valid = false
+          }
+        }
+        if (!valid) {
+          return { code: cacheCode.invalid, info: encoder.encode("Invalid dispatch request") }
+        }
+        const args = props === null ? {} : { props }
+        let options
+        if (cpuMs || subRequests) {
+          options = { limits: {} }
+          if (cpuMs) options.limits.cpuMs = cpuMs
+          if (subRequests) options.limits.subRequests = subRequests
+        }
+        let stub
+        try {
+          stub =
+            typeof target.get === "function" ? await target.get(targetName, args, options) : null
+        } catch {
+          return { code: cacheCode.invalid, info: encoder.encode("Unavailable dispatch target") }
+        }
+        if (!stub || typeof stub.fetch !== "function") {
+          return { code: cacheCode.invalid, info: encoder.encode("Unavailable dispatch target") }
+        }
+        target = stub
       }
       const headers = new Headers(op.headers)
       // Error mode is enforced here even on compatibility dates where the

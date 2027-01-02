@@ -46,11 +46,11 @@ node --test pkg/web_sys/tests/benchmark-deltick.mjs
 node pkg/web_sys/tests/deltick-smoke.mjs
 export BLOOD_OFFLINE=1
 node tools/bloods.mjs test
-for app in ai-vectorize d1 environment events fetchers hyperdrive kv objects r2 rpc rpc-server send-email sockets telemetry; do
+for app in ai-vectorize d1 dispatch environment events fetchers hyperdrive kv objects r2 rpc rpc-server send-email sockets telemetry; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler hyperdrive hyperdrive-local; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache dispatch fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler hyperdrive hyperdrive-local; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
@@ -94,6 +94,13 @@ unverified.
 and Vectorize bindings. It checks bounded inference, vector upsert/query/delete,
 timeouts, malformed outputs, errors, timer cleanup and silent logs without
 starting Wrangler or making live or billable calls.
+`dispatch` builds the typed example and a disposable fixture with synthetic
+dispatch namespaces. It checks successful dispatch, props and limits, invalid
+targets/options, missing targets, remote exceptions, the operation budget,
+stream cancellation, concurrent invocation isolation and that failures never
+fall back to global Fetch or another namespace. Pinned Wrangler 4.177.0 does
+not support local `dispatch_namespaces` development; hosted Workers for
+Platforms dispatch remains unverified.
 `socket-wake` recreates the generated class and Wasm between callbacks using
 a simulated socket. It does not force platform eviction.
 `objects` starts the built counter in local Wrangler, checks namespace identity
