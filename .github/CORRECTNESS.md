@@ -46,16 +46,16 @@ node --test pkg/web_sys/tests/benchmark-deltick.mjs
 node pkg/web_sys/tests/deltick-smoke.mjs
 export BLOOD_OFFLINE=1
 node tools/bloods.mjs test
-for app in d1 environment events fetchers kv objects r2 rpc rpc-server send-email sockets telemetry; do
+for app in ai-vectorize d1 environment events fetchers kv objects r2 rpc rpc-server send-email sockets telemetry; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local tail events-workerd telemetry telemetry-wrangler; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
 
-CI checks for a nonempty Wasm module and adapter in all fourteen examples.
+CI checks for a nonempty Wasm module and adapter in all fifteen examples.
 The native suites run on unmodified copies from Blood's verified cache.
 `web-host` checks routing, actual Web API calls, denied grants and a corrupt
 URL result in Wrangler. `event-target-wrangler` compares two Wasm requests
@@ -79,6 +79,10 @@ controlled bindings and mocked metrics without starting Wrangler.
 20170–20179 for real binary round trips, mixed retry/ack decisions, bounded
 validation and local metrics units/freshness. Hosted sharded metrics remain
 unverified.
+`ai-vectorize` exercises the generated example and a fixture with in-memory AI
+and Vectorize bindings. It checks bounded inference, vector upsert/query/delete,
+timeouts, malformed outputs, errors, timer cleanup and silent logs without
+starting Wrangler or making live or billable calls.
 `socket-wake` recreates the generated class and Wasm between callbacks using
 a simulated socket. It does not force platform eviction.
 `objects` starts the built counter in local Wrangler, checks namespace identity
