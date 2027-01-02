@@ -131,19 +131,19 @@ jobs:
         run: node --test pkg/web_sys/tests/compiler.mjs
       - name: Check generated bindings
         run: |
-          for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets telemetry; do
+          for app in d1 environment events fetchers kv objects r2 rpc rpc-server send-email sockets telemetry; do
             (cd "examples/$app" && blood run worker_build -- types --check --strict)
           done
       - name: Build all example Workers
         run: |
           pnpm exec vp run build
-          for app in basic d1 environment events fetchers kv objects proxy r2 rpc rpc-server sockets telemetry; do
+          for app in basic d1 environment events fetchers kv objects proxy r2 rpc rpc-server send-email sockets telemetry; do
             test -s "examples/$app/build/entrypoint.mjs"
             test -s "examples/$app/build/worker.wasm"
           done
       - name: Exercise generated adapters and local workerd
         run: |
-          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email tail events-workerd telemetry telemetry-wrangler; do
+          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email tail events-workerd telemetry telemetry-wrangler; do
             echo "Running $suite"
             args=(--unhandled-rejections=strict)
             if [[ "$suite" == benchmark-report ]]; then
