@@ -110,6 +110,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/setup-sdk
+      - name: Install PostgreSQL tools for local Hyperdrive checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql
+          postgres_bin=$(dirname "$(find /usr/lib/postgresql -name initdb -type f -print -quit)")
+          test -x "$postgres_bin/postgres"
+          echo "POSTGRES_BIN=$postgres_bin" >> "$GITHUB_ENV"
       - name: Check tooling and changed files
         run: |
           pnpm fmt
@@ -131,19 +138,19 @@ jobs:
         run: node --test pkg/web_sys/tests/compiler.mjs
       - name: Check generated bindings
         run: |
-          for app in ai-vectorize d1 environment events fetchers kv objects r2 rpc rpc-server send-email sockets telemetry; do
+          for app in ai-vectorize d1 environment events fetchers hyperdrive kv objects r2 rpc rpc-server send-email sockets telemetry; do
             (cd "examples/$app" && blood run worker_build -- types --check --strict)
           done
       - name: Build all example Workers
         run: |
           pnpm exec vp run build
-          for app in ai-vectorize basic d1 environment events fetchers kv objects proxy r2 rpc rpc-server send-email sockets telemetry; do
+          for app in ai-vectorize basic d1 environment events fetchers hyperdrive kv objects proxy r2 rpc rpc-server send-email sockets telemetry; do
             test -s "examples/$app/build/entrypoint.mjs"
             test -s "examples/$app/build/worker.wasm"
           done
       - name: Exercise generated adapters and local workerd
         run: |
-          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler; do
+          for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler hyperdrive hyperdrive-local; do
             echo "Running $suite"
             args=(--unhandled-rejections=strict)
             if [[ "$suite" == benchmark-report ]]; then

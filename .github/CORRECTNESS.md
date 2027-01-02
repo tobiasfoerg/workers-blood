@@ -46,16 +46,18 @@ node --test pkg/web_sys/tests/benchmark-deltick.mjs
 node pkg/web_sys/tests/deltick-smoke.mjs
 export BLOOD_OFFLINE=1
 node tools/bloods.mjs test
-for app in ai-vectorize d1 environment events fetchers kv objects r2 rpc rpc-server send-email sockets telemetry; do
+for app in ai-vectorize d1 environment events fetchers hyperdrive kv objects r2 rpc rpc-server send-email sockets telemetry; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local ai-vectorize tail events-workerd telemetry telemetry-wrangler hyperdrive hyperdrive-local; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
 
 CI checks for a nonempty Wasm module and adapter in all fifteen examples.
+`hyperdrive-local` uses `POSTGRES_BIN` or PostgreSQL `initdb`, `pg_ctl` and
+`postgres` on `PATH` for a disposable trust-authenticated loopback cluster.
 The native suites run on unmodified copies from Blood's verified cache.
 `web-host` checks routing, actual Web API calls, denied grants and a corrupt
 URL result in Wrangler. `event-target-wrangler` compares two Wasm requests
@@ -70,6 +72,15 @@ malformed replies and checks disposal on the generated client adapter.
 bounds with synthetic bindings; `telemetry-wrangler` checks the real local
 Wrangler bindings. Hosted analytics ingestion and cross-location rate limits
 remain hosted-only.
+`hyperdrive` checks generated accessors, redaction, validation, blocked plain
+Env reads, single-read getters, resume-state isolation, errors and
+configuration isolation with synthetic bindings; `hyperdrive-local` runs a
+disposable local PostgreSQL cluster for real database access and failure
+cleanup, then starts the built example in local Wrangler behind a test-only
+wrapper that runs a fixed SELECT through the real local Hyperdrive socket and
+checks socket cleanup after success and failure as well as the environment
+connection-string override. Hosted Hyperdrive pooling, caching, TLS and remote
+mode remain hosted-only.
 `send-email` exercises the generated example and a fixture with in-memory
 bindings. It checks outbound policy, redaction and single-attempt delivery
 across resumes without starting Wrangler or sending mail.
