@@ -2340,8 +2340,8 @@ function createRuntime() {
   // @producers
   async function enqueue(env, op) {
     if (op.error) return { code: op.error }
-    if (!Object.hasOwn(env, op.binding)) return { code: 12 }
     try {
+      if (!Object.hasOwn(env, op.binding)) return { code: 12 }
       const queue = (() => {
         switch ("queue:" + op.binding) {
           /* QUEUES */
@@ -2391,8 +2391,8 @@ function createRuntime() {
 
   async function queueMetrics(env, op) {
     if (op.error) return { code: op.error }
-    if (!Object.hasOwn(env, op.binding)) return { code: 12 }
     try {
+      if (!Object.hasOwn(env, op.binding)) return { code: 12 }
       const queue = (() => {
         switch ("queue:" + op.binding) {
           /* QUEUES */

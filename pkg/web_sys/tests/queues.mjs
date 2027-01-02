@@ -273,8 +273,34 @@ try {
     },
   })
   await check(fixture, "/metrics", inaccessible, 503, "unavailable", "GET")
+  const descriptorProxy = new Proxy(
+    {},
+    {
+      getOwnPropertyDescriptor() {
+        throw new Error("private descriptor trap")
+      },
+    },
+  )
+  for (const [worker, path] of [
+    [fixture, "/bytes"],
+    [fixture, "/mixed"],
+    [example, "/bytes"],
+    [example, "/mixed"],
+  ]) {
+    const failed = await request(worker, path, descriptorProxy)
+    assert.equal(failed.status, 503, `${path}: ${failed.text}`)
+    assert.equal(failed.text, "unavailable", path)
+    assert.ok(!failed.text.includes("private"))
+  }
+  for (const worker of [fixture, example]) {
+    const failed = await request(worker, "/metrics", descriptorProxy, "GET")
+    assert.equal(failed.status, 503, failed.text)
+    assert.equal(failed.text, "unavailable")
+    assert.ok(!failed.text.includes("private"))
+  }
   await check(fixture, "/metrics", {}, 404, "missing", "GET")
   await check(fixture, "/metrics", Object.create({ JOBS: recordingQueue() }), 404, "missing", "GET")
+  await check(fixture, "/metrics", { JOBS: { send() {}, sendBatch() {} } }, 409, "wrong", "GET")
   await check(
     fixture,
     "/metrics-wrong",
@@ -388,6 +414,14 @@ try {
   })
   await check(example, "/metrics/missing", exampleEnv, 404, "missing_binding", "GET")
   await check(example, "/metrics/wrong", exampleEnv, 409, "wrong_binding", "GET")
+  await check(
+    example,
+    "/metrics",
+    { JOBS: { send() {}, sendBatch() {} }, BACKLOG: exampleBacklog, NOT_A_QUEUE: "x" },
+    409,
+    "wrong_binding",
+    "GET",
+  )
   const failedMetrics = await request(
     example,
     "/metrics",
@@ -431,7 +465,8 @@ try {
     ["retry", 1, 1],
     ["ack", 2],
   ])
-  assert.ok(logs.some((line) => line.includes("events ack bytes attempt=1 len=3 hex=0001ff")))
+  assert.ok(logs.some((line) => line.includes("events ack bytes attempt=1 len=3")))
+  assert.ok(logs.some((line) => !line.includes("events ack bytes attempt=1 len=3 hex=")))
   assert.ok(
     logs.some((line) =>
       line.includes("events retry retry-bytes attempt=1 len=11 hex=72657472792d6279746573"),

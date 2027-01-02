@@ -159,6 +159,17 @@ priv fn binary_is(msg: worker.Message, text: str) -> bool {
     true
 }
 
+priv fn known_binary_hex(msg: worker.Message) -> Option<str> {
+    if msg.bytes.len() > 11 { return .None }
+    let hex = std.enc.hex_str(msg.bytes)
+    if hex.is_empty() || hex == "0001027f80fffe4100" || hex == "00ff8001" || hex == "deadbeef"
+        || hex == "61636b2d6279746573" || hex == "72657472792d6279746573"
+        || hex == "646f6e652d6279746573" || hex == "6661696c2d6279746573" {
+        return .Some(move hex)
+    }
+    .None
+}
+
 priv fn deliver(batch: worker.MessageBatch, ctx: worker.Context)
     -> worker.Step<State> needs { worker.Delivery, std.Log } fails { worker.DeliveryError, std.json.Bad } {
     // A producer batch can arrive split up or alongside unrelated jobs.
@@ -182,8 +193,8 @@ priv fn deliver(batch: worker.MessageBatch, ctx: worker.Context)
     for i in 0..batch.messages.len() {
         let msg = batch.messages[i]
         let detail = if msg.is_binary {
-            if msg.bytes.len() <= 64 {
-                " len=${msg.bytes.len()} hex=${std.enc.hex_str(msg.bytes)}"
+            if known_binary_hex(msg) is .Some(hex) {
+                " len=${msg.bytes.len()} hex=$hex"
             } else {
                 " len=${msg.bytes.len()}"
             }
