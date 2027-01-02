@@ -690,12 +690,21 @@ function createRuntime() {
         const scope = invocations.get(id)
         if (!scope?.env) return -4
         try {
+          const env = scope.env
           const name = exactDecoder.decode(new Uint8Array(wasm.memory.buffer, ptr >>> 0, length))
-          if (!Object.hasOwn(scope.env, name)) return -1
+          if (!Object.hasOwn(env, name)) return -1
           /* SECRET_GUARDS */
-          const value = scope.env[name]
+          const value = kind === 3 ? undefined : env[name]
           let text
-          if (kind === 1) {
+          if (kind === 3) {
+            const target = (() => {
+              switch ("version_metadata:" + name) {
+                /* VERSION_METADATA */
+              }
+            })()
+            if (!target) return -2
+            text = JSON.stringify({ id: target.id, tag: target.tag, timestamp: target.timestamp })
+          } else if (kind === 1) {
             if (!value || typeof value !== "object") return -2
             const proto = Object.getPrototypeOf(value)
             if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return -2
@@ -719,6 +728,44 @@ function createRuntime() {
           return size
         } catch {
           return -4
+        }
+      },
+      blood_analytics_write(id, namePtr, nameLength, payloadPtr, payloadLength) {
+        const scope = invocations.get(id)
+        if (!scope?.env) return 15
+        try {
+          const env = scope.env
+          const memory = wasm.memory.buffer
+          if (payloadLength >>> 0 > 262144) return 7
+          const name = exactDecoder.decode(new Uint8Array(memory, namePtr >>> 0, nameLength >>> 0))
+          const payload = JSON.parse(
+            exactDecoder.decode(new Uint8Array(memory, payloadPtr >>> 0, payloadLength >>> 0)),
+          )
+          if (
+            !payload ||
+            typeof payload !== "object" ||
+            !Array.isArray(payload.blobs) ||
+            !Array.isArray(payload.doubles) ||
+            !Array.isArray(payload.indexes)
+          )
+            return 8
+          if (!Object.hasOwn(env, name)) return 12
+          const target = (() => {
+            switch ("analytics:" + name) {
+              /* ANALYTICS */
+            }
+          })()
+          if (!target) return 13
+          if ((scope.analyticsWrites ?? 0) >= 250) return 7
+          target.writeDataPoint({
+            blobs: payload.blobs,
+            doubles: payload.doubles,
+            indexes: payload.indexes,
+          })
+          scope.analyticsWrites = (scope.analyticsWrites ?? 0) + 1
+          return 0
+        } catch {
+          return 9
         }
       },
       blood_wait_until(id, ptr, length, delay) {
@@ -1170,6 +1217,7 @@ function createRuntime() {
   const metadataLimit = 128 * 1024
   const stepFlag = {
     rpc: 250,
+    rateLimit: 251,
     cache: 32,
     fetch: 64,
     store: 96,
@@ -2378,6 +2426,29 @@ function createRuntime() {
     }
   }
   // @steps
+  async function rateLimitOperation(scope, op) {
+    if (op.error) return { code: op.error }
+    const env = scope.env
+    let target
+    try {
+      if (!Object.hasOwn(env, op.binding)) return { code: 12 }
+      target = (() => {
+        switch ("ratelimit:" + op.binding) {
+          /* RATE_LIMIT */
+        }
+      })()
+    } catch {
+      return { code: 9 }
+    }
+    if (!target) return { code: 13 }
+    try {
+      const outcome = await target.limit({ key: op.key, delta: op.delta })
+      if (outcome && typeof outcome.success === "boolean") return { code: outcome.success ? 0 : 1 }
+      return { code: 8 }
+    } catch {
+      return { code: 9 }
+    }
+  }
   async function operation(scope, op, bytes, request, family) {
     switch (family) {
       // @rpc_client
@@ -2393,6 +2464,8 @@ function createRuntime() {
       case stepFlag.stream:
         return streamOperation(scope, op, bytes, request)
       // @steps
+      case stepFlag.rateLimit:
+        return rateLimitOperation(scope, op)
       case stepFlag.fetch:
         return outbound(op, bytes, scope, request)
       case stepFlag.cache:
@@ -2415,9 +2488,14 @@ function createRuntime() {
       const command = packet.subarray(4 + n)
       const family = reply.flags
       const admission = callWasm(wasm.worker_admit, family, turn, reads)
-      // Queue bodies live inside the command. Allow for JSON string escaping
-      // after Blood validates the unescaped message and batch sizes.
-      const limit = family === stepFlag.queue ? 2 * 1024 * 1024 : metadataLimit
+      // Blood bounds queue bodies and rate keys before JSON escaping. A
+      // 64 KiB key can expand sixfold, plus the binding and command fields.
+      const limit =
+        family === stepFlag.queue
+          ? 2 * 1024 * 1024
+          : family === stepFlag.rateLimit
+            ? 6 * 65536 + 2048
+            : metadataLimit
       const op = command.length > limit ? null : JSON.parse(decoder.decode(command))
       // State cannot retain a stream. Release an ignored GET before starting
       // another resource operation, so idle bodies cannot exhaust connections.
@@ -3139,6 +3217,7 @@ function createRuntime() {
       ctx,
       signal: request?.signal,
       tasks: 0,
+      analyticsWrites: 0,
       streams: [],
       controllers: [],
       timers: new Map(),

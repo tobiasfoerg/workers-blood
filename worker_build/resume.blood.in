@@ -158,6 +158,9 @@ priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_onl
                 .Rpc(action) => {
                     RPC_STEP
                 },
+                .RateLimit(action) => {
+                    RATE_LIMIT_STEP
+                },
                 .Email(action) => {
                     EMAIL_STEP
                 },
@@ -191,6 +194,7 @@ priv fn finish_step(move step: worker.Step<APP.State>, invocation: u64, head_onl
 priv fn event(code: u32, info: [u8], bytes: [u8], family: u32, env: worker.Env, invocation: u64) -> EVENT_TYPE STORAGE_NEEDS {
     EMAIL_EVENT
     QUEUE_EVENT
+    RATE_LIMIT_EVENT
     KV_EVENT
     if family == 32 { return .Cache(cache_result(code, info, bytes, invocation)) }
     match code {

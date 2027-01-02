@@ -18,6 +18,7 @@ pub struct Pending<S> {
 
 pub enum Operation {
     Rpc(RpcOperation),
+    RateLimit(RateLimitOperation),
     Email(EmailOperation),
     Queue(QueueOperation),
     Cache(CacheOperation),
@@ -30,6 +31,10 @@ pub enum Operation {
 
 pub fn Step.Email<S>(move op: EmailOperation, move state: S) -> Step<S> {
     .Pending(Pending { operation: .Email(move op), state: move state })
+}
+
+pub fn Step.RateLimit<S>(move op: RateLimitOperation, move state: S) -> Step<S> {
+    .Pending(Pending { operation: .RateLimit(move op), state: move state })
 }
 
 pub fn Step.Queue<S>(move op: QueueOperation, move state: S) -> Step<S> {

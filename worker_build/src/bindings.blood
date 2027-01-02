@@ -109,7 +109,7 @@ priv fn valid_class_name(name: str) -> bool {
 
 priv fn usable_name(name: str) -> bool {
     for member in ["vars", "secrets", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets",
-        "secret_store", "queue", "durable_object", "env"] {
+        "secret_store", "queue", "durable_object", "version_metadata", "rate_limit", "analytics_engine", "env"] {
         if name == member { return false }
     }
     valid_identifier(name) && !reserved_word(name)
@@ -668,6 +668,275 @@ priv fn parse_durable_objects(node: std.json.DocNode, mut state: ParseState) {
     }
 }
 
+priv fn positive_decimal(value: str) -> bool {
+    if value.len == 0 { return false }
+    let nonzero = false
+    for i in 0..value.len {
+        let c = value.byte(i)
+        if c < '0' || c > '9' { return false }
+        if c != '0' { nonzero = true }
+    }
+    nonzero
+}
+
+priv fn parse_ratelimit_simple(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "ratelimits simple must be an object" }
+        return
+    }
+    let limit: Option<u64> = .None
+    let period: Option<u64> = .None
+    let seen_limit = false
+    let seen_period = false
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        let key = f.key_str()
+        if key == "limit" {
+            if seen_limit {
+                state.error = "ratelimits.simple has duplicate limit fields"
+                return
+            }
+            seen_limit = true
+            let value = f.value.as_u64()
+            let .Some(n) = value else {
+                state.error = "ratelimits simple.limit must be a positive integer"
+                return
+            }
+            if n == 0 {
+                state.error = "ratelimits simple.limit must be a positive integer"
+                return
+            }
+            limit = .Some(n)
+        } else if key == "period" {
+            if seen_period {
+                state.error = "ratelimits.simple has duplicate period fields"
+                return
+            }
+            seen_period = true
+            let value = f.value.as_u64()
+            let .Some(n) = value else {
+                state.error = "ratelimits simple.period must be 10 or 60"
+                return
+            }
+            if n != 10 && n != 60 {
+                state.error = "ratelimits simple.period must be 10 or 60"
+                return
+            }
+            period = .Some(n)
+        } else {
+            state.error = "unsupported ratelimits.simple field ${safe_label(key)}"
+            return
+        }
+    }
+    if limit is .None {
+        state.error = "ratelimits simple requires a limit"
+        return
+    }
+    if period is .None {
+        state.error = "ratelimits simple requires a period"
+    }
+}
+
+priv fn parse_version_metadata(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_object() {
+        if state.error.is_empty() { state.error = "version_metadata must be an object" }
+        return
+    }
+    let binding: Option<str> = .None
+    let seen_binding = false
+    let fields = node.fields()
+    while fields.next(node) is .Some(f) {
+        if !state.error.is_empty() { return }
+        let key = f.key_str()
+        if key == "binding" {
+            if seen_binding {
+                state.error = "version_metadata has duplicate binding fields"
+                return
+            }
+            seen_binding = true
+            let value = f.value.as_str()
+            let .Some(name) = value else {
+                state.error = "version_metadata binding must be a string"
+                return
+            }
+            binding = .Some(move name)
+        } else {
+            state.error = "unsupported version_metadata field ${safe_label(key)}"
+            return
+        }
+    }
+    let .Some(name) = binding else {
+        state.error = "version_metadata requires a string binding"
+        return
+    }
+    add_binding(mut state, name, "version_metadata")
+}
+
+priv fn parse_ratelimits(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_array() {
+        if state.error.is_empty() { state.error = "ratelimits must be an array" }
+        return
+    }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if !state.error.is_empty() { return }
+        if !elem.is_object() {
+            state.error = "ratelimits entries must be objects"
+            return
+        }
+        let name: Option<str> = .None
+        let namespace_id: Option<str> = .None
+        let seen_name = false
+        let seen_namespace = false
+        let seen_simple = false
+        let seen_scope = false
+        let fields = elem.fields()
+        while fields.next(elem) is .Some(f) {
+            if !state.error.is_empty() { return }
+            let key = f.key_str()
+            if key == "name" {
+                if seen_name {
+                    state.error = "ratelimits entry has duplicate name fields"
+                    return
+                }
+                seen_name = true
+                let value = f.value.as_str()
+                let .Some(binding_name) = value else {
+                    state.error = "ratelimits name must be a string"
+                    return
+                }
+                name = .Some(move binding_name)
+            } else if key == "namespace_id" {
+                if seen_namespace {
+                    state.error = "ratelimits entry has duplicate namespace_id fields"
+                    return
+                }
+                seen_namespace = true
+                let value = f.value.as_str()
+                let .Some(id) = value else {
+                    state.error = "ratelimits namespace_id must be a string"
+                    return
+                }
+                if !positive_decimal(id) {
+                    state.error = "ratelimits namespace_id must be a positive integer"
+                    return
+                }
+                namespace_id = .Some(move id)
+            } else if key == "simple" {
+                if seen_simple {
+                    state.error = "ratelimits entry has duplicate simple fields"
+                    return
+                }
+                seen_simple = true
+                parse_ratelimit_simple(f.value, mut state)
+            } else if key == "scope" {
+                if seen_scope {
+                    state.error = "ratelimits entry has duplicate scope fields"
+                    return
+                }
+                seen_scope = true
+                let value = f.value.as_str()
+                let .Some(scope) = value else {
+                    state.error = "ratelimits scope must be \"global\""
+                    return
+                }
+                if scope != "global" {
+                    state.error = "ratelimits scope must be \"global\""
+                    return
+                }
+            } else {
+                state.error = "unsupported ratelimits field ${safe_label(key)}"
+                return
+            }
+        }
+        if !state.error.is_empty() { return }
+        let .Some(binding_name) = name else {
+            state.error = "ratelimits entry requires a string name"
+            return
+        }
+        let .Some(_) = namespace_id else {
+            state.error = "ratelimits entry requires a string namespace_id"
+            return
+        }
+        if !seen_simple {
+            state.error = "ratelimits entry requires a simple object"
+            return
+        }
+        add_binding(mut state, binding_name, "ratelimit")
+    }
+}
+
+priv fn parse_analytics_engine_datasets(node: std.json.DocNode, mut state: ParseState) {
+    if !node.is_array() {
+        if state.error.is_empty() { state.error = "analytics_engine_datasets must be an array" }
+        return
+    }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if !state.error.is_empty() { return }
+        if !elem.is_object() {
+            state.error = "analytics_engine_datasets entries must be objects"
+            return
+        }
+        let binding: Option<str> = .None
+        let seen_binding = false
+        let seen_dataset = false
+        let seen_remote = false
+        let fields = elem.fields()
+        while fields.next(elem) is .Some(f) {
+            if !state.error.is_empty() { return }
+            let key = f.key_str()
+            if key == "binding" {
+                if seen_binding {
+                    state.error = "analytics_engine_datasets entry has duplicate binding fields"
+                    return
+                }
+                seen_binding = true
+                let value = f.value.as_str()
+                let .Some(name) = value else {
+                    state.error = "analytics_engine_datasets binding must be a string"
+                    return
+                }
+                binding = .Some(move name)
+            } else if key == "dataset" {
+                if seen_dataset {
+                    state.error = "analytics_engine_datasets entry has duplicate dataset fields"
+                    return
+                }
+                seen_dataset = true
+                let value = f.value.as_str()
+                let .Some(dataset) = value else {
+                    state.error = "analytics_engine_datasets dataset must be a non-empty string"
+                    return
+                }
+                if dataset.len == 0 {
+                    state.error = "analytics_engine_datasets dataset must be a non-empty string"
+                    return
+                }
+            } else if key == "remote" {
+                if seen_remote {
+                    state.error = "analytics_engine_datasets entry has duplicate remote fields"
+                    return
+                }
+                seen_remote = true
+                if !f.value.is_bool() {
+                    state.error = "analytics_engine_datasets remote must be a boolean"
+                    return
+                }
+            } else {
+                state.error = "unsupported analytics_engine_datasets field ${safe_label(key)}"
+                return
+            }
+        }
+        let .Some(binding_name) = binding else {
+            state.error = "analytics_engine_datasets entry requires a string binding"
+            return
+        }
+        add_binding(mut state, binding_name, "analytics")
+    }
+}
+
 priv fn warn_family(mut state: ParseState, kind: str, name: Option<str>) {
     if name is .Some(value) {
         state.warnings.push("unsupported binding family $kind (${safe_label(value)})")
@@ -718,24 +987,8 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
         warn_nested_array(mut state, key, node, "bindings", "name")
     } else if key == "logfwdr" {
         warn_nested_array(mut state, key, node, "bindings", "name")
-    } else if key == "ai" || key == "browser" || key == "version_metadata" {
-        let name = first_field_string(node, "binding")
-        if name is .None && key == "version_metadata" {
-            warn_family(mut state, key, first_field_string(node, "name"))
-        } else {
-            warn_family(mut state, key, name)
-        }
-    } else if key == "ratelimits" {
-        if node.is_array() {
-            warn_named_array(mut state, key, node, "name")
-        } else {
-            let name = first_field_string(node, "name")
-            if name is .None {
-                warn_family(mut state, key, first_field_string(node, "binding"))
-            } else {
-                warn_family(mut state, key, name)
-            }
-        }
+    } else if key == "ai" || key == "browser" {
+        warn_family(mut state, key, first_field_string(node, "binding"))
     } else if key == "send_email" {
         warn_named_array(mut state, key, node, "name")
     } else if key == "unsafe_bindings" {
@@ -749,9 +1002,9 @@ priv fn report_unsupported(key: str, node: std.json.DocNode, mut state: ParseSta
 
 priv fn is_unsupported_key(key: str) -> bool {
     for name in ["ai", "vectorize", "hyperdrive", "browser",
-        "mtls_certificates", "send_email", "analytics_engine_datasets", "dispatch_namespaces", "workflows",
-        "pipelines", "unsafe", "unsafe_bindings", "version_metadata", "flagship",
-        "ratelimits", "logfwdr", "worker_loaders", "agent_memory", "images", "ai_search",
+        "mtls_certificates", "send_email", "dispatch_namespaces", "workflows",
+        "pipelines", "unsafe", "unsafe_bindings", "flagship",
+        "logfwdr", "worker_loaders", "agent_memory", "images", "ai_search",
         "k2", "artifacts", "vpc_services", "vpc_networks", "realtimekit", "otlp"] {
         if key == name { return true }
     }
@@ -831,6 +1084,7 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
         let binding_key = key == "vars" || key == "secrets" || key == "secrets_store_secrets" ||
             key == "kv_namespaces" || key == "r2_buckets" || key == "d1_databases" ||
             key == "queues" || key == "services" || key == "assets" || key == "durable_objects" ||
+            key == "version_metadata" || key == "ratelimits" || key == "analytics_engine_datasets" ||
             is_unsupported_key(key)
         if binding_key {
             if seen.contains(key) {
@@ -859,6 +1113,12 @@ priv fn parse_selected(selected: std.json.DocNode, root: std.json.DocNode, targe
             parse_assets(f.value, mut state)
         } else if key == "durable_objects" {
             parse_durable_objects(f.value, mut state)
+        } else if key == "version_metadata" {
+            parse_version_metadata(f.value, mut state)
+        } else if key == "ratelimits" {
+            parse_ratelimits(f.value, mut state)
+        } else if key == "analytics_engine_datasets" {
+            parse_analytics_engine_datasets(f.value, mut state)
         } else if is_unsupported_key(key) {
             report_unsupported(key, f.value, mut state)
         }
@@ -1013,17 +1273,26 @@ pub fn selectors(m: Manifest, family: str) -> str {
     else if family == "durable" || family == "durable_objects" { want = "durable" }
     else if family == "assets" { want = "assets" }
     else if family == "secret" || family == "secrets_store_secrets" || family == "secret_store" { want = "secret" }
+    else if family == "version_metadata" || family == "version" { want = "version_metadata" }
+    else if family == "ratelimit" || family == "ratelimits" { want = "ratelimit" }
+    else if family == "analytics" || family == "analytics_engine" || family == "analytics_engine_datasets" { want = "analytics" }
     else { return "" }
     let cases = ""
     for binding in m.bindings {
         if binding.family != want { continue }
         let name = std.json.encode(binding.name).replace("/", "\\/")
+        if want == "version_metadata" {
+            cases.push("case \"version_metadata:\" + $name: return env[$name] && typeof env[$name] === \"object\" && !Array.isArray(env[$name]) && typeof env[$name].id === \"string\" && typeof env[$name].tag === \"string\" && typeof env[$name].timestamp === \"string\" ? env[$name] : undefined;\n")
+            continue
+        }
         let member = if want == "kv" { "getWithMetadata" }
             else if want == "r2" { "head" }
             else if want == "d1" { "prepare" }
             else if want == "queue" { "send" }
             else if want == "durable" { "idFromName" }
             else if want == "secret" { "get" }
+            else if want == "ratelimit" { "limit" }
+            else if want == "analytics" { "writeDataPoint" }
             else { "fetch" }
         cases.push("case \"$want:\" + $name: return typeof env[$name]?.$member === \"function\" ? env[$name] : undefined;\n")
     }
@@ -1054,6 +1323,9 @@ priv fn family_type(family: str) -> str {
     if family == "durable" { return "worker.DurableObjectNamespace" }
     if family == "assets" { return "worker.Assets" }
     if family == "secret" { return "worker.SecretStoreSecret" }
+    if family == "version_metadata" { return "worker.VersionMetadata" }
+    if family == "ratelimit" { return "worker.RateLimit" }
+    if family == "analytics" { return "worker.AnalyticsEngine" }
     ""
 }
 
@@ -1066,6 +1338,9 @@ priv fn family_call(family: str) -> str {
     if family == "durable" { return "durable_object" }
     if family == "assets" { return "assets" }
     if family == "secret" { return "secret_store" }
+    if family == "version_metadata" { return "version_metadata" }
+    if family == "ratelimit" { return "rate_limit" }
+    if family == "analytics" { return "analytics_engine" }
     ""
 }
 

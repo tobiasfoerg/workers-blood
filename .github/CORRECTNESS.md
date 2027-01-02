@@ -46,16 +46,16 @@ node --test pkg/web_sys/tests/benchmark-deltick.mjs
 node pkg/web_sys/tests/deltick-smoke.mjs
 export BLOOD_OFFLINE=1
 node tools/bloods.mjs test
-for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets; do
+for app in d1 environment events fetchers kv objects r2 rpc rpc-server sockets telemetry; do
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email tail events-workerd; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email tail events-workerd telemetry telemetry-wrangler; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
 
-CI checks for a nonempty Wasm module and adapter in all twelve examples.
+CI checks for a nonempty Wasm module and adapter in all thirteen examples.
 The native suites run on unmodified copies from Blood's verified cache.
 `web-host` checks routing, actual Web API calls, denied grants and a corrupt
 URL result in Wrangler. `event-target-wrangler` compares two Wasm requests
@@ -66,6 +66,10 @@ constructor inputs and controlled disconnects for all three targets.
 `rpc` runs a client and server in local Wrangler. `rpc-contract` injects
 malformed replies and checks disposal on the generated client adapter.
 `sockets` exercises ordinary and Durable Object WebSockets in local Wrangler.
+`telemetry` drives version metadata, rate-limit decisions and Analytics Engine
+bounds with synthetic bindings; `telemetry-wrangler` checks the real local
+Wrangler bindings. Hosted analytics ingestion and cross-location rate limits
+remain hosted-only.
 `socket-wake` recreates the generated class and Wasm between callbacks using
 a simulated socket. It does not force platform eviction.
 `objects` starts the built counter in local Wrangler, checks namespace identity
