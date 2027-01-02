@@ -407,21 +407,27 @@ let messages: Vec<worker.AiMessage> = [
 system/user/assistant messages (1–4,096 bytes each, 8,192 total) and returns
 `.Text` capped at 32,768 bytes. `Ai.embed` supports only
 `@cf/baai/bge-base-en-v1.5` with 1–8 texts (2,048 bytes each, 4,096 total) and
-returns `.Embeddings` containing one finite 768-dimensional vector per text.
-Raw responses, streaming, WebSockets, batch jobs, tools and arbitrary models
-are excluded.
+return `.Embeddings` containing one finite 768-dimensional vector per text;
+the pinned `{ shape?, data, pooling? }` output shape is validated. Raw
+responses, streaming, WebSockets, batch jobs, tools and arbitrary models are
+excluded.
 
 `Vectorize.upsert` accepts 1–100 unique ids, 1–1,536 finite shared dimensions,
 an optional namespace up to 64 bytes and flat metadata JSON up to 10,240 bytes.
 `Vectorize.query` accepts 1–1,536 finite dimensions, `top_k` 1–100 (or 1–50
-with `return_values` or `.All` metadata), a namespace up to 64 bytes and a flat
-filter JSON of at most 4,096 bytes with the `$eq`, `$ne`, `$lt`, `$lte`, `$gt`,
-`$gte`, `$in` and `$nin` operators. `Vectorize.delete_by_ids` accepts 1–100
-unique ids up to 64 bytes. Mutations return `.Mutation({ mutation_id })` from a
-nonempty `mutationId`; queries return `.Query({ matches, count })` with finite
-scores and bounded metadata. Metadata input allows at most 32 flat fields with
-strings up to 1,024 bytes, finite numbers, booleans or arrays of up to 16 such
-strings.
+when requesting values or any metadata mode other than `.None`), a namespace
+up to 64 bytes and a flat filter JSON of at most 4,096 bytes with the `$eq`,
+`$ne`, `$lt`, `$lte`, `$gt`, `$gte`, `$in` and `$nin` operators.
+`Vectorize.delete_by_ids` accepts 1–100 unique ids up to 64 bytes. Mutations
+return `.Mutation({ mutation_id })` from a nonempty `mutationId`; queries return
+`.Query({ matches, count })` with finite scores and metadata validated against
+the same flat rules (including finite numbers; nonfinite values never become
+`null`). Metadata input allows at most 32 flat unique fields with strings up to
+1,024 bytes, finite numbers, booleans or arrays of up to 16 such strings;
+duplicate keys in metadata and filters and duplicate filter operators are
+rejected. Vectorize mutations are asynchronous and may take a short indexing
+delay before becoming queryable; metadata filters require configured metadata
+indexes.
 
 Every call takes `timeout_ms` from 1 to 30,000 (default 10,000). The host
 clears its timer on success, error and timeout; AI aborts its signal and
@@ -435,9 +441,10 @@ never logged or copied into results. `worker.AiEvent` includes every
 
 **Migration:** exhaustive matches on `worker.Operation` must add `.Ai(action)`
 and resume handlers use `worker.AiEvent`. If a generated `Env` accessor already
-uses `ai` or `vectorize`, give it a stable alias in `bindings.aliases.jsonc`.
-Regenerate affected accessors with `blood run worker_build -- types` and
-rebuild with the same configuration.
+uses `ai` or `vectorize`, give it a stable alias in `bindings.aliases.jsonc`;
+`Vars` and `Secrets` accessors may still use those names. Regenerate affected
+accessors with `blood run worker_build -- types` and rebuild with the same
+configuration.
 
 ### Durable Object namespaces
 

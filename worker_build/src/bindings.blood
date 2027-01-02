@@ -113,7 +113,7 @@ priv fn valid_class_name(name: str) -> bool {
 priv fn usable_name(name: str) -> bool {
     for member in ["vars", "secrets", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets",
         "secret_store", "queue", "durable_object", "version_metadata", "rate_limit", "analytics_engine",
-        "ai", "vectorize", "env"] {
+        "env"] {
         if name == member { return false }
     }
     valid_identifier(name) && !reserved_word(name)
@@ -305,7 +305,7 @@ priv fn add_binding(mut state: ParseState, name: str, family: str,
         }
         method = value
     } else {
-        if !usable_name(name) || (scope == "env" && name == "send_email") {
+        if !usable_name(name) || (scope == "env" && (name == "send_email" || name == "ai" || name == "vectorize")) {
             state.type_error = "binding ${safe_label(name)} requires an explicit stable alias"
         }
         method = name.clone()

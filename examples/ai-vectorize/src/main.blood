@@ -1,8 +1,9 @@
 namespace ai_vectorize_demo
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 pub struct State {
-    pub ticket: u32,
+    pub stage: str = "",
+    pub ticket: u32 = 0,
 }
 
 @derive(worker.Start)
@@ -60,10 +61,8 @@ pub fn fetch(req: worker.Request, env: worker.Env, _ctx: worker.Context) -> work
         "/vectors/query" => {
             let options = worker.VectorizeQueryOptions {
                 top_k: 3,
-                r#namespace: "example",
                 return_values: true,
                 return_metadata: .All,
-                filter: "{\"kind\":\"example\"}",
                 timeout_ms: 10000,
             }
             .Ai(env.VECTORS().query(vector(), options), State { ticket: 4 })
@@ -72,16 +71,33 @@ pub fn fetch(req: worker.Request, env: worker.Env, _ctx: worker.Context) -> work
             let ids: Vec<str> = ["example-a"]
             .Ai(env.VECTORS().delete_by_ids(move ids, worker.VectorizeDeleteOptions { timeout_ms: 10000 }), State { ticket: 5 })
         },
+        "/search" => {
+            let texts: Vec<str> = ["first example text"]
+            .Ai(env.AI().embed(move texts, worker.AiEmbeddingOptions { timeout_ms: 10000 }), State { stage: "search", ticket: 6 })
+        },
         _ => reply(404, "not_found"),
     }
 }
 
-pub fn fetch_resume(move event: worker.AiEvent, state: State, _ctx: worker.Context) -> worker.Step<State> {
+pub fn fetch_resume(move event: worker.AiEvent, state: State, ctx: worker.Context) -> worker.Step<State> {
     if state.ticket == 0 { return reply(500, "state") }
     match move event {
         .Ai(result) => match result {
             .Text(_) => reply(200, "inferred"),
-            .Embeddings(vectors) => reply(200, "embedded:${vectors.len()}"),
+            .Embeddings(vectors) => {
+                if state.stage == "search" {
+                    if vectors.is_empty() { return reply(502, "invalid") }
+                    let vector = vectors[0].clone()
+                    let options = worker.VectorizeQueryOptions {
+                        top_k: 3,
+                        return_metadata: .All,
+                        timeout_ms: 10000,
+                    }
+                    return .Ai(ctx.env().VECTORS().query(move vector, options),
+                        State { stage: "search-reply", ticket: state.ticket })
+                }
+                reply(200, "embedded:${vectors.len()}")
+            },
             .Mutation(_) => reply(200, "mutated"),
             .Query(query) => reply(200, "matches:${query.count}"),
             .Error(err) => failure(err),

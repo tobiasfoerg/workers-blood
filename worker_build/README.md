@@ -102,8 +102,9 @@ editing an address, even when the generated Blood accessor is unchanged.
 objects with a binding name and optional boolean `staging`/`remote`, and
 `vectorize` arrays with a binding name, a 1–64 byte `index_name` and optional
 boolean `remote`. Index names and flags stay out of generated source. Named
-environments declare their own bindings; binding names `ai` and `vectorize`
-require stable aliases. A resume handler using `worker.AiEvent` enables step
+environments declare their own bindings; `Env` accessors named `ai` and
+`vectorize` require stable aliases (`Vars` and `Secrets` may use those names).
+A resume handler using `worker.AiEvent` enables step
 family 254 through the closed `run`, `upsert`, `query` and `delete`
 subcommands. `worker.AiEvent` includes the `QueueMetricsEvent` cases, so selecting
 it also compiles the Send Email continuation support.

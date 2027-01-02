@@ -167,9 +167,9 @@ pub enum AiEvent {
 
 @derive(std.Json)
 priv struct AiCommand {
-    op: str,
-    family: str,
-    binding: str,
+    op: str = "",
+    family: str = "",
+    binding: str = "",
     error: u32 = 0,
     timeout_ms: u32 = 0,
     model: str = "",
@@ -204,12 +204,8 @@ priv struct AiHostResult {
     matches: Vec<AiHostMatch> = [],
 }
 
-priv fn ai_empty_error(code: u32) -> str {
-    std.json.encode(AiCommand {
-        op: "", family: "", binding: "", error: code, timeout_ms: 0, model: "",
-        messages: [], texts: [], vectors: [], vector: [], ids: [], top_k: 0,
-        r#namespace: "", return_values: false, return_metadata: "", filter: "",
-    })
+priv fn ai_cleared(code: u32) -> AiCommand {
+    AiCommand { error: code }
 }
 
 priv fn timeout_error(timeout_ms: u32) -> u32 {
@@ -284,12 +280,14 @@ priv fn valid_metadata(text: str) -> bool {
     let root = doc.root()
     if !root.is_object() { return false }
     let count: u64 = 0
+    let keys: Vec<str> = []
     let fields = root.fields()
     while fields.next(root) is .Some(field) {
         count += 1
         if count > VECTORIZE_MAX_METADATA_FIELDS { return false }
         let key = field.key_str()
-        if key.is_empty() || key.len > 128 { return false }
+        if key.is_empty() || key.len > 128 || keys.contains(key) { return false }
+        keys.push(key.clone())
         if !vector_metadata_value(field.value) { return false }
     }
     count > 0
@@ -305,11 +303,7 @@ priv fn metadata_error(text: str) -> u32 {
 priv fn metadata_output_error(text: str) -> u32 {
     if text.is_empty() { return 0 }
     if text.len > VECTORIZE_MAX_METADATA_BYTES { return 7 }
-    let _doc = std.json.Doc.parse(text) catch {
-        std.json.Bad { .. } => return 8,
-    }
-    let root = _doc.root()
-    if !root.is_object() { return 8 }
+    if !valid_metadata(text) { return 8 }
     0
 }
 
@@ -347,12 +341,14 @@ priv fn filter_op(name: str) -> bool {
 priv fn filter_value(node: std.json.DocNode) -> bool {
     if node.is_object() {
         let count: u64 = 0
+        let ops: Vec<str> = []
         let fields = node.fields()
         while fields.next(node) is .Some(field) {
             count += 1
             if count > 4 { return false }
             let key = field.key_str()
-            if !filter_op(key) { return false }
+            if !filter_op(key) || ops.contains(key) { return false }
+            ops.push(key.clone())
             if key == "$$in" || key == "$$nin" {
                 if !filter_collection(field.value) { return false }
             } else if !filter_scalar(field.value) {
@@ -372,12 +368,14 @@ priv fn valid_filter(text: str) -> bool {
     let root = doc.root()
     if !root.is_object() { return false }
     let count: u64 = 0
+    let keys: Vec<str> = []
     let fields = root.fields()
     while fields.next(root) is .Some(field) {
         count += 1
         if count > VECTORIZE_MAX_FILTER_FIELDS { return false }
         let key = field.key_str()
-        if key.is_empty() || key.len > 128 { return false }
+        if key.is_empty() || key.len > 128 || keys.contains(key) { return false }
+        keys.push(key.clone())
         if !filter_value(field.value) { return false }
     }
     count > 0
@@ -420,8 +418,8 @@ priv fn query_error(vector: Vec<f64>, top_k: u32, r#namespace: str,
     if code != 0 { return code }
     if r#namespace.len > VECTORIZE_MAX_NAMESPACE_BYTES { return 7 }
     if top_k == 0 { return 8 }
-    let all_metadata = match return_metadata { .All => true, _ => false }
-    let max_k = if return_values || all_metadata {
+    let requests_metadata = match return_metadata { .None => false, _ => true }
+    let max_k = if return_values || requests_metadata {
         VECTORIZE_MAX_TOP_K_VALUES
     } else {
         VECTORIZE_MAX_TOP_K
@@ -464,24 +462,16 @@ priv fn ai_command_for(move action: AiOperation, invocation: u64) -> AiCommand {
                     else if kind == 0 { chat_error(messages) }
                     else { embedding_error(texts) }
                 }
-            if code != 0 { return AiCommand {
-                op: "", family: "", binding: "", error: code, timeout_ms: 0, model: "",
-                messages: [], texts: [], vectors: [], vector: [], ids: [], top_k: 0,
-                r#namespace: "", return_values: false, return_metadata: "", filter: "",
-            } }
+            if code != 0 { return ai_cleared(code) }
             if kind == 0 {
                 AiCommand {
                     op: "run", family: "ai", binding: move binding, timeout_ms,
-                    model: AI_CHAT_MODEL, messages: move messages, texts: [],
-                    vectors: [], vector: [], ids: [], top_k: 0, r#namespace: "",
-                    return_values: false, return_metadata: "", filter: "",
+                    model: AI_CHAT_MODEL, messages: move messages,
                 }
             } else {
                 AiCommand {
                     op: "run", family: "ai", binding: move binding, timeout_ms,
-                    model: AI_EMBEDDING_MODEL, messages: [], texts: move texts,
-                    vectors: [], vector: [], ids: [], top_k: 0, r#namespace: "",
-                    return_values: false, return_metadata: "", filter: "",
+                    model: AI_EMBEDDING_MODEL, texts: move texts,
                 }
             }
         },
@@ -493,16 +483,10 @@ priv fn ai_command_for(move action: AiOperation, invocation: u64) -> AiCommand {
                     let timeout = timeout_error(timeout_ms)
                     if timeout != 0 { timeout } else { upsert_error(vectors) }
                 }
-            if code != 0 { return AiCommand {
-                op: "", family: "", binding: "", error: code, timeout_ms: 0, model: "",
-                messages: [], texts: [], vectors: [], vector: [], ids: [], top_k: 0,
-                r#namespace: "", return_values: false, return_metadata: "", filter: "",
-            } }
+            if code != 0 { return ai_cleared(code) }
             AiCommand {
                 op: "upsert", family: "vectorize", binding: move binding, timeout_ms,
-                model: "", messages: [], texts: [], vectors: move vectors,
-                vector: [], ids: [], top_k: 0, r#namespace: "", return_values: false,
-                return_metadata: "", filter: "",
+                vectors: move vectors,
             }
         },
         .Query(op) => {
@@ -517,15 +501,10 @@ priv fn ai_command_for(move action: AiOperation, invocation: u64) -> AiCommand {
                     if timeout != 0 { timeout }
                     else { query_error(vector, top_k, r#namespace, return_values, return_metadata, filter) }
                 }
-            if code != 0 { return AiCommand {
-                op: "", family: "", binding: "", error: code, timeout_ms: 0, model: "",
-                messages: [], texts: [], vectors: [], vector: [], ids: [], top_k: 0,
-                r#namespace: "", return_values: false, return_metadata: "", filter: "",
-            } }
+            if code != 0 { return ai_cleared(code) }
             AiCommand {
                 op: "query", family: "vectorize", binding: move binding, timeout_ms,
-                model: "", messages: [], texts: [], vectors: [], vector: move vector,
-                ids: [], top_k, r#namespace: move r#namespace, return_values,
+                vector: move vector, top_k, r#namespace: move r#namespace, return_values,
                 return_metadata: metadata_mode_name(return_metadata), filter: move filter,
             }
         },
@@ -537,15 +516,9 @@ priv fn ai_command_for(move action: AiOperation, invocation: u64) -> AiCommand {
                     let timeout = timeout_error(timeout_ms)
                     if timeout != 0 { timeout } else { delete_error(ids) }
                 }
-            if code != 0 { return AiCommand {
-                op: "", family: "", binding: "", error: code, timeout_ms: 0, model: "",
-                messages: [], texts: [], vectors: [], vector: [], ids: [], top_k: 0,
-                r#namespace: "", return_values: false, return_metadata: "", filter: "",
-            } }
+            if code != 0 { return ai_cleared(code) }
             AiCommand {
-                op: "delete", family: "vectorize", binding: move binding, timeout_ms,
-                model: "", messages: [], texts: [], vectors: [], vector: [], ids: move ids,
-                top_k: 0, r#namespace: "", return_values: false, return_metadata: "", filter: "",
+                op: "delete", family: "vectorize", binding: move binding, timeout_ms, ids: move ids,
             }
         },
     }
@@ -557,7 +530,7 @@ pub fn ai_packet(move action: AiOperation, invocation: u64) -> str {
     let command = ai_command_for(move action, invocation)
     if command.error != 0 { return std.json.encode(command) }
     let encoded = std.json.encode(command)
-    if encoded.len > AI_MAX_COMMAND_BYTES { return ai_empty_error(7) }
+    if encoded.len > AI_MAX_COMMAND_BYTES { return std.json.encode(ai_cleared(7)) }
     encoded
 }
 

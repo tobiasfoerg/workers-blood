@@ -2516,6 +2516,33 @@ function createRuntime() {
     return true
   }
 
+  function aiMetadataValid(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) return false
+    const keys = Object.keys(value)
+    if (keys.length === 0 || keys.length > 32) return false
+    for (const key of keys) {
+      if (key.length === 0 || aiByteLength(key) > 128) return false
+      const item = value[key]
+      if (typeof item === "string") {
+        if (aiByteLength(item) > 1024) return false
+      } else if (typeof item === "boolean") {
+        continue
+      } else if (typeof item === "number") {
+        if (!Number.isFinite(item)) return false
+      } else if (Array.isArray(item)) {
+        if (item.length > 16) return false
+        for (const element of item) {
+          if (typeof element !== "string" || aiByteLength(element) > 1024) return false
+        }
+      } else {
+        return false
+      }
+    }
+    return true
+  }
+
   function aiResult(payload) {
     let bytes
     try {
@@ -2538,8 +2565,7 @@ function createRuntime() {
       (family === "vectorize" && (kind === "upsert" || kind === "query" || kind === "delete"))
     ))
       return { code: 8 }
-    if (typeof op.binding !== "string" || !op.binding || aiByteLength(op.binding) > 256)
-      return { code: 8 }
+    if (typeof op.binding !== "string") return { code: 8 }
     const env = scope.env
     let target
     try {
@@ -2562,114 +2588,36 @@ function createRuntime() {
     try {
       if (family === "ai") {
         if (op.model === aiChatModel) {
-          if (!Array.isArray(op.messages) || op.messages.length < 1 || op.messages.length > 16)
-            return { code: 8 }
-          const messages = []
-          let total = 0
-          for (const message of op.messages) {
-            if (
-              !message ||
-              typeof message !== "object" ||
-              typeof message.role !== "string" ||
-              !["system", "user", "assistant"].includes(message.role) ||
-              typeof message.content !== "string" ||
-              message.content.length === 0
-            )
-              return { code: 8 }
-            const size = aiByteLength(message.content)
-            if (!Number.isFinite(size)) return { code: 8 }
-            if (size > 4096) return { code: 7 }
-            total += size
-            if (total > 8192) return { code: 7 }
-            messages.push({ role: message.role, content: message.content })
-          }
           controller = new AbortController()
+          const messages = op.messages.map(({ role, content }) => ({ role, content }))
           call = async () =>
             await target.run(aiChatModel, { messages }, { signal: controller.signal })
         } else if (op.model === aiEmbeddingModel) {
-          if (!Array.isArray(op.texts) || op.texts.length < 1 || op.texts.length > 8)
-            return { code: 8 }
-          const texts = []
-          let total = 0
-          for (const text of op.texts) {
-            if (typeof text !== "string" || text.length === 0) return { code: 8 }
-            const size = aiByteLength(text)
-            if (!Number.isFinite(size)) return { code: 8 }
-            if (size > 2048) return { code: 7 }
-            total += size
-            if (total > 4096) return { code: 7 }
-            texts.push(text)
-          }
           controller = new AbortController()
           call = async () =>
-            await target.run(aiEmbeddingModel, { text: texts }, { signal: controller.signal })
+            await target.run(aiEmbeddingModel, { text: op.texts }, { signal: controller.signal })
         } else {
           return { code: 8 }
         }
       } else if (kind === "upsert") {
-        if (!Array.isArray(op.vectors) || op.vectors.length < 1 || op.vectors.length > 100)
-          return { code: 8 }
-        let dimensions = 0
-        const vectors = []
-        for (const vector of op.vectors) {
-          if (
-            !vector ||
-            typeof vector !== "object" ||
-            typeof vector.id !== "string" ||
-            !vector.id ||
-            aiByteLength(vector.id) > 64
-          )
-            return { code: 8 }
-          if (!Array.isArray(vector.values) || vector.values.length === 0) return { code: 8 }
-          if (vector.values.length > 1536) return { code: 7 }
-          if (dimensions === 0) dimensions = vector.values.length
-          else if (vector.values.length !== dimensions) return { code: 8 }
-          if (!aiFiniteVector(vector.values, dimensions)) return { code: 8 }
-          const entry = { id: vector.id, values: Array.from(vector.values) }
-          if (vector.namespace !== undefined && vector.namespace !== "") {
-            if (typeof vector.namespace !== "string" || aiByteLength(vector.namespace) > 64)
-              return { code: 8 }
-            entry.namespace = vector.namespace
-          }
-          if (vector.metadata !== undefined && vector.metadata !== "") {
-            if (typeof vector.metadata !== "string") return { code: 8 }
-            if (aiByteLength(vector.metadata) > 10240) return { code: 7 }
-            const metadata = JSON.parse(vector.metadata)
-            if (!metadata || typeof metadata !== "object" || Array.isArray(metadata))
-              return { code: 8 }
-            entry.metadata = metadata
-          }
-          vectors.push(entry)
-        }
+        const vectors = op.vectors.map((vector) => {
+          const entry = { id: vector.id, values: vector.values }
+          if (vector.namespace) entry.namespace = vector.namespace
+          if (vector.metadata) entry.metadata = JSON.parse(vector.metadata)
+          return entry
+        })
         call = async () => await target.upsert(vectors)
       } else if (kind === "query") {
-        if (!Array.isArray(op.vector) || op.vector.length === 0) return { code: 8 }
-        if (op.vector.length > 1536) return { code: 7 }
-        if (!aiFiniteVector(op.vector, op.vector.length)) return { code: 8 }
-        if (typeof op.namespace !== "string" || aiByteLength(op.namespace) > 64) return { code: 8 }
-        if (!Number.isInteger(op.top_k) || op.top_k < 1 || op.top_k > 100) return { code: 8 }
-        if (!["none", "indexed", "all"].includes(op.return_metadata)) return { code: 8 }
-        if (typeof op.return_values !== "boolean") return { code: 8 }
         const options = {
           topK: op.top_k,
           returnValues: op.return_values,
           returnMetadata: op.return_metadata,
         }
         if (op.namespace) options.namespace = op.namespace
-        if (op.filter) {
-          if (typeof op.filter !== "string") return { code: 8 }
-          if (aiByteLength(op.filter) > 4096) return { code: 7 }
-          const filter = JSON.parse(op.filter)
-          if (!filter || typeof filter !== "object" || Array.isArray(filter)) return { code: 8 }
-          options.filter = filter
-        }
-        call = async () => await target.query(Array.from(op.vector), options)
+        if (op.filter) options.filter = JSON.parse(op.filter)
+        call = async () => await target.query(op.vector, options)
       } else if (kind === "delete") {
-        if (!Array.isArray(op.ids) || op.ids.length < 1 || op.ids.length > 100) return { code: 8 }
-        for (const id of op.ids) {
-          if (typeof id !== "string" || !id || aiByteLength(id) > 64) return { code: 8 }
-        }
-        call = async () => await target.deleteByIds(Array.from(op.ids))
+        call = async () => await target.deleteByIds(op.ids)
       } else {
         return { code: 8 }
       }
@@ -2707,6 +2655,17 @@ function createRuntime() {
         }
         if (!result || typeof result !== "object" || !Array.isArray(result.data)) return { code: 8 }
         if (result.data.length !== op.texts.length) return { code: 8 }
+        if (result.shape !== undefined) {
+          if (
+            !Array.isArray(result.shape) ||
+            result.shape.length !== 2 ||
+            result.shape[0] !== result.data.length ||
+            result.shape[1] !== aiEmbeddingDimensions
+          )
+            return { code: 8 }
+        }
+        if (result.pooling !== undefined && !["mean", "cls"].includes(result.pooling))
+          return { code: 8 }
         const embeddings = []
         for (const vector of result.data) {
           if (!aiFiniteVector(vector, aiEmbeddingDimensions)) return { code: 8 }
@@ -2753,12 +2712,7 @@ function createRuntime() {
           output.namespace = match.namespace
         }
         if (match.metadata !== undefined) {
-          if (
-            !match.metadata ||
-            typeof match.metadata !== "object" ||
-            Array.isArray(match.metadata)
-          )
-            return { code: 8 }
+          if (!aiMetadataValid(match.metadata)) return { code: 8 }
           const metadata = JSON.stringify(match.metadata)
           if (typeof metadata !== "string") return { code: 8 }
           if (aiByteLength(metadata) > 10240) return { code: 7 }

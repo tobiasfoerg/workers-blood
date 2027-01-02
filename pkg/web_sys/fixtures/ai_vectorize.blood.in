@@ -171,6 +171,12 @@ pub fn fetch(req: worker.Request, env: worker.Env, _ctx: worker.Context) -> work
             ]
             .Ai(env.VECTORS().upsert(move vectors), move state)
         },
+        "/invalid/upsert-metadata-duplicate" => {
+            let vectors: Vec<worker.VectorizeVector> = [
+                worker.VectorizeVector { id: "a", values: Vec.filled(4, 0.5), metadata: "{\"tag\":\"a\",\"tag\":\"b\"}" },
+            ]
+            .Ai(env.VECTORS().upsert(move vectors), move state)
+        },
         "/invalid/query-dim" => {
             let vector: Vec<f64> = []
             .Ai(env.VECTORS().query(move vector), move state)
@@ -180,10 +186,25 @@ pub fn fetch(req: worker.Request, env: worker.Env, _ctx: worker.Context) -> work
             .Ai(env.VECTORS().query(move vector,
                 worker.VectorizeQueryOptions { top_k: 51, return_values: true }), move state)
         },
+        "/invalid/query-topk-indexed" => {
+            let vector = small_vector()
+            .Ai(env.VECTORS().query(move vector,
+                worker.VectorizeQueryOptions { top_k: 51, return_metadata: .Indexed }), move state)
+        },
         "/invalid/query-filter" => {
             let vector = small_vector()
             .Ai(env.VECTORS().query(move vector,
                 worker.VectorizeQueryOptions { filter: "{\"tag\":{\"$$bad\":1}}" }), move state)
+        },
+        "/invalid/query-filter-duplicate" => {
+            let vector = small_vector()
+            .Ai(env.VECTORS().query(move vector,
+                worker.VectorizeQueryOptions { filter: "{\"tag\":\"a\",\"tag\":\"b\"}" }), move state)
+        },
+        "/invalid/query-filter-op-duplicate" => {
+            let vector = small_vector()
+            .Ai(env.VECTORS().query(move vector,
+                worker.VectorizeQueryOptions { filter: "{\"tag\":{\"$$gt\":1,\"$$gt\":2}}" }), move state)
         },
         "/invalid/delete-empty" => {
             let ids: Vec<str> = []

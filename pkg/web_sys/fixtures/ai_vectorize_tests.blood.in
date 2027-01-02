@@ -141,7 +141,10 @@ test "vectorize upsert query delete packets enforce dimensions and metadata limi
         metadata: "{\"tag\":\"${std.text.join(Vec.filled(10241, "m"), "")}\"}",
     }]
     assert ai_packet(test_vectorize_binding().upsert(move big_metadata), 42).contains("\"error\":7")
-    for bad in ["{", "[]", "\"text\"", "{\"tag\":[1]}", "{\"tag\":{\"nested\":true}}", "{\"tag\":null}", "{}"] {
+    for bad in [
+        "{", "[]", "\"text\"", "{\"tag\":[1]}", "{\"tag\":{\"nested\":true}}", "{\"tag\":null}",
+        "{}", "{\"tag\":1,\"tag\":2}",
+    ] {
         let entry: Vec<VectorizeVector> = [VectorizeVector { id: "a", values: test_vector(4), metadata: bad.clone() }]
         let bad_packet = ai_packet(test_vectorize_binding().upsert(move entry), 42)
         assert bad_packet.contains("\"error\":8") && bad_packet.contains("\"vectors\":[]") && bad_packet.contains("\"binding\":\"\"")
@@ -183,6 +186,10 @@ test "vectorize upsert query delete packets enforce dimensions and metadata limi
     assert ai_packet(test_vectorize_binding().query(move fifty_one_values, VectorizeQueryOptions { top_k: 51, return_values: true }), 42).contains("\"error\":7")
     let fifty_one_metadata = test_vector(4)
     assert ai_packet(test_vectorize_binding().query(move fifty_one_metadata, VectorizeQueryOptions { top_k: 51, return_metadata: .All }), 42).contains("\"error\":7")
+    let fifty_one_indexed = test_vector(4)
+    assert ai_packet(test_vectorize_binding().query(move fifty_one_indexed, VectorizeQueryOptions { top_k: 51, return_metadata: .Indexed }), 42).contains("\"error\":7")
+    let fifty_indexed = test_vector(4)
+    assert ai_packet(test_vectorize_binding().query(move fifty_indexed, VectorizeQueryOptions { top_k: 50, return_metadata: .Indexed }), 42).contains("\"error\":0")
     let hundred_ok = test_vector(4)
     assert ai_packet(test_vectorize_binding().query(move hundred_ok, VectorizeQueryOptions { top_k: 100 }), 42).contains("\"error\":0")
 
@@ -195,7 +202,11 @@ test "vectorize upsert query delete packets enforce dimensions and metadata limi
     let long_query_namespace = test_vector(4)
     assert ai_packet(test_vectorize_binding().query(move long_query_namespace,
         VectorizeQueryOptions { r#namespace: std.text.join(Vec.filled(65, "q"), "") }), 42).contains("\"error\":7")
-    for bad in ["{", "[]", "{\"tag\":[1,2]}", "{\"tag\":{\"$$bad\":1}}", "{\"tag\":{\"$$in\":[]}}", "{}"] {
+    for bad in [
+        "{", "[]", "{\"tag\":[1,2]}", "{\"tag\":{\"$$bad\":1}}", "{\"tag\":{\"$$in\":[]}}", "{}",
+        "{\"tag\":\"a\",\"tag\":\"b\"}", "{\"tag\":{\"$$gt\":1,\"$$gt\":2}}",
+        "{\"tag\":{\"$$in\":[\"a\"],\"$$in\":[\"b\"]}}",
+    ] {
         let vector = test_vector(4)
         let packet = ai_packet(test_vectorize_binding().query(move vector,
             VectorizeQueryOptions { filter: bad.clone() }), 42)
@@ -272,6 +283,15 @@ test "ai result decodes typed outputs and rejects malformed payloads" {
     assert ai_result(0, std.bytes.of_str("{\"kind\":\"query\",\"count\":1,\"matches\":[{\"id\":\"\",\"score\":1.0}]}")) is .Error(.Invalid)
     assert ai_result(0, std.bytes.of_str("{\"kind\":\"query\",\"count\":1,\"matches\":[{\"id\":\"a\",\"score\":\"high\"}]}")) is .Error(.Invalid)
     assert ai_result(0, std.bytes.of_str("{\"kind\":\"query\",\"count\":1,\"matches\":[{\"id\":\"a\",\"score\":1.0,\"metadata\":\"not json\"}]}")) is .Error(.Invalid)
+    for metadata in [
+        "{}", "{\"tag\":null}", "{\"tag\":{\"nested\":true}}", "{\"tag\":[1]}",
+        "{\"tag\":\"a\",\"tag\":\"b\"}", "{\"tag\":1e999}",
+    ] {
+        let item = AiHostMatch { id: "a", score: 1.0, metadata: metadata.clone() }
+        let matched: Vec<AiHostMatch> = [item]
+        let host = AiHostResult { kind: "query", count: 1, matches: move matched }
+        assert ai_result(0, std.bytes.of_str(std.json.encode(host))) is .Error(.Invalid)
+    }
     let long_match_id = "{\"kind\":\"query\",\"count\":1,\"matches\":[{\"id\":\"${std.text.join(Vec.filled(65, "i"), "")}\",\"score\":1.0}]}"
     assert ai_result(0, std.bytes.of_str(long_match_id)) is .Error(.Invalid)
     let long_match_metadata = "{\"kind\":\"query\",\"count\":1,\"matches\":[{\"id\":\"a\",\"score\":1.0,\"metadata\":\"{\\\"k\\\":\\\"${std.text.join(Vec.filled(10241, "m"), "")}\\\"}\"}]}"

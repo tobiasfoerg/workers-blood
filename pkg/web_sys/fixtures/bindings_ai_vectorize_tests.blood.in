@@ -118,6 +118,49 @@ test "ai and vectorize binding names require stable aliases and unique methods" 
     }
 }
 
+test "vars and secrets can use ai and vectorize names"
+{
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bindings-ai-val")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        write_config(root, "wrangler.jsonc", r#"{
+            "vars": { "ai": "one", "vectorize": "two" },
+            "secrets": { "required": ["AI_SECRET", "VECTOR_SECRET"] }
+        }"#)?
+        let m = manifest(root, "", "")?
+        assert m.valid && m.warnings.is_empty() && m.type_error.is_empty()
+        let source = typed_source(m, "app")
+        assert source.contains("pub fn Vars.ai(vars: Vars) -> str")
+        assert source.contains("pub fn Vars.vectorize(vars: Vars) -> str")
+        assert source.contains("worker.Env.text(vars.env, \"ai\")?")
+        assert source.contains("worker.Env.text(vars.env, \"vectorize\")?")
+        assert source.contains("pub fn Secrets.AI_SECRET<T>")
+        assert source.contains("pub fn Secrets.VECTOR_SECRET<T>")
+
+        write_config(root, "wrangler.jsonc", r#"{
+            "vars": { "API": "v" },
+            "blood_bindings": { "API": "ai" }
+        }"#)?
+        let aliased = manifest(root, "", "")?
+        assert aliased.valid && aliased.type_error.is_empty()
+        let aliased_source = typed_source(aliased, "app")
+        assert aliased_source.contains("pub fn Vars.ai(vars: Vars) -> str")
+        assert aliased_source.contains("worker.Env.text(vars.env, \"API\")?")
+
+        write_config(root, "wrangler.jsonc", r#"{
+            "secrets": { "required": ["ai", "vectorize"] }
+        }"#)?
+        let secrets = manifest(root, "", "")?
+        assert secrets.valid && secrets.type_error.is_empty()
+        let secret_source = typed_source(secrets, "app")
+        assert secret_source.contains("pub fn Secrets.ai<T>(secrets: Secrets")
+        assert secret_source.contains("pub fn Secrets.vectorize<T>(secrets: Secrets")
+        assert secret_source.contains("worker.Env.with_secret<T>(secrets.env, \"ai\", body)?")
+        assert secret_source.contains("worker.Env.with_secret<T>(secrets.env, \"vectorize\", body)?")
+    }
+}
+
 test "named environments do not inherit ai or vectorize bindings" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("bindings-ai-env")?

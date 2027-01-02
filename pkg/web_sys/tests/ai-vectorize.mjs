@@ -21,6 +21,7 @@ const app = join(root, "examples/probe")
 const originalConsole = new Map()
 const logs = []
 const calls = []
+const resumeStates = []
 
 const realSetTimeout = globalThis.setTimeout
 const realClearTimeout = globalThis.clearTimeout
@@ -33,11 +34,16 @@ async function load(dir, name) {
   const wasm = join(dir, "build/worker.wasm")
   writeFileSync(
     entry,
-    `${source.replace(
-      'import module from "./worker.wasm";',
-      () => `import { readFileSync } from "node:fs"
+    `${source
+      .replace(
+        'import module from "./worker.wasm";',
+        () => `import { readFileSync } from "node:fs"
 const module = new WebAssembly.Module(readFileSync(${JSON.stringify(wasm)}))`,
-    )}\nexport { invocations }\n`,
+      )
+      .replace(
+        "      const state = packet.subarray(4, 4 + n)",
+        "      const state = packet.subarray(4, 4 + n)\n      globalThis.__bloodResumeState?.(state)",
+      )}\nexport { invocations }\n`,
   )
   const { default: worker, invocations } = await import(pathToFileURL(entry))
   assert.equal(worker.AI, undefined)
@@ -174,7 +180,13 @@ try {
 
   const embedding = Array.from({ length: 768 }, (_, i) => (i % 3) * 0.25)
   const embedEnv = {
-    AI: recordingAI(() => Promise.resolve({ data: [embedding, embedding.map((v) => v + 1)] })),
+    AI: recordingAI(() =>
+      Promise.resolve({
+        shape: [2, 768],
+        pooling: "mean",
+        data: [embedding, embedding.map((v) => v + 1)],
+      }),
+    ),
   }
   await check("/embed", embedEnv, 200, "embeddings:2:768")
   assert.equal(calls[0][1], "@cf/baai/bge-base-en-v1.5")
@@ -215,7 +227,13 @@ try {
               metadata: { tag: "example" },
               values: [0.1, 0.2, 0.3, 0.4],
             },
-            { id: "vec-b", score: 0.5, values: [0.4, 0.3, 0.2, 0.1] },
+            {
+              id: "vec-b",
+              score: 0.5,
+              namespace: "demo",
+              metadata: { tag: "other", count: 2, ok: false, labels: ["a", "b"] },
+              values: [0.4, 0.3, 0.2, 0.1],
+            },
           ],
         }),
     }),
@@ -306,9 +324,13 @@ try {
     ["/invalid/upsert-nonfinite", 400, "invalid"],
     ["/invalid/upsert-metadata", 400, "invalid"],
     ["/invalid/upsert-metadata-size", 413, "limit"],
+    ["/invalid/upsert-metadata-duplicate", 400, "invalid"],
     ["/invalid/query-dim", 400, "invalid"],
     ["/invalid/query-topk", 413, "limit"],
+    ["/invalid/query-topk-indexed", 413, "limit"],
     ["/invalid/query-filter", 400, "invalid"],
+    ["/invalid/query-filter-duplicate", 400, "invalid"],
+    ["/invalid/query-filter-op-duplicate", 400, "invalid"],
     ["/invalid/delete-empty", 400, "invalid"],
   ]) {
     const touched = {
@@ -348,6 +370,12 @@ try {
     { data: [embedding, Array.from({ length: 768 }, () => Number.NaN)] },
     { data: [embedding, Array.from({ length: 768 }, () => Number.POSITIVE_INFINITY)] },
     { data: [embedding, Array.from({ length: 768 }, () => "0.5")] },
+    { data: [embedding, embedding], shape: [1, 768] },
+    { data: [embedding, embedding], shape: [2, 767] },
+    { data: [embedding, embedding], shape: [2] },
+    { data: [embedding, embedding], shape: "2x768" },
+    { data: [embedding, embedding], shape: [2, 768], pooling: "max" },
+    { shape: [2, 768] },
   ]) {
     await check("/chat", { AI: aiBinding(() => Promise.resolve(result)) }, 400, "invalid")
     await check("/embed", { AI: aiBinding(() => Promise.resolve(result)) }, 400, "invalid")
@@ -366,7 +394,14 @@ try {
   )
   await check(
     "/embed",
-    { AI: aiBinding(() => Promise.resolve({ data: [embedding, embedding.map(() => 0.5)] })) },
+    {
+      AI: aiBinding(() =>
+        Promise.resolve({
+          shape: [2, 768],
+          data: [embedding, embedding.map(() => 0.5)],
+        }),
+      ),
+    },
     200,
     "embeddings:2:768",
   )
@@ -482,6 +517,56 @@ try {
         { id: "b", score: 1, values: [1, 2, 3, 4], namespace: "n".repeat(65) },
       ],
     },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: {} }],
+    },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: { tag: Number.NaN } }],
+    },
+    {
+      count: 1,
+      matches: [
+        {
+          id: "a",
+          score: 1,
+          values: [1, 2, 3, 4],
+          metadata: { tag: Number.POSITIVE_INFINITY },
+        },
+      ],
+    },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: { tag: [Number.NaN] } }],
+    },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: { tag: null } }],
+    },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: { tag: { nested: true } } }],
+    },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: { tag: [1] } }],
+    },
+    {
+      count: 1,
+      matches: [{ id: "a", score: 1, values: [1, 2, 3, 4], metadata: { tag: "s".repeat(1025) } }],
+    },
+    {
+      count: 1,
+      matches: [
+        {
+          id: "a",
+          score: 1,
+          values: [1, 2, 3, 4],
+          metadata: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, "v"])),
+        },
+      ],
+    },
   ]) {
     await check(
       "/query",
@@ -503,7 +588,9 @@ try {
                 id: "b",
                 score: 1,
                 values: [1, 2, 3, 4],
-                metadata: { tag: "m".repeat(10241) },
+                metadata: Object.fromEntries(
+                  Array.from({ length: 11 }, (_, i) => [`k${i}`, "m".repeat(1000)]),
+                ),
               },
             ],
           }),
@@ -589,12 +676,21 @@ try {
   )
   const example = await load(exampleDir, "example")
   const exampleCalls = []
+  const searchEmbedding = Array.from({ length: 768 }, (_, i) =>
+    i === 0 ? 0.375 : i === 767 ? -0.625 : i % 4 === 0 ? 0.125 : -0.25,
+  )
   const exampleAI = {
     run: async (model, input, options) => {
       exampleCalls.push(["ai", model, input])
       assert.ok(options.signal instanceof AbortSignal)
       if (model === "@cf/baai/bge-base-en-v1.5") {
-        return { data: input.text.map(() => Array.from({ length: 768 }, () => 0.125)) }
+        if (input.text[0] === "first example text" && input.text.length === 1)
+          return { shape: [1, 768], pooling: "mean", data: [searchEmbedding] }
+        return {
+          shape: [2, 768],
+          pooling: "mean",
+          data: input.text.map(() => Array.from({ length: 768 }, () => 0.125)),
+        }
       }
       return { response: "example output" }
     },
@@ -605,14 +701,13 @@ try {
       return { mutationId: "example-mutation" }
     },
     query: async (vector, options) => {
-      exampleCalls.push(["query", vector.length, options])
+      exampleCalls.push(["query", vector, options])
       return {
         count: 1,
         matches: [
           {
             id: "example-a",
             score: 0.5,
-            namespace: "example",
             metadata: { kind: "example" },
             values: Array.from({ length: 768 }, () => 0.125),
           },
@@ -652,18 +747,46 @@ try {
   assert.deepEqual(exampleCalls.splice(0), [
     [
       "query",
-      768,
+      Array.from({ length: 768 }, () => 0.125),
       {
         topK: 3,
         returnValues: true,
         returnMetadata: "all",
-        namespace: "example",
-        filter: { kind: "example" },
       },
     ],
   ])
   await checkExample("/vectors/delete", { VECTORS: exampleVectors }, 200, "mutated")
   assert.deepEqual(exampleCalls.splice(0), [["delete", ["example-a"]]])
+
+  // Inference -> vector query forwards the exact returned embedding across
+  // resumes while keeping inputs and embeddings out of continuation state.
+  globalThis.__bloodResumeState = (state) => resumeStates.push(new TextDecoder().decode(state))
+  resumeStates.length = 0
+  await checkExample("/search", { AI: exampleAI, VECTORS: exampleVectors }, 200, "matches:1")
+  assert.equal(resumeStates.length, 2)
+  assert.equal(resumeStates[0], '{"stage":"search","ticket":6}')
+  assert.equal(resumeStates[1], '{"stage":"search-reply","ticket":6}')
+  for (const state of resumeStates) {
+    assert.ok(state.length < 64)
+    assert.ok(!state.includes("first example text"))
+    assert.ok(!state.includes("0.375"))
+    assert.ok(!state.includes("0.125"))
+    assert.ok(!state.includes("-0.625"))
+  }
+  const searchCalls = exampleCalls.splice(0)
+  assert.equal(searchCalls.length, 2)
+  assert.equal(searchCalls[0][0], "ai")
+  assert.equal(searchCalls[0][1], "@cf/baai/bge-base-en-v1.5")
+  assert.deepEqual(searchCalls[0][2], { text: ["first example text"] })
+  assert.equal(searchCalls[1][0], "query")
+  assert.deepEqual(searchCalls[1][1], searchEmbedding)
+  assert.deepEqual(searchCalls[1][2], { topK: 3, returnValues: false, returnMetadata: "all" })
+  await checkExample("/search", { AI: exampleAI }, 404, "missing_binding")
+  assert.deepEqual(
+    exampleCalls.splice(0).map((entry) => entry[0]),
+    ["ai"],
+  )
+  globalThis.__bloodResumeState = undefined
   await checkExample("/infer", {}, 404, "missing_binding")
   await checkExample("/infer", { AI: { run: 1 } }, 409, "wrong_binding")
   await checkExample("/infer", { AI: exampleAI }, 405, "POST required", "GET")
@@ -672,6 +795,7 @@ try {
   assert.equal(calls.length, 0)
   assert.equal(logs.length, 0, "AI and Vectorize paths must stay silent")
 } finally {
+  globalThis.__bloodResumeState = undefined
   globalThis.setTimeout = realSetTimeout
   globalThis.clearTimeout = realClearTimeout
   for (const [method, fn] of originalConsole) console[method] = fn
