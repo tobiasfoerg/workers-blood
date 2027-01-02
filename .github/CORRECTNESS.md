@@ -50,7 +50,7 @@ for app in d1 environment events fetchers kv objects r2 rpc rpc-server send-emai
   (cd "examples/$app" && blood run worker_build -- types --check --strict)
 done
 pnpm exec vp run build
-for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email tail events-workerd telemetry telemetry-wrangler; do
+for suite in benchmark-report adapter-retirement web-host event-target-wrangler environment background-cache fetchers outbound rpc rpc-contract objects sockets socket-wake events email send-email queues queues-local tail events-workerd telemetry telemetry-wrangler; do
   node --unhandled-rejections=strict "pkg/web_sys/tests/$suite.mjs"
 done
 ```
@@ -73,6 +73,12 @@ remain hosted-only.
 `send-email` exercises the generated example and a fixture with in-memory
 bindings. It checks outbound policy, redaction and single-attempt delivery
 across resumes without starting Wrangler or sending mail.
+`queues` exercises the generated binary/metrics fixture and example with
+controlled bindings and mocked metrics without starting Wrangler.
+`queues-local` runs the built events example in local Wrangler on ports
+20170–20179 for real binary round trips, mixed retry/ack decisions, bounded
+validation and local metrics units/freshness. Hosted sharded metrics remain
+unverified.
 `socket-wake` recreates the generated class and Wasm between callbacks using
 a simulated socket. It does not force platform eviction.
 `objects` starts the built counter in local Wrangler, checks namespace identity
