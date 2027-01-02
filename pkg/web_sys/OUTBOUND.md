@@ -53,11 +53,20 @@ Invalid targets, options and props fail `.Failed(.Invalid("Invalid dispatch
 request"))` or `.Failed(.LimitExceeded)` before namespace lookup, payload
 serialization or upload transfer. Undeclared, cross-family, missing or stale
 namespace bindings fail `.Failed(.Invalid("Unavailable fetch binding"))`.
-Missing targets and throwing `get` calls fail `.Failed(.Invalid("Unavailable
-dispatch target"))`. A remote exception or thrown limit error becomes
+Missing targets, throwing `get` calls, Promise/thenable results and malformed
+stubs fail `.Failed(.Invalid("Unavailable dispatch target"))`. `get` is
+resolved synchronously and never awaited; bad thenables are rejected without
+invoking `then`, and rejected native Promises are observed to avoid unhandled
+rejections. A remote exception or thrown limit error becomes
 `.Failed(.Network("HTTP request failed"))`; normal HTTP 4xx/5xx responses are
 `.Fetched(response)`. No failure falls back to global Fetch or another
 namespace, and raw host diagnostics are not exposed.
+
+Dispatch commands carry one optional `dispatch` object on the existing
+outbound wire. Non-dispatch Global Fetch, Service and Assets commands omit
+that field entirely, preserving their legacy wire fields and 128 KiB command
+boundary. Pre-dispatch abort and stream cancellation checks do not resolve a
+namespace or fall back.
 
 Dynamic Dispatch uses the existing `BoundFetch` continuation, not a new step
 flag, and consumes the same operation budget, state, body, metadata and stream

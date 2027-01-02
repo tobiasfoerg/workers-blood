@@ -584,7 +584,10 @@ optional positive integers: `cpu_ms` 1–300,000 and `sub_requests` 1–10,000,0
 0 or larger values fail `.Invalid`/`.LimitExceeded` locally. Namespace names,
 outbound Worker services and outbound parameter lists stay in Wrangler
 configuration and generated source never contains them. Per-call `outbound`
-options are not supported by this SDK.
+options are not supported by this SDK. In pinned Wrangler 4.177.0 the schema
+accepts an omitted `namespace` and local binding conversion defaults it to the
+binding name, while `wrangler deploy` requires an explicit `namespace`; the
+builder accepts omission without inventing a default, so set it explicitly.
 
 **closed selector and errors.** Generated code exposes only declared dispatch
 namespace binding names. An undeclared name, a binding from another family, a
@@ -592,26 +595,38 @@ missing binding or a stale invocation handle fails
 `.Failed(.Invalid("Unavailable fetch binding"))` before lookup. Invalid target
 or option values fail `.Failed(.Invalid("Invalid dispatch request"))` before
 lookup, payload serialization or upload transfer; oversized props fail
-`.Failed(.LimitExceeded)`. A missing target, a throwing `get` or a malformed
-stub fails `.Failed(.Invalid("Unavailable dispatch target"))`. A remote
-exception or thrown resource-limit error resumes as
-`.Failed(.Network("HTTP request failed"))`; native diagnostics are not
-forwarded. Ordinary HTTP 4xx/5xx responses remain `.Fetched(response)`.
-No failure falls back to global Fetch or another namespace.
+`.Failed(.LimitExceeded)`. A missing target, a throwing `get`, a Promise or
+thenable result, or a malformed stub fails
+`.Failed(.Invalid("Unavailable dispatch target"))`.
+
+The host resolves `namespace.get(target, args, options)` synchronously per the
+Cloudflare contract; it never awaits the result or calls `then`, so a bad
+thenable cannot hang or trigger remote work later. A rejected native Promise
+returned by a bad `get` is observed to prevent an unhandled rejection, then
+rejected as an unavailable target. A remote exception or thrown resource-limit
+error during `stub.fetch` resumes as `.Failed(.Network("HTTP request failed"))`;
+native diagnostics are not forwarded. Ordinary HTTP 4xx/5xx responses remain
+`.Fetched(response)`. No failure falls back to global Fetch or another
+namespace, and a pre-dispatch abort or stream cancellation does not resolve a
+binding or fall back.
 
 The request follows the shared [outbound HTTP rules](#http) and
 [options matrix](../pkg/web_sys/OUTBOUND.md), including credential filtering,
 redirects, signal snapshots, streaming and the 16-operation invocation budget.
 Each dispatch consumes one operation; a failed lookup does not repeat side
 effects, and concurrent invocations have separate handles, state and cleanup.
+Non-dispatch Fetch commands omit the optional dispatch wire object entirely,
+preserving the previous command shape and 128 KiB metadata boundary.
 Pinned Wrangler 4.177.0 refuses local `dispatch_namespaces` development; use
 the [controlled adapter test](../examples/dispatch/README.md) for local
 coverage and verify real Workers for Platforms dispatch on hosted resources.
 
-**Migration:** a generated binding accessor named `dispatch_namespace` now
-requires a stable alias in `bindings.aliases.jsonc`; regenerate affected
-accessors with `blood run worker_build -- types`. `worker.Operation` and
-existing resume event types are unchanged.
+**Migration:** an Env binding accessor named `dispatch_namespace` now requires
+a stable alias in `bindings.aliases.jsonc`; regenerate affected accessors with
+`blood run worker_build -- types`. `Vars` and `Secrets` accessors and aliases
+named `dispatch_namespace` remain valid because the reservation applies only
+to `worker.Env`. `worker.Operation` and existing resume event types are
+unchanged.
 
 ### KV
 

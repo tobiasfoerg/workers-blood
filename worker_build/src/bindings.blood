@@ -110,9 +110,14 @@ priv fn valid_class_name(name: str) -> bool {
     true
 }
 
+priv fn reserved_env_method(name: str) -> bool {
+    name == "send_email" || name == "hyperdrive" || name == "ai" ||
+        name == "vectorize" || name == "dispatch_namespace"
+}
+
 priv fn usable_name(name: str) -> bool {
     for member in ["vars", "secrets", "text", "json", "with_secret", "kv", "r2", "d1", "service", "assets",
-        "secret_store", "queue", "durable_object", "dispatch_namespace", "version_metadata", "rate_limit",
+        "secret_store", "queue", "durable_object", "version_metadata", "rate_limit",
         "analytics_engine", "env"] {
         if name == member { return false }
     }
@@ -299,13 +304,13 @@ priv fn add_binding(mut state: ParseState, name: str, family: str,
     let scope = family_scope(family)
     let alias = alias_lookup(state.aliases, name)
     if alias is .Some(value) {
-        if scope == "env" && (value == "send_email" || value == "hyperdrive" || value == "ai" || value == "vectorize") {
+        if scope == "env" && reserved_env_method(value) {
             state.error = "invalid alias for binding ${safe_label(name)}"
             return
         }
         method = value
     } else {
-        if !usable_name(name) || (scope == "env" && (name == "send_email" || name == "hyperdrive" || name == "ai" || name == "vectorize")) {
+        if !usable_name(name) || (scope == "env" && reserved_env_method(name)) {
             state.type_error = "binding ${safe_label(name)} requires an explicit stable alias"
         }
         method = name.clone()
@@ -599,14 +604,22 @@ priv fn parse_dispatch_outbound(node: std.json.DocNode, mut state: ParseState) {
         if key == "service" {
             seen_service = true
             let value = f.value.as_str()
-            if value is .None {
+            let .Some(service) = value else {
                 state.error = "dispatch_namespaces outbound service must be a string"
+                return
+            }
+            if service.len == 0 {
+                state.error = "dispatch_namespaces outbound service must be a non-empty string"
                 return
             }
         } else if key == "environment" {
             let value = f.value.as_str()
-            if value is .None {
+            let .Some(environment) = value else {
                 state.error = "dispatch_namespaces outbound environment must be a string"
+                return
+            }
+            if environment.len == 0 {
+                state.error = "dispatch_namespaces outbound environment must be a non-empty string"
                 return
             }
         } else if key == "parameters" {
@@ -616,8 +629,13 @@ priv fn parse_dispatch_outbound(node: std.json.DocNode, mut state: ParseState) {
             }
             let elems = f.value.elems()
             while elems.next(f.value) is .Some(elem) {
-                if !elem.is_str() {
+                let value = elem.as_str()
+                let .Some(parameter) = value else {
                     state.error = "dispatch_namespaces outbound parameters must contain strings"
+                    return
+                }
+                if parameter.len == 0 {
+                    state.error = "dispatch_namespaces outbound parameters must contain non-empty strings"
                     return
                 }
             }
@@ -670,8 +688,13 @@ priv fn parse_dispatch_namespaces(node: std.json.DocNode, mut state: ParseState)
                     return
                 }
                 seen_namespace = true
-                if f.value.as_str() is .None {
+                let value = f.value.as_str()
+                let .Some(space) = value else {
                     state.error = "dispatch_namespaces namespace must be a string"
+                    return
+                }
+                if space.len == 0 {
+                    state.error = "dispatch_namespaces namespace must be a non-empty string"
                     return
                 }
             } else if key == "outbound" {

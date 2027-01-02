@@ -58,6 +58,69 @@ test "dispatch namespaces generate typed accessors and closed selectors" {
     }
 }
 
+test "dispatch namespace is optional in the pinned Wrangler schema" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bindings-dispatch-default")?
+        defer dir.close_quiet()
+        write_config(dir.path(), "wrangler.jsonc", r#"{
+            "compatibility_date": "2026-01-01",
+            "dispatch_namespaces": [{ "binding": "DEFAULT_SPACE" }]
+        }"#)?
+        let m = manifest(dir.path(), "", "")?
+        assert m.valid && m.error.is_empty() && m.warnings.is_empty() && m.type_error.is_empty()
+        assert typed_source(m, "app").contains("fn DEFAULT_SPACE(env: Self) -> worker.DispatchNamespace")
+        assert selectors(m, "dispatch") == "case \"dispatch:\" + \"DEFAULT_SPACE\": return typeof env[\"DEFAULT_SPACE\"]?.get === \"function\" ? env[\"DEFAULT_SPACE\"] : undefined;\n"
+    }
+}
+
+test "dispatch_namespace is reserved only on Env and keeps Vars and Secrets names" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bindings-dispatch-scope")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        write_config(root, "wrangler.jsonc", r#"{
+            "compatibility_date": "2026-01-01",
+            "vars": { "dispatch_namespace": "public" },
+            "secrets": { "required": ["TOKEN"] }
+        }"#)?
+        let vars = manifest(root, "", "")?
+        assert vars.valid && vars.warnings.is_empty() && vars.type_error.is_empty()
+        let vars_source = typed_source(vars, "app")
+        assert vars_source.contains("pub fn Vars.dispatch_namespace(vars: Vars) -> str")
+        assert vars_source.contains("worker.Env.text(vars.env, \"dispatch_namespace\")?")
+        assert vars_source.contains("pub fn Secrets.TOKEN<T>")
+
+        write_config(root, "wrangler.jsonc", r#"{
+            "compatibility_date": "2026-01-01",
+            "vars": { "FLAG": "yes" },
+            "secrets": { "required": ["dispatch_namespace"] }
+        }"#)?
+        let secrets = manifest(root, "", "")?
+        assert secrets.valid && secrets.warnings.is_empty() && secrets.type_error.is_empty()
+        let secrets_source = typed_source(secrets, "app")
+        assert secrets_source.contains("pub fn Secrets.dispatch_namespace<T>(secrets: Secrets")
+        assert secrets_source.contains("worker.Env.with_secret<T>(secrets.env, \"dispatch_namespace\", body)?")
+
+        write_config(root, "wrangler.jsonc", r#"{
+            "compatibility_date": "2026-01-01",
+            "vars": { "var-name": "public" },
+            "blood_bindings": { "var-name": "dispatch_namespace" }
+        }"#)?
+        let aliased = manifest(root, "", "")?
+        assert aliased.valid && aliased.warnings.is_empty() && aliased.type_error.is_empty()
+        assert typed_source(aliased, "app").contains("pub fn Vars.dispatch_namespace(vars: Vars) -> str")
+
+        write_config(root, "wrangler.jsonc", r#"{
+            "compatibility_date": "2026-01-01",
+            "secrets": { "required": ["secret-name"] },
+            "blood_bindings": { "secret-name": "dispatch_namespace" }
+        }"#)?
+        let secret_alias = manifest(root, "", "")?
+        assert secret_alias.valid && secret_alias.warnings.is_empty() && secret_alias.type_error.is_empty()
+        assert typed_source(secret_alias, "app").contains("pub fn Secrets.dispatch_namespace<T>(secrets: Secrets")
+    }
+}
+
 test "dispatch binding names require stable aliases and reject collisions" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("bindings-dispatch-alias")?
@@ -195,13 +258,18 @@ test "config validation rejects malformed dispatch namespaces" {
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A" }], "dispatch_namespaces": [] }"#, "duplicate configuration key dispatch_namespaces")?
         expect_config_error(r#"{ "services": [{ "binding": "A" }], "dispatch_namespaces": [{ "binding": "A" }] }"#, "duplicate binding name A")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "namespace": 1 }] }"#, "dispatch_namespaces namespace must be a string")?
+        expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "namespace": "" }] }"#, "dispatch_namespaces namespace must be a non-empty string")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "namespace": "x", "namespace": "y" }] }"#, "dispatch_namespaces entry has duplicate namespace fields")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": [] }] }"#, "dispatch_namespaces outbound must be an object")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": {} }] }"#, "dispatch_namespaces outbound requires a string service")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": 1 } }] }"#, "dispatch_namespaces outbound service must be a string")?
+        expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "" } }] }"#, "dispatch_namespaces outbound service must be a non-empty string")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "environment": 1 } }] }"#, "dispatch_namespaces outbound environment must be a string")?
+        expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "environment": "" } }] }"#, "dispatch_namespaces outbound environment must be a non-empty string")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "parameters": "p" } }] }"#, "dispatch_namespaces outbound parameters must be an array")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "parameters": [1] } }] }"#, "dispatch_namespaces outbound parameters must contain strings")?
+        expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "parameters": [""] } }] }"#, "dispatch_namespaces outbound parameters must contain non-empty strings")?
+        expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "parameters": ["ok", ""] } }] }"#, "dispatch_namespaces outbound parameters must contain non-empty strings")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "service": "s" } }] }"#, "dispatch_namespaces outbound has duplicate service fields")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "outbound": { "service": "s", "extra": true } }] }"#, "unsupported dispatch_namespaces outbound field extra")?
         expect_config_error(r#"{ "dispatch_namespaces": [{ "binding": "A", "remote": "yes" }] }"#, "dispatch_namespaces remote must be a boolean")?

@@ -1522,53 +1522,57 @@ function createRuntime() {
         return { code: cacheCode.invalid, info: encoder.encode("Unavailable fetch binding") }
       }
       if (op.family === "dispatch") {
-        // The generated selector exposes only declared namespaces. Validate
-        // the dynamic target and options again at the host boundary, then
-        // resolve one stub for this invocation. Any failure returns before
-        // upload and never falls back to global Fetch.
-        const targetName = op.dispatch_target
-        const cpuMs = op.dispatch_cpu_ms
-        const subRequests = op.dispatch_sub_requests
-        let props = null
-        let valid =
-          typeof targetName === "string" &&
-          targetName.length >= 1 &&
-          targetName.length <= 256 &&
-          /^[a-z0-9_][a-z0-9_-]*$/.test(targetName) &&
-          typeof op.dispatch_props === "string" &&
-          op.dispatch_props.length <= 16384 &&
-          Number.isSafeInteger(cpuMs) &&
-          cpuMs >= 0 &&
-          cpuMs <= 300000 &&
-          Number.isSafeInteger(subRequests) &&
-          subRequests >= 0 &&
-          subRequests <= 10000000
-        if (valid && op.dispatch_props.length) {
-          try {
-            props = JSON.parse(op.dispatch_props)
-            if (props === null || typeof props !== "object" || Array.isArray(props)) valid = false
-          } catch {
-            valid = false
-          }
-        }
-        if (!valid) {
+        // Blood validates target, props and limits before packing. The
+        // generated selector exposes only declared namespaces; resolve one
+        // synchronous stub for this invocation and fail closed on anything
+        // else before upload. Never await get(): it is synchronous by contract.
+        const dispatch = op.dispatch
+        if (
+          !dispatch ||
+          typeof dispatch !== "object" ||
+          typeof dispatch.target !== "string" ||
+          !dispatch.target
+        ) {
           return { code: cacheCode.invalid, info: encoder.encode("Invalid dispatch request") }
         }
-        const args = props === null ? {} : { props }
+        let args = {}
+        if (dispatch.props) {
+          let props
+          try {
+            props = JSON.parse(dispatch.props)
+          } catch {
+            return { code: cacheCode.invalid, info: encoder.encode("Invalid dispatch request") }
+          }
+          if (props === null || typeof props !== "object" || Array.isArray(props)) {
+            return { code: cacheCode.invalid, info: encoder.encode("Invalid dispatch request") }
+          }
+          args = { props }
+        }
         let options
-        if (cpuMs || subRequests) {
+        if (dispatch.cpu_ms || dispatch.sub_requests) {
           options = { limits: {} }
-          if (cpuMs) options.limits.cpuMs = cpuMs
-          if (subRequests) options.limits.subRequests = subRequests
+          if (dispatch.cpu_ms) options.limits.cpuMs = dispatch.cpu_ms
+          if (dispatch.sub_requests) options.limits.subRequests = dispatch.sub_requests
         }
         let stub
         try {
-          stub =
-            typeof target.get === "function" ? await target.get(targetName, args, options) : null
+          if (typeof target.get !== "function") {
+            return { code: cacheCode.invalid, info: encoder.encode("Unavailable dispatch target") }
+          }
+          stub = target.get(dispatch.target, args, options)
+          if (
+            stub === null ||
+            (typeof stub !== "object" && typeof stub !== "function") ||
+            typeof stub.then === "function" ||
+            typeof stub.fetch !== "function"
+          ) {
+            // A rejected Promise from a synchronous get contract must not
+            // surface as an unhandled rejection. Observe native promises only;
+            // arbitrary thenables are rejected without invoking then().
+            if (stub instanceof Promise) stub.catch(() => {})
+            return { code: cacheCode.invalid, info: encoder.encode("Unavailable dispatch target") }
+          }
         } catch {
-          return { code: cacheCode.invalid, info: encoder.encode("Unavailable dispatch target") }
-        }
-        if (!stub || typeof stub.fetch !== "function") {
           return { code: cacheCode.invalid, info: encoder.encode("Unavailable dispatch target") }
         }
         target = stub

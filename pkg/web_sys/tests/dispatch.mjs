@@ -62,7 +62,7 @@ try {
     .replace("new Request(url.href, {", "new ObservedRequest(url.href, {")
     .replace(
       /async function outbound\(op, body, scope, original\) \{/,
-      "$&\n    payloads.push(body?.length ?? 0);",
+      "$&\n    payloads.push(body?.length ?? 0);\n    commands.push(JSON.parse(JSON.stringify(op)));",
     )
     .replace(/function uploadBody\([^)]*\) \{/, "$&\n  uploads++;")
     .replace(
@@ -70,6 +70,7 @@ try {
       `
     import { readFileSync } from "node:fs"
     export const payloads = []
+    export const commands = []
     export let uploads = 0
     export const inputs = []
     class ObservedRequest extends Request {
@@ -343,6 +344,68 @@ try {
     assert.equal(adapter.invocations.size, 0)
   }
 
+  // namespace.get is synchronous per the Cloudflare contract. Promises and
+  // arbitrary thenables fail closed without awaiting or invoking then, and a
+  // rejected Promise is observed without an unhandled rejection.
+  {
+    const reads = []
+    const makeEnv = (tenants) =>
+      envWith({ BACKUP: namespace("backup").value, TENANTS: tenants }, reads, ["OTHER", "API"])
+    const stub = {
+      async fetch() {
+        return new Response("should not run")
+      },
+    }
+    const resolved = namespace("primary", { get: () => Promise.resolve(stub) })
+    let result = await text("/plain", makeEnv(resolved.value))
+    assert.equal(result.status, 404)
+    assert.equal(result.body, "invalid:Unavailable dispatch target")
+    assert.equal(resolved.record.fetches, 0)
+    const rejected = namespace("primary", { get: () => Promise.reject(new Error(privateText)) })
+    result = await text("/plain", makeEnv(rejected.value))
+    assert.equal(result.status, 404)
+    assert.equal(result.body, "invalid:Unavailable dispatch target")
+    await new Promise((resolve) => setImmediate(resolve))
+    let thenCalls = 0
+    let fetchCalls = 0
+    const thenable = {
+      fetch() {
+        fetchCalls++
+        return new Response("should not run")
+      },
+    }
+    Object.defineProperty(thenable, String.fromCharCode(116, 104, 101, 110), {
+      enumerable: true,
+      value(resolve) {
+        thenCalls++
+        resolve(stub)
+      },
+    })
+    const tricky = namespace("primary", { get: () => thenable })
+    result = await text("/plain", makeEnv(tricky.value))
+    assert.equal(result.status, 404)
+    assert.equal(result.body, "invalid:Unavailable dispatch target")
+    assert.equal(thenCalls, 0)
+    assert.equal(fetchCalls, 0)
+    assert.equal(globalCalls, 0)
+    assert.equal(adapter.invocations.size, 0)
+  }
+
+  // Pre-aborted dispatch fails before lookup and never falls back; streaming
+  // cancellation is covered above.
+  {
+    const primary = namespace("primary")
+    const backup = namespace("backup")
+    const result = await text("/abort", { TENANTS: primary.value, BACKUP: backup.value })
+    assert.equal(result.status, 499)
+    assert.equal(result.body, "aborted")
+    assert.equal(primary.record.gets, 0)
+    assert.equal(primary.record.fetches, 0)
+    assert.equal(backup.record.gets, 0)
+    assert.equal(globalCalls, 0)
+    assert.equal(adapter.invocations.size, 0)
+  }
+
   // Undeclared, cross-family and sibling namespace names stay closed and
   // never fall back to another namespace or global Fetch.
   {
@@ -455,6 +518,62 @@ try {
     assert.equal(globalCalls, 0)
   }
 
+  // Existing global and service Fetch commands keep the legacy wire fields;
+  // only dispatch commands carry the optional dispatch object.
+  {
+    const commandsBefore = adapter.commands.length
+    const serviceCalls = []
+    const serviceEnv = {
+      API: {
+        async fetch(request) {
+          serviceCalls.push(request.method)
+          return new Response("service-ok", { status: 200 })
+        },
+      },
+    }
+    const service = await text("/service", serviceEnv)
+    assert.equal(service.status, 200)
+    assert.equal(service.body, "service-ok")
+    assert.deepEqual(serviceCalls, ["GET"])
+    const globalBefore = globalCalls
+    const global = await text("/global", {})
+    assert.equal(global.status, 200)
+    assert.equal(global.body, "public fallback")
+    assert.equal(globalCalls, globalBefore + 1)
+    const recorded = adapter.commands.slice(commandsBefore)
+    assert.equal(recorded.length, 2)
+    const legacyKeys = [
+      "binding",
+      "cache",
+      "exact_length",
+      "family",
+      "follows_request",
+      "headers",
+      "kind",
+      "method",
+      "mode",
+      "object_id",
+      "redirect",
+      "stream_response",
+      "timer_ids",
+      "url",
+    ]
+    assert.deepEqual(Object.keys(recorded[0]).sort(), legacyKeys)
+    assert.deepEqual(Object.keys(recorded[1]).sort(), legacyKeys)
+    assert.equal(recorded[0].family, "service")
+    assert.equal(recorded[1].family, "")
+    assert(!Object.hasOwn(recorded[0], "dispatch"))
+    assert(!Object.hasOwn(recorded[1], "dispatch"))
+    const dispatchCommand = adapter.commands.find((op) => op.family === "dispatch")
+    assert.deepEqual(Object.keys(dispatchCommand).sort(), [...legacyKeys, "dispatch"].sort())
+    assert.deepEqual(dispatchCommand.dispatch, {
+      target: "tenant-alpha",
+      props: '{"tenant":"alpha","permissions":["read","write"]}',
+      cpu_ms: 50,
+      sub_requests: 5,
+    })
+  }
+
   // The committed typed example uses the generated accessor and dispatches
   // with its fixed limits; invalid and undeclared routes stay local.
   {
@@ -509,9 +628,9 @@ try {
     assert.equal(undeclaredReply.status, 409)
     assert.equal(await undeclaredReply.text(), "Unavailable fetch binding")
     assert.equal(exampleGets.length, 1)
-    assert.equal(globalCalls, 0)
+    assert.equal(globalCalls, 1)
   }
-  assert.equal(globalCalls, 0)
+  assert.equal(globalCalls, 1)
 } finally {
   globalThis.fetch = originalFetch
   rmSync(root, { recursive: true, force: true })

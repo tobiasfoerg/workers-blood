@@ -30,9 +30,26 @@ priv fn options(cpu_ms: Option<u32>, sub_requests: Option<u32>, move props: Opti
 }
 
 @derive(worker.Fetch)
-pub fn fetch(req: worker.Request, env: worker.Env, _ctx: worker.Context) -> worker.Step<State> {
+pub fn fetch(req: worker.Request, env: worker.Env, _ctx: worker.Context) -> worker.Step<State>
+    needs { web_sys.AbortTimer } {
     let .Ok(url) = try web_sys.URL.new(req.inner.url) else { return reply(400, "url") }
     let path = url.pathname()
+    if path == "/service" {
+        let .Some(request) = request("https://service.invalid/") else { return reply(500, "request") }
+        return env.service("API").fetch(move request,
+            State { target: "service", action: "service", repeat: false })
+    }
+    if path == "/global" {
+        let .Some(request) = request("https://global.invalid/") else { return reply(500, "request") }
+        return .Fetch(move request, State { target: "global", action: "global", repeat: false })
+    }
+    if path == "/abort" {
+        let .Ok(request) = try worker.Request.new("https://tenant.invalid/abort", web_sys.RequestInit {
+            signal: .Some(web_sys.AbortSignal.abort()),
+        }) else { return reply(500, "request") }
+        return env.TENANTS().fetch("tenant-abort", move request, options(.None, .None, .None),
+            State { target: "tenant-abort", action: "dispatch", repeat: false })
+    }
     if path == "/options" {
         let .Ok(props) = try std.json.Value.parse("{\"tenant\":\"alpha\",\"permissions\":[\"read\",\"write\"]}") else {
             return reply(500, "props")

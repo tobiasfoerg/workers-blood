@@ -17,7 +17,13 @@ env.TENANTS().fetch(target, move request, options, state)
 - `dispatch_namespaces` generates `worker.DispatchNamespace` accessors and a
   closed selector for declared binding names. The namespace name and optional
   outbound Worker configuration stay in Wrangler and never appear in generated
-  source. Named environments declare their own bindings.
+  source. Named environments declare their own bindings. In pinned Wrangler
+  4.177.0 `namespace` is optional in the schema and local conversion defaults
+  it to the binding name, but `wrangler deploy` requires an explicit
+  `namespace` (omitted dry-run values report `inherit`); set it explicitly.
+  Empty `namespace`, `service`, `environment` or parameter names are rejected.
+  The `dispatch_namespace` Env accessor name is reserved; `Vars` and `Secrets`
+  names and aliases keep working.
 - `target` is a dynamic Worker script name: 1–256 bytes of lowercase letters,
   digits, `_` and `-`, starting with a letter, digit or `_`.
 - `DispatchOptions.props` is an optional `std.json.Value` object passed as the
@@ -34,20 +40,23 @@ the 16-operation invocation budget.
 
 ## Results and isolation
 
-| Outcome                                              | Result                                                                                  |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Target HTTP response (including 4xx/5xx)             | `.Fetched(response)`                                                                    |
-| Invalid target, option value or non-object props     | `.Failed(.Invalid("Invalid dispatch request"))`, before lookup, serialization or upload |
-| Oversized props                                      | `.Failed(.LimitExceeded)`, before lookup                                                |
-| Undeclared, cross-family, missing or stale namespace | `.Failed(.Invalid("Unavailable fetch binding"))`                                        |
-| Missing target, throwing `get` or malformed stub     | `.Failed(.Invalid("Unavailable dispatch target"))`                                      |
-| Remote exception or thrown resource-limit error      | `.Failed(.Network("HTTP request failed"))`, with no diagnostic text                     |
-| Exhausted operation budget                           | `.Failed(.LimitExceeded)`                                                               |
+| Outcome                                                            | Result                                                                                  |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| Target HTTP response (including 4xx/5xx)                           | `.Fetched(response)`                                                                    |
+| Invalid target, option value or non-object props                   | `.Failed(.Invalid("Invalid dispatch request"))`, before lookup, serialization or upload |
+| Oversized props                                                    | `.Failed(.LimitExceeded)`, before lookup                                                |
+| Undeclared, cross-family, missing or stale namespace               | `.Failed(.Invalid("Unavailable fetch binding"))`                                        |
+| Missing target, throwing `get`, Promise/thenable or malformed stub | `.Failed(.Invalid("Unavailable dispatch target"))`                                      |
+| Remote exception or thrown resource-limit error                    | `.Failed(.Network("HTTP request failed"))`, with no diagnostic text                     |
+| Exhausted operation budget                                         | `.Failed(.LimitExceeded)`                                                               |
 
-The selector exposes only declared namespaces. A failure never falls back to
-global Fetch or another namespace. Each invocation owns its namespace handle,
-stub, uploads, response streams and continuation state; concurrent requests
-do not share them, and cancellation/error paths release reader locks.
+`namespace.get` is called synchronously and never awaited; Promise/thenable
+results are rejected without invoking `then`, and rejected native Promises are
+observed without an unhandled rejection. The selector exposes only declared
+namespaces. A failure never falls back to global Fetch or another namespace.
+Each invocation owns its namespace handle, stub, uploads, response streams and
+continuation state; concurrent requests do not share them, and
+pre-dispatch abort plus cancellation/error paths release reader locks.
 
 ## Routes
 
